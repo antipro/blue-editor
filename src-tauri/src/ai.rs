@@ -1227,8 +1227,40 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut req_buf = [0u8; 4096];
-            let _ = stream.read(&mut req_buf);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            // 完整读取 HTTP 请求（头 + Content-Length 正文），避免 Windows 丢弃未读缓冲触发 TCP RST (10054)
+            let mut req_data = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break None,
+                    Ok(n) => {
+                        req_data.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = req_data.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    }
+                    Err(_) => break None,
+                }
+            };
+            if let Some(h_end) = header_end {
+                let headers = String::from_utf8_lossy(&req_data[..h_end]);
+                let content_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req_data.len() < h_end + content_len {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req_data.extend_from_slice(&tmp[..n]),
+                    }
+                }
+            }
             let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
             stream.write_all(header.as_bytes()).unwrap();
             stream.flush().unwrap();
@@ -1240,6 +1272,14 @@ mod tests {
             stream.write_all(chunk2.as_bytes()).unwrap();
             stream.write_all(done.as_bytes()).unwrap();
             stream.flush().unwrap();
+            // 优雅半关闭写端并等待客户端读完收尾，防止 Windows 直接 RST 截断最后几包
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let mut sink = [0u8; 256];
+            while let Ok(n) = stream.read(&mut sink) {
+                if n == 0 {
+                    break;
+                }
+            }
         });
 
         let state = AiState::default();
