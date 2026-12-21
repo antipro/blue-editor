@@ -113,6 +113,7 @@ import {
   openUpdateDialog,
 } from './ui/updateDialog';
 import { initNativeFileDrop } from './ui/nativeFileDrop';
+import { initAi, type AiHandle } from './ai';
 import { presentToast } from './ui/projectShare';
 import { basename, dirname, isSamePath, resolveLocalPath } from './ui/paths';
 import type { DocTab as BaseTab } from './ui/types';
@@ -186,6 +187,7 @@ type DocTab = SyncTab & {
 };
 let tabs: DocTab[] = [];
 let isClosingWindow = false;
+let aiHandle: AiHandle | null = null;
 let closingTab: DocTab | null = null;
 let fileChanges = 0;
 const draftWrites = new Set<Promise<void>>();
@@ -1280,6 +1282,7 @@ function rememberTab(tab: DocTab) {
   }
 }
 function clearView() {
+  aiHandle?.cancelAll();
   loadEpoch++;
   invalidateHistoryDialog();
   lastSource = null;
@@ -2921,6 +2924,15 @@ async function bootstrap(): Promise<void> {
   });
   applyPlatformClasses();
   bindEvents();
+  aiHandle = initAi({
+    editor: blueEd.editor,
+    isSourceMode: usesSource,
+    isLargeFile,
+    isComposing,
+    getActiveSourceInput: currentSource,
+    openSettingsTab: () => void openSettingsDialog('ai'),
+    showToast,
+  });
 
   // macOS 上用系统习惯的 ⌘K 展示命令面板快捷键
   if (isMac()) {

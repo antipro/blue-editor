@@ -14,5 +14,5 @@ export interface DocTab {
   missingOnDisk?: boolean;
 }
 
-export type SettingsTab = 'appearance' | 'writing' | 'about';
+export type SettingsTab = 'appearance' | 'writing' | 'about' | 'ai';
 

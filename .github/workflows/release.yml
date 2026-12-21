@@ -258,13 +258,16 @@ jobs:
           const path = require('path');
           const dir = 'release-assets';
           const ver = require('./package.json').version;
+          const tag = (process.env.TAG || '').trim();
           let notes = '';
           if (fs.existsSync('CHANGELOG.md')) {
             const lines = fs.readFileSync('CHANGELOG.md', 'utf8').split(/\r?\n/);
-            const start = lines.findIndex((line) => {
+            const matchHeading = (candidates) => lines.findIndex((line) => {
               const heading = line.trimEnd();
-              return heading === `## v${ver}` || heading.startsWith(`## v${ver} `) || heading === `## ${ver}` || heading.startsWith(`## ${ver} `);
+              return candidates.some((c) => heading === `## ${c}` || heading.startsWith(`## ${c} `));
             });
+            let start = tag ? matchHeading([tag, tag.replace(/^v/i, '')]) : -1;
+            if (start === -1) start = matchHeading([`v${ver}`, ver]);
             if (start !== -1) {
               const end = lines.findIndex((line, i) => i > start && /^##[ \t]+/.test(line));
               notes = lines.slice(start + 1, end === -1 ? lines.length : end).join('\n').trim();

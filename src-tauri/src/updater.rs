@@ -99,12 +99,28 @@ fn safe_installer_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-const RELEASE_PREFIX: &str = "https://github.com/betterblueblue/blue-editor/releases/download/v";
+const RELEASE_PREFIX: &str = "https://github.com/antipro/blue-editor/releases/download/v";
 
-// 首次请求只接受本项目正式版本的附件，签名固定与安装包同目录、同名。
+fn is_valid_release_version(version: &str) -> bool {
+    let (core, suffix) = match version.split_once('-') {
+        Some((c, s)) => (c, Some(s)),
+        None => (version, None),
+    };
+    if core.split('.').count() != 3 || !core.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok()) {
+        return false;
+    }
+    if let Some(s) = suffix {
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+            return false;
+        }
+    }
+    true
+}
+
+// 首次请求只接受本项目正式版本（兼容如 v1.9.2-AI 带后缀标签）的附件，签名固定与安装包同目录、同名。
 fn release_version<'a>(url: &'a str, name: &str) -> Option<&'a str> {
     let (version, file) = url.strip_prefix(RELEASE_PREFIX)?.split_once('/')?;
-    if version.split('.').count() != 3 || !version.split('.').all(|s| s.parse::<u64>().is_ok())
+    if !is_valid_release_version(version)
         || file != name || safe_file_name(file) != file || safe_installer_url(url).is_err()
         || ![".exe", ".msi", ".dmg"].iter().any(|ext| file.to_ascii_lowercase().ends_with(ext))
     {
@@ -151,9 +167,10 @@ fn verify_installer(bytes: &[u8], pubkey: &str, signature: &str, version: &str) 
     let key = decode(pubkey).and_then(|s| PublicKey::decode(&s).ok()).ok_or("更新公钥格式无效")?;
     let sig = decode(signature).and_then(|s| Signature::decode(&s).ok()).ok_or("安装包签名缺失或格式无效，已停止安装")?;
     key.verify(bytes, &sig, true).map_err(|_| "安装包校验未通过，已中止安装")?;
-    // 全局签名通过后才能信任版本字段。
+    // 全局签名通过后才能信任版本字段；带后缀标签（如 1.9.2-AI）允许匹配其核心数字版本（1.9.2）。
+    let core_version = version.split('-').next().unwrap_or(version);
     let signed = sig.trusted_comment().split('\t').find_map(|field| field.strip_prefix("version:"));
-    if signed != Some(version) {
+    if signed != Some(version) && signed != Some(core_version) {
         return Err("安装包签名版本与发布版本不一致，已停止安装".into());
     }
     Ok(())
@@ -283,7 +300,7 @@ pub async fn check_github_release(app: tauri::AppHandle) -> Result<GithubRelease
     let current = app.package_info().version.to_string();
     // 网络请求放到阻塞线程，避免检查更新时卡住 UI
     tauri::async_runtime::spawn_blocking(move || {
-        let url = "https://api.github.com/repos/betterblueblue/blue-editor/releases/latest";
+        let url = "https://api.github.com/repos/antipro/blue-editor/releases/latest";
         let agent = format!("Blue-Editor/{current}");
 
         let resp = ureq::get(url)
@@ -315,7 +332,7 @@ pub async fn check_github_release(app: tauri::AppHandle) -> Result<GithubRelease
             release_name: data["name"].as_str().unwrap_or("").to_string(),
             release_notes: data["body"].as_str().unwrap_or("").to_string(),
             published_at: data["published_at"].as_str().unwrap_or("").to_string(),
-            html_url: data["html_url"].as_str().unwrap_or("https://github.com/betterblueblue/blue-editor/releases").to_string(),
+            html_url: data["html_url"].as_str().unwrap_or("https://github.com/antipro/blue-editor/releases").to_string(),
             download_url: preferred.as_ref().map(|(_, u, _)| u.clone()),
             asset_name: preferred.as_ref().map(|(n, _, _)| n.clone()),
             asset_size: preferred.as_ref().map(|(_, _, s)| *s),
@@ -505,10 +522,10 @@ mod semver_tests {
 
     #[test]
     fn installer_url_whitelist() {
-        assert!(safe_installer_url("https://github.com/betterblueblue/blue-editor/releases/download/v1.0.1/setup.exe").is_ok());
+        assert!(safe_installer_url("https://github.com/antipro/blue-editor/releases/download/v1.0.1/setup.exe").is_ok());
         assert!(safe_installer_url("https://objects.githubusercontent.com/github-production-release-asset/1.exe").is_ok());
         assert!(safe_installer_url("https://release-assets.githubusercontent.com/a.exe").is_ok());
-        assert!(safe_installer_url("http://github.com/betterblueblue/blue-editor/setup.exe").is_err());
+        assert!(safe_installer_url("http://github.com/antipro/blue-editor/setup.exe").is_err());
         assert!(safe_installer_url("https://github.com.evil.com/setup.exe").is_err());
         assert!(safe_installer_url("https://github.com@evil.com/setup.exe").is_err());
         assert!(safe_installer_url("https://github.com\\@evil.com/setup.exe").is_err());
@@ -584,10 +601,16 @@ mod release_asset_tests {
             assert!(pick_release_asset(&list, os, "x86_64").is_none());
         }
         for url in ["https://github.com/other/repo/releases/download/v2.0.0/setup.exe",
-            "https://github.com/betterblueblue/blue-editor/releases/download/v2.0.0/other.exe",
-            "https://github.com/betterblueblue/blue-editor/releases/download/v2.0.0/setup.exe?file=.sig"] {
-            assert!(release_version(url, "setup.exe").is_none());
+            "https://github.com/antipro/blue-editor/releases/download/v2.0.0/other.exe",
+            "https://github.com/antipro/blue-editor/releases/download/v2.0.0/setup.exe?file=.sig",
+            "https://github.com/antipro/blue-editor/releases/download/v2.0.0-/setup.exe",
+            "https://github.com/antipro/blue-editor/releases/download/v2.0.0-AI!/setup.exe"] {
+            assert!(release_version(url, "setup.exe").is_none(), "{url}");
         }
+        assert_eq!(
+            release_version("https://github.com/antipro/blue-editor/releases/download/v1.9.2-AI/Blue-Editor_1.9.2_x64-setup.exe", "Blue-Editor_1.9.2_x64-setup.exe"),
+            Some("1.9.2-AI")
+        );
     }
 
     fn assets(names: &[&str]) -> Vec<serde_json::Value> {
@@ -598,7 +621,7 @@ mod release_asset_tests {
                 json!({
                     "name": n,
                     "browser_download_url": format!(
-                        "https://github.com/betterblueblue/blue-editor/releases/download/v1.0.3/{n}"
+                        "https://github.com/antipro/blue-editor/releases/download/v1.0.3/{n}"
                     ),
                     "size": 1024,
                 })

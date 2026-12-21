@@ -1,6 +1,7 @@
 // Blue Editor 后端入口：模块声明、状态注册、应用启动与命令表
 
 mod common;
+mod ai;
 mod fs_ops;
 mod print_pdf;
 mod search;
@@ -41,6 +42,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(OpenedFilesState::default())
         .manage(FileWatcherState::default())
+        .manage(ai::AiState::default())
         .setup(|app| {
             let session = common::settings_file(app.handle())
                 .map(|path| settings_themes::SessionOwnershipState::acquire(&path))
@@ -169,6 +171,12 @@ pub fn run() {
             updater::download_and_launch_installer,
             watcher::watch_file,
             watcher::unwatch_file,
+            ai::ai_config_get,
+            ai::ai_config_set,
+            ai::ai_stream_start,
+            ai::ai_stream_cancel,
+            ai::ai_list_models,
+            ai::ai_test_connection,
         ])
         .build(tauri::generate_context!())
         .expect("启动 Blue Editor 失败");

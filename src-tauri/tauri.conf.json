@@ -34,9 +34,9 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/betterblueblue/blue-editor/releases/latest/download/latest.json"
+        "https://github.com/antipro/blue-editor/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ0NkM2MTM0MjQ5Q0Y2MkEKUldRcTlwd2tOR0ZzUktSRVRRZVlsUGZwQkZuRW5iK0hNRVUxMXF1N1JVYTA0M0kvMmlORTVwNksK"
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI2RDc2REZCMUU1Qjg3MTIKUldRU2gxc2UrMjNYdG5ka2Q1d1NlOCtTaHFkbWd1bnljMGdLQWRWdXRENTFjcUUxN2hnNDNybmsK"
     }
   },
   "bundle": {

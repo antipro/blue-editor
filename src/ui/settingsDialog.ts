@@ -138,6 +138,7 @@ export function switchSettingsTab(name: SettingsTab): void {
   $('set-pane-appearance').classList.toggle('hidden', name !== 'appearance');
   $('set-pane-writing').classList.toggle('hidden', name !== 'writing');
   $('set-pane-about').classList.toggle('hidden', name !== 'about');
+  document.getElementById('set-pane-ai')?.classList.toggle('hidden', name !== 'ai');
 }
 
 export function syncSettingsDialog(): void {
