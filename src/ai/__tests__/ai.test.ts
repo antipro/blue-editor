@@ -13,6 +13,7 @@ import {
   stripThinkTags,
 } from '../context';
 import { acceptGhostTextUndoable, applyMarkdownRangeUndoable } from '../applyEdit';
+import { attachGhostTextPlugin, ghostTextKey } from '../ghostText';
 import { mountAiSettingsTab } from '../settingsTab';
 
 function makeEditor(html: string) {
@@ -135,6 +136,48 @@ describe('AI atomic undoable edits', () => {
       expect(editor.commands.undo()).toBe(true);
       expect(editor.getText()).toBe('开头');
     } finally {
+      cleanup();
+      Range.prototype.getClientRects = origGetClientRects;
+      Range.prototype.getBoundingClientRect = origGetBoundingClientRect;
+    }
+  });
+
+  it('requires Tab+ArrowRight to accept ghost text and ignores bare Tab', () => {
+    const origGetClientRects = Range.prototype.getClientRects;
+    const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+    Range.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} } as DOMRectList);
+    Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+    const { editor, cleanup } = makeEditor('<p>开头</p>');
+    const ghost = attachGhostTextPlugin({ editor, isBlocked: () => false });
+    try {
+      const endPos = editor.state.doc.content.size - 1;
+      editor.view.dispatch(
+        editor.state.tr.setMeta(ghostTextKey, {
+          requestId: 'g-1',
+          pos: endPos,
+          text: '补全内容',
+          streaming: false,
+        })
+      );
+
+      // 裸按 Tab 不应直接采纳幽灵文本
+      const tabDown = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+      editor.view.dom.dispatchEvent(tabDown);
+      expect(tabDown.defaultPrevented).toBe(true);
+      expect(editor.getText()).toBe('开头');
+
+      // 按住 Tab 再按右方向键才采纳
+      const rightDown = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+      editor.view.dom.dispatchEvent(rightDown);
+      expect(rightDown.defaultPrevented).toBe(true);
+      expect(editor.getText()).toBe('开头补全内容');
+
+      // 单独按 Tab 释放不应出错
+      editor.view.dom.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', bubbles: true }));
+      expect(editor.commands.undo()).toBe(true);
+      expect(editor.getText()).toBe('开头');
+    } finally {
+      ghost.destroy();
       cleanup();
       Range.prototype.getClientRects = origGetClientRects;
       Range.prototype.getBoundingClientRect = origGetBoundingClientRect;

@@ -17,7 +17,7 @@ use crate::common::app_data_dir;
 const CONFIG_FILE_NAME: &str = "ai-config.json";
 const LOCK_FILE_NAME: &str = "ai-config.lock";
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
-const DEFAULT_GHOST_DELAY_MS: u32 = 650;
+const DEFAULT_GHOST_DELAY_MS: u32 = 250;
 const IDLE_STREAM_TIMEOUT: Duration = Duration::from_secs(90);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ERROR_BODY_BYTES: u64 = 16 * 1024;
@@ -159,7 +159,7 @@ fn sanitize_api_key(raw: &str) -> Result<String, String> {
 }
 
 fn clamp_delay(ms: u32) -> u32 {
-    ms.clamp(300, 2500)
+    ms.clamp(100, 2500)
 }
 
 fn to_public_config(cfg: &StoredAiConfig, corrupted: bool) -> AiPublicConfig {
@@ -1107,7 +1107,7 @@ mod tests {
                 base_url: Some("https://api.deepseek.com/v1/".into()),
                 api_key: Some("sk-1234567890abcdef".into()),
                 chat_model: Some("deepseek-chat".into()),
-                ghost_delay_ms: Some(100),
+                ghost_delay_ms: Some(50),
                 ..Default::default()
             },
         )
@@ -1116,7 +1116,7 @@ mod tests {
         assert!(initial.has_api_key);
         assert_eq!(initial.api_key_hint, "sk-••••cdef");
         assert_eq!(initial.base_url, "https://api.deepseek.com/v1");
-        assert_eq!(initial.ghost_delay_ms, 300);
+        assert_eq!(initial.ghost_delay_ms, 100);
 
         // 留空保存不应清空已保存密钥
         let updated = update_config_at(

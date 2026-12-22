@@ -1,4 +1,4 @@
-// 幽灵文本（Tab 补全）独立 ProseMirror 插件：非破坏性 Decoration 渲染、低延迟防抖、随时打断与单次原子采纳
+// 幽灵文本（Tab+→ 补全）独立 ProseMirror 插件：非破坏性 Decoration 渲染、低延迟防抖、随时打断与单次原子采纳
 
 import type { Editor } from '@tiptap/core';
 import { isHistoryTransaction } from '@tiptap/pm/history';
@@ -44,7 +44,7 @@ function createGhostWidget(text: string, streaming: boolean): HTMLElement {
   if (!streaming && text.trim()) {
     const hint = document.createElement('kbd');
     hint.className = 'ai-ghost-hint';
-    hint.textContent = 'Tab';
+    hint.textContent = 'Tab+→';
     wrap.appendChild(hint);
   }
   return wrap;
@@ -140,8 +140,11 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
           return;
         }
         if (ev.event === 'Delta') {
+          const isFirstChunk = rawDraft.length === 0;
           rawDraft += ev.data;
-          if (!rafId) {
+          if (isFirstChunk) {
+            flushDraft(reqId, pos, true);
+          } else if (!rafId) {
             rafId = requestAnimationFrame(() => {
               rafId = 0;
               flushDraft(reqId, pos, true);
@@ -173,7 +176,7 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
     if (editor.isDestroyed || !editor.isEditable || !editor.view.hasFocus() || editor.view.composing) return;
     const { doc, selection } = editor.state;
     if (!isAtCompletionPoint(doc, selection.from, selection.to)) return;
-    debounceTimer = window.setTimeout(trigger, Math.max(300, Math.min(2500, cfg.ghostDelayMs || 650)));
+    debounceTimer = window.setTimeout(trigger, Math.max(100, Math.min(2500, cfg.ghostDelayMs || 250)));
   };
 
   const plugin = new Plugin<GhostPluginState>({
@@ -280,17 +283,36 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
   editor.registerPlugin(guardPlugin);
   editor.registerPlugin(finalPlugin);
 
-  // 捕获阶段处理 Tab 采纳与 Esc 丢弃，优先级高于列表缩进等内置插件且仅在幽灵文本可见时介入
+  // 捕获阶段处理 Tab+→ 采纳与 Esc 丢弃，避免裸按 Tab 抢占列表缩进等原生用途
+  let tabHeld = false;
+  const resetTabHeld = () => {
+    tabHeld = false;
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) {
+      resetTabHeld();
       cancel();
       return;
     }
-    if (isFloatingOverlayOpen()) return;
+    if (isFloatingOverlayOpen()) {
+      resetTabHeld();
+      return;
+    }
     const st = ghostTextKey.getState(editor.state);
     const hasGhost = Boolean(st && st.text && st.pos !== null);
 
+    // 仅在幽灵文本可见时拦截 Tab 作为组合键前缀（与 → 搭配采纳）；裸按 Tab 不触发采纳
     if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (!hasGhost || editor.isActive('codeBlock')) return;
+      tabHeld = true;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
+    if (tabHeld && event.key === 'ArrowRight' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      resetTabHeld();
       if (!hasGhost || editor.isActive('codeBlock')) return;
       event.preventDefault();
       event.stopPropagation();
@@ -302,6 +324,7 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
     }
 
     if (event.key === 'Escape' && (hasGhost || activeRequestId || debounceTimer !== null)) {
+      resetTabHeld();
       event.preventDefault();
       event.stopPropagation();
       cancel();
@@ -313,24 +336,40 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
       !event.ctrlKey && !event.metaKey && !event.altKey &&
       (event.key.length === 1 || ['Backspace', 'Delete', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key))
     ) {
+      resetTabHeld();
       if (hasGhost || activeRequestId) {
         cancel();
       }
     }
   };
 
-  const onBlur = () => cancel();
-  const onCompositionStart = () => cancel();
+  const onKeyUp = (event: KeyboardEvent) => {
+    if (event.key === 'Tab') {
+      resetTabHeld();
+    }
+  };
+
+  const onBlur = () => {
+    resetTabHeld();
+    cancel();
+  };
+  const onCompositionStart = () => {
+    resetTabHeld();
+    cancel();
+  };
 
   editor.view.dom.addEventListener('keydown', onKeyDown, true);
+  editor.view.dom.addEventListener('keyup', onKeyUp, true);
   editor.view.dom.addEventListener('blur', onBlur);
   editor.view.dom.addEventListener('compositionstart', onCompositionStart, true);
 
   return {
     cancel,
     destroy() {
+      resetTabHeld();
       cancel();
       editor.view.dom.removeEventListener('keydown', onKeyDown, true);
+      editor.view.dom.removeEventListener('keyup', onKeyUp, true);
       editor.view.dom.removeEventListener('blur', onBlur);
       editor.view.dom.removeEventListener('compositionstart', onCompositionStart, true);
       editor.unregisterPlugin(ghostTextKey);

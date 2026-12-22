@@ -88,18 +88,18 @@ export function mountAiSettingsTab(opts: AiSettingsTabOptions): AiSettingsTabHan
     </div>
 
     <div class="set-group">
-      <h2>幽灵文本（Tab 自动续写）</h2>
+      <h2>幽灵文本（Tab+→ 自动续写）</h2>
       <label class="set-toggle set-toggle-compact">
         <input id="ai-set-ghost-enabled" type="checkbox" checked>
         <span>
           <strong>开启停顿自动续写提示</strong>
-          <small>光标位于行尾或段落末尾停顿后以半透明灰字预览，按 Tab 采纳、按 Esc 或继续打字即打断</small>
+          <small>光标位于行尾或段落末尾停顿后以半透明灰字预览，按 Tab+→ 采纳、按 Esc 或继续打字即打断</small>
         </span>
       </label>
       <div class="font-row ai-delay-row">
         <label for="ai-set-ghost-delay">停顿触发延迟</label>
-        <input id="ai-set-ghost-delay" type="range" min="350" max="1500" step="50" value="650">
-        <span id="ai-set-ghost-delay-val" class="font-val">650 ms</span>
+        <input id="ai-set-ghost-delay" type="range" min="100" max="1500" step="50" value="250">
+        <span id="ai-set-ghost-delay-val" class="font-val">250 ms</span>
       </div>
       <label class="set-toggle set-toggle-compact">
         <input id="ai-set-comp-separate" type="checkbox">
@@ -146,7 +146,7 @@ export function mountAiSettingsTab(opts: AiSettingsTabOptions): AiSettingsTabHan
         </span>
       </label>
       <p class="muted-tip ai-shortcut-tip">
-        常用快捷键：<kbd>Tab</kbd> 采纳续写 · <kbd>${modKey}+Shift+A</kbd> 选区改写 · <kbd>${modKey}+Shift+L</kbd> 打开对话侧栏
+        常用快捷键：<kbd>Tab+→</kbd> 采纳续写 · <kbd>${modKey}+Shift+A</kbd> 选区改写 · <kbd>${modKey}+Shift+L</kbd> 打开对话侧栏
       </p>
     </div>
 

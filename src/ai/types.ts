@@ -66,7 +66,7 @@ export const DEFAULT_AI_CONFIG: AiPublicConfig = {
   completionApiKeyHint: '',
   completionModel: '',
   ghostEnabled: true,
-  ghostDelayMs: 650,
+  ghostDelayMs: 250,
   showReasoning: true,
   corrupted: false,
 };
