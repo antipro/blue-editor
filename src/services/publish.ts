@@ -1018,51 +1018,208 @@ export async function buildStandaloneHtml(
 
 // ---------- 无页眉页脚离屏 PDF 印刷版 HTML（白底 + 代码高亮 + KaTeX 字体内联 + 本地图片内嵌） ----------
 
-let cachedKatexCss: string | null = null;
+// ---------- KaTeX 样式提取与 WOFF2 字体内联（打印 / 长图共用） ----------
 
-async function collectInlineKatexCss(): Promise<string> {
-  if (cachedKatexCss !== null) return cachedKatexCss;
-  const rules: string[] = [];
+interface KatexCssChunk {
+  css: string;
+  base: string;
+}
+
+// 用户自定义样式（内联微调与外部自定义主题）不属于内置 KaTeX 样式来源，收集时整张跳过。
+const CUSTOM_STYLE_IDS = new Set(['blue-custom-css-style', 'blue-custom-theme-style']);
+
+function isCustomStyleSheet(sheet: CSSStyleSheet): boolean {
+  const owner = sheet.ownerNode;
+  if (!owner || owner.nodeType !== 1) return false;
+  const el = owner as Element;
+  return CUSTOM_STYLE_IDS.has(el.id) || el.hasAttribute('data-blue-custom-style');
+}
+
+function collectKatexCssChunks(): KatexCssChunk[] {
+  const chunks: KatexCssChunk[] = [];
   for (const sheet of Array.from(document.styleSheets)) {
+    if (isCustomStyleSheet(sheet)) continue;
     let cssRules: CSSRuleList;
     try {
       cssRules = sheet.cssRules;
     } catch {
       continue;
     }
+    const rules: string[] = [];
     for (const rule of Array.from(cssRules)) {
       const txt = rule.cssText;
-      if (txt.includes('KaTeX') || txt.includes('.katex')) {
-        rules.push(txt);
-      }
+      if (txt.includes('KaTeX') || txt.includes('.katex')) rules.push(txt);
+    }
+    if (rules.length) {
+      const base = sheet.href || (typeof location !== 'undefined' ? location.href : '');
+      chunks.push({ css: rules.join('\n'), base });
     }
   }
-  let css = rules.join('\n');
-  // 仅内联 woff2 字体（WebView2 原生完整支持），剔除多余 ttf/woff 保持打印临时页轻量快速
-  const urlMatches = [...css.matchAll(/url\(["']?([^"')]+?\.woff2)["']?\)/gi)];
-  const cache = new Map<string, string>();
-  await Promise.all(
-    urlMatches.map(async (m) => {
-      const u = m[1];
-      if (cache.has(u) || u.startsWith('data:')) return;
-      try {
-        const res = await fetch(u);
-        if (!res.ok) return;
-        const buf = new Uint8Array(await res.arrayBuffer());
-        let bin = '';
-        for (let i = 0; i < buf.length; i += 0x8000) {
-          bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-        }
-        cache.set(u, `data:font/woff2;base64,${btoa(bin)}`);
-      } catch {
-        // 字体读取失败保留原声明
+  return chunks;
+}
+
+function encodeBase64(buf: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < buf.length; i += 0x8000) {
+    bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+function isWoff2(buf: Uint8Array): boolean {
+  return buf.length >= 4 && buf[0] === 0x77 && buf[1] === 0x4f && buf[2] === 0x46 && buf[3] === 0x32;
+}
+
+function abortError(): Error {
+  const error = new Error('导出已取消');
+  error.name = 'AbortError';
+  return error;
+}
+
+const CSS_URL = /url\(\s*(["']?)([^"')]+?)\1\s*\)/gi;
+
+/** 检查样式里是否还有非 data: 的 url() 引用（忽略注释） */
+function hasExternalCssUrl(css: string): boolean {
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const match of withoutComments.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi)) {
+    const value = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (!/^data:/i.test(value)) return true;
+  }
+  return false;
+}
+
+export interface InlineWoff2Options {
+  /** 严格模式：任意 WOFF2 读取失败或残留外部引用都会抛错，绝不返回残缺样式 */
+  strict?: boolean;
+  /** 样式表地址，用于把相对字体路径解析成可请求的地址 */
+  base?: string;
+  signal?: AbortSignal;
+  /** 仅内部多表合并使用：单张表可以只含字体或只含规则，由调用方合并后再统一校验字体 */
+  skipFontFaceCheck?: boolean;
+}
+
+function assertStrictKatexCss(css: string): void {
+  if (/@import/i.test(css)) throw new Error('数学公式样式包含非法引用');
+  if (css.toLowerCase().includes('</style')) throw new Error('数学公式样式包含非法标签');
+  // 任何非 data: 的 url() 都视为外部引用
+  if (hasExternalCssUrl(css)) throw new Error('数学公式样式包含外部资源引用');
+}
+
+function assertKatexFontFaces(css: string): void {
+  const faces = css.match(/@font-face\s*\{[^}]*\}/gi) ?? [];
+  if (!faces.length) throw new Error('数学公式样式不完整');
+  for (const face of faces) {
+    if (!/src\s*:[^;}]*url\(\s*["']?data:font\/woff2;base64,[a-z0-9+/]+=*["']?\s*\)/i.test(face)) {
+      throw new Error('数学公式字体缺失');
+    }
+  }
+}
+
+async function inlineWoff2Core(css: string, options: InlineWoff2Options): Promise<{ css: string; complete: boolean }> {
+  const { strict = false, base = '', signal } = options;
+  if (signal?.aborted) throw abortError();
+  const urls: string[] = [];
+  for (const match of css.matchAll(CSS_URL)) {
+    const url = match[2].trim();
+    if (/^data:/i.test(url) || !/\.woff2(?:[?#].*)?$/i.test(url)) continue;
+    if (!urls.includes(url)) urls.push(url);
+  }
+  const resolved = new Map<string, string>();
+  let complete = true;
+  await Promise.all(urls.map(async (url) => {
+    try {
+      let target = url;
+      if (base) {
+        try { target = new URL(url, base).href; } catch { target = url; }
       }
-    })
-  );
-  css = css.replace(/url\(["']?([^"')]+?\.woff2)["']?\)/gi, (full, u) =>
-    cache.has(u) ? `url("${cache.get(u)}")` : full
-  );
-  cachedKatexCss = css;
+      const res = await fetch(target, signal ? { signal } : undefined);
+      if (!res.ok) throw new Error(`字体请求失败（${res.status}）`);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (signal?.aborted) throw abortError();
+      if (!isWoff2(buf)) throw new Error('字体文件格式无效');
+      resolved.set(url, `data:font/woff2;base64,${encodeBase64(buf)}`);
+    } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw abortError();
+      complete = false;
+    }
+  }));
+  if (signal?.aborted) throw abortError();
+  let out = css;
+  if (strict) {
+    if (!complete) throw new Error('数学公式字体加载失败');
+    // 仅保留内联后的 WOFF2 源，移除 woff/ttf 等外部回退地址
+    out = out.replace(/src\s*:\s*([^;}]+)/gi, (_full, value: string) => {
+      const items = String(value).split(',').map(s => s.trim()).filter(Boolean);
+      const kept: string[] = [];
+      for (const item of items) {
+        const match = item.match(/^url\(\s*(["']?)([^"')]+?)\1\s*\)\s*(.*)$/i);
+        if (!match) continue;
+        const url = match[2].trim();
+        const tail = match[3]?.trim();
+        if (/^data:/i.test(url)) {
+          kept.push(item);
+        } else if (resolved.has(url)) {
+          kept.push(`url("${resolved.get(url)}")${tail ? ` ${tail}` : ''}`);
+        }
+      }
+      return `src: ${kept.join(', ')}`;
+    });
+  } else {
+    out = out.replace(CSS_URL, (full, _quote, rawUrl) => {
+      const url = String(rawUrl).trim();
+      const data = resolved.get(url);
+      return data ? `url("${data}")` : full;
+    });
+  }
+  if (strict) {
+    assertStrictKatexCss(out);
+    if (!options.skipFontFaceCheck) assertKatexFontFaces(out);
+  }
+  return { css: out, complete };
+}
+
+/** 把 CSS 中的 WOFF2 字体地址内联为 data URI；strict 模式失败时抛错且不返回残缺样式 */
+export async function inlineWoff2CssFonts(css: string, options: InlineWoff2Options = {}): Promise<string> {
+  const result = await inlineWoff2Core(css, options);
+  return result.css;
+}
+
+let cachedStrictKatexCss: string | null = null;
+
+/** 严格模式提取完整 KaTeX 样式并内联全部 WOFF2 字体；失败的调用不会写入缓存 */
+export async function collectStrictKatexCss(signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw abortError();
+  if (cachedStrictKatexCss !== null) return cachedStrictKatexCss;
+  const chunks = collectKatexCssChunks();
+  if (!chunks.length) throw new Error('未找到数学公式样式');
+  const parts: string[] = [];
+  for (const chunk of chunks) {
+    // 字体与普通公式规则可能分属多张内置样式表，各自按来源地址解析资源后合并统一校验
+    const result = await inlineWoff2Core(chunk.css, { strict: true, base: chunk.base, signal, skipFontFaceCheck: true });
+    parts.push(result.css);
+  }
+  if (signal?.aborted) throw abortError();
+  const css = parts.join('\n');
+  assertKatexFontFaces(css);
+  cachedStrictKatexCss = css;
+  return css;
+}
+
+let cachedKatexCss: string | null = null;
+
+async function collectInlineKatexCss(): Promise<string> {
+  if (cachedKatexCss !== null) return cachedKatexCss;
+  const chunks = collectKatexCssChunks();
+  const parts: string[] = [];
+  let complete = true;
+  for (const chunk of chunks) {
+    const result = await inlineWoff2Core(chunk.css, { strict: false, base: chunk.base });
+    parts.push(result.css);
+    if (!result.complete) complete = false;
+  }
+  const css = parts.join('\n');
+  // 字体内联不完整时不写缓存，后续导出可重新尝试
+  if (complete) cachedKatexCss = css;
   return css;
 }
 
@@ -1077,6 +1234,14 @@ export async function buildPrintHtml(
   let useMarkdown = !editorDom;
   if (editorDom) {
     host.innerHTML = editorDom.innerHTML;
+    // 编辑器里的勾选状态只在 DOM 属性 input.checked 上，innerHTML 序列化会丢掉；
+    // 按任务项的 data-checked 写回 checked 属性，打印稿才能保留真实勾选状态。
+    host.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+      const item = input.closest('li[data-checked], li[data-type="taskItem"]');
+      if (!item) return;
+      if (item.getAttribute('data-checked') === 'true') input.setAttribute('checked', 'checked');
+      else input.removeAttribute('checked');
+    });
     host.querySelectorAll('.ProseMirror-trailingBreak, .ProseMirror-separator').forEach(el => el.remove());
     host.querySelectorAll('br[data-blue-soft="1"],span[data-blue-soft="1"]').forEach(el => {
       const show = softLineBreaks ?? (el.tagName === 'BR');

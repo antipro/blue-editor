@@ -40,13 +40,87 @@ function isSafeHref(value: string): boolean {
   return !/^[a-z][a-z0-9+.-]*:/.test(compact);
 }
 
-// Markdown、粘贴 HTML、原始 HTML 预览和导出使用同一套图片地址规则。
-export function isAllowedImage(src: string): boolean {
-  if (!src || src.trim() !== src || /[\x00-\x1f\x7f-\x9f]/.test(src)) return false;
-  if (/^data:/i.test(src)) {
-    const data = /^data:image\/(?:png|jpeg|gif|webp);base64,([a-z0-9+/]+={0,2})$/i.exec(src)?.[1];
-    return !!data && (data.endsWith('=') ? data.length % 4 === 0 : data.length % 4 !== 1);
+const IMAGE_DATA_PREFIXES = [
+  'data:image/png;base64,',
+  'data:image/jpeg;base64,',
+  'data:image/gif;base64,',
+  'data:image/webp;base64,',
+];
+
+function asciiLower(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+function startsWithAsciiIgnoreCase(src: string, prefix: string): boolean {
+  if (src.length < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i++) {
+    if (asciiLower(src.charCodeAt(i)) !== prefix.charCodeAt(i)) return false;
   }
+  return true;
+}
+
+/**
+ * 校验标准 `data:image/(png|jpeg|gif|webp);base64,<payload>` 地址。
+ * 逐字符线性扫描，与原正则 `^data:image\/(?:png|jpeg|gif|webp);base64,([a-z0-9+/]+={0,2})$` + 长度模 4 规则完全等价：
+ * 字符集严格限定 A-Z a-z 0-9 + /，`=` 只能出现在末尾且最多 2 个，载荷非空，模 4 约束不变。
+ */
+export function isValidBase64ImageDataUrl(src: string): boolean {
+  let headerLength = 0;
+  for (const prefix of IMAGE_DATA_PREFIXES) {
+    if (startsWithAsciiIgnoreCase(src, prefix)) {
+      headerLength = prefix.length;
+      break;
+    }
+  }
+  if (!headerLength) return false;
+  const length = src.length;
+  if (length <= headerLength) return false;
+  let baseChars = 0;
+  let padding = 0;
+  for (let i = headerLength; i < length; i++) {
+    const code = src.charCodeAt(i);
+    if (code === 61) { // '='
+      padding++;
+      if (padding > 2) return false;
+      continue;
+    }
+    // '=' 一旦出现，后面只能是 '='；这里遇到普通 base64 字符说明填充出现在中间。
+    if (padding > 0) return false;
+    const isBase64Char = (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+      || (code >= 48 && code <= 57) || code === 43 || code === 47;
+    if (!isBase64Char) return false;
+    baseChars++;
+  }
+  if (baseChars === 0) return false;
+  const payloadLength = length - headerLength;
+  return padding > 0 ? payloadLength % 4 === 0 : payloadLength % 4 !== 1;
+}
+
+// 单次文档加载作用域内的图片校验结果缓存：同步解析结束后立刻释放，不长期强引用大图字符串。
+let imageValidationScope: Map<string, boolean> | null = null;
+
+/** 在单次 markdownToEditorHtml / setMarkdown 解析期间复用同一 src 的校验结果；支持嵌套调用与异常退出释放。 */
+export function withImageValidationScope<T>(fn: () => T): T {
+  if (imageValidationScope) return fn();
+  const scope = new Map<string, boolean>();
+  imageValidationScope = scope;
+  try {
+    return fn();
+  } finally {
+    imageValidationScope = null;
+  }
+}
+
+/** 当前是否处于图片校验作用域（作用域结束必须为 false）。 */
+export function hasActiveImageValidationScope(): boolean {
+  return imageValidationScope !== null;
+}
+
+function computeIsAllowedImage(src: string): boolean {
+  // 与旧实现先做“无首尾空白/无控制字符”预检再匹配数据地址正则等价：
+  // 精确前缀与逐字符 base64 扫描本身就会拒绝任何空白、控制字符与非法字符。
+  if (/^data:/i.test(src)) return isValidBase64ImageDataUrl(src);
+  if (!src || src.trim() !== src || /[\x00-\x1f\x7f-\x9f]/.test(src)) return false;
   if (/^(?:https?|asset):\/\//i.test(src)) {
     try {
       const url = new URL(src);
@@ -56,6 +130,18 @@ export function isAllowedImage(src: string): boolean {
   // 本地地址只允许盘符带冒号，双斜线开头可能变成网络请求。
   if (/^[a-z]:[\\/]/i.test(src)) return !src.slice(2).includes(':');
   return !/^[\\/]{2}|^[?#]|:/.test(src);
+}
+
+// Markdown、粘贴 HTML、原始 HTML 预览和导出使用同一套图片地址规则。
+export function isAllowedImage(src: string): boolean {
+  if (imageValidationScope) {
+    const cached = imageValidationScope.get(src);
+    if (cached !== undefined) return cached;
+    const result = computeIsAllowedImage(src);
+    imageValidationScope.set(src, result);
+    return result;
+  }
+  return computeIsAllowedImage(src);
 }
 
 function sanitizeAttributes(el: HTMLElement, tag: string, opts: SanitizeSafeHtmlOptions): void {

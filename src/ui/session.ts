@@ -9,6 +9,7 @@ export interface LastSession {
 
 export const SESSION_MAX_FILES = 20;
 export const SESSION_RESTORE_TIMEOUT_MS = 3000;
+export const SESSION_RESTORE_BUDGET_MS = SESSION_RESTORE_TIMEOUT_MS * 2;
 
 function absolute(path: unknown): path is string {
   return typeof path === 'string' && !path.includes('\0') &&
@@ -100,11 +101,11 @@ export function isMissingFileError(err: unknown): boolean {
   return /\bENOENT\b|\bnot_found\b|no such file|\(os error [23]\)/i.test(String(err));
 }
 
-export async function readWithTimeout<T>(read: () => Promise<T>, onTimeout?: () => void): Promise<ReadResult<T>> {
+export async function readWithTimeout<T>(read: () => Promise<T>, onTimeout?: () => void, timeoutMs = SESSION_RESTORE_TIMEOUT_MS): Promise<ReadResult<T>> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { onTimeout?.(); reject(new Error('读取超时')); }, SESSION_RESTORE_TIMEOUT_MS);
+      timer = setTimeout(() => { onTimeout?.(); reject(new Error('读取超时')); }, timeoutMs);
     });
     return { status: 'ok', value: await Promise.race([read(), timeout]) };
   } catch (err) {
@@ -119,10 +120,12 @@ export async function readWithTimeout<T>(read: () => Promise<T>, onTimeout?: () 
 
 export async function readSessionFiles<T>(paths: string[], read: (path: string, smallOnly?: boolean) => Promise<T>, active?: string | null) {
   const results: ReadResult<T>[] = [];
-  let stopped = false;
+  const deadline = Date.now() + SESSION_RESTORE_BUDGET_MS;
   for (const path of paths) {
-    results.push(stopped ? { status: 'timeout_or_error' } : await readWithTimeout(
-      () => isSamePath(active, path) ? read(path) : read(path, true), () => { stopped = true; }));
+    const remaining = deadline - Date.now();
+    results.push(remaining <= 0 ? { status: 'timeout_or_error' } : await readWithTimeout(
+      () => isSamePath(active, path) ? read(path) : read(path, true), undefined,
+      Math.min(SESSION_RESTORE_TIMEOUT_MS, remaining)));
   }
   return results;
 }

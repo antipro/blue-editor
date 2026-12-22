@@ -303,13 +303,18 @@ dependencies = [
 
 [[package]]
 name = "blue-editor"
-version = "1.9.2"
+version = "1.9.7"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "encoding_rs",
  "libc",
  "minisign-verify",
  "notify",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "serde",
  "serde_json",
  "sha1",

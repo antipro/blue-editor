@@ -195,6 +195,7 @@ export class BubbleToolbarController {
   private linkRow: HTMLElement;
   private linkInput: HTMLInputElement;
   private linkClearBtn: HTMLButtonElement;
+  private linkOpenBtn: HTMLButtonElement;
   private formatButtons = new Map<FormatKey, HTMLButtonElement>();
   private linkEditing = false;
   private savedRange: { from: number; to: number } | null = null;
@@ -204,7 +205,7 @@ export class BubbleToolbarController {
   constructor(
     barEl: HTMLElement,
     editor: Editor,
-    callbacks: { onCard: (text: string) => void }
+    callbacks: { onCard: (text: string) => void; onOpenLink?: (href: string) => void }
   ) {
     this.el = barEl;
     this.editor = editor;
@@ -259,14 +260,44 @@ export class BubbleToolbarController {
     this.formatButtons.set('link', linkBtn);
     this.mainRow.appendChild(linkBtn);
 
+    // 选区落在链接上时出现的克制小按钮，用 click 打开，方便不熟悉快捷键的用户。
+    const linkOpenBtn = document.createElement('button');
+    linkOpenBtn.type = 'button';
+    linkOpenBtn.title = '打开链接';
+    linkOpenBtn.setAttribute('aria-label', '打开链接');
+    linkOpenBtn.className = 'hidden';
+    linkOpenBtn.innerHTML = `${iconSvg('external', 13)}<span>打开</span>`;
+    linkOpenBtn.addEventListener('mousedown', (e) => {
+      if (e.button === 0) e.preventDefault();
+    });
+    linkOpenBtn.addEventListener('click', () => {
+      const href = String(this.editor.getAttributes('link').href || '');
+      if (!href) return;
+      this.hide();
+      callbacks.onOpenLink?.(href);
+    });
+    this.linkOpenBtn = linkOpenBtn;
+    this.mainRow.appendChild(linkOpenBtn);
+
     const cardBtn = document.createElement('button');
     cardBtn.type = 'button';
     cardBtn.title = '用选中文字生成分享卡片';
     cardBtn.innerHTML = `${iconSvg('card', 14)}<span>金句卡</span>`;
     cardBtn.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      const { from, to } = this.editor.state.selection;
-      const selected = this.editor.state.doc.textBetween(from, to, '\n');
+      // 只保住编辑器焦点和选区；弹窗放到松手后的 click 再打开，避免随后的松手被当成点了遮罩。
+      if (e.button === 0) e.preventDefault();
+    });
+    cardBtn.addEventListener('click', () => {
+      const { selection, doc } = this.editor.state;
+      if (selection.empty || !(selection instanceof TextSelection)) {
+        this.hide();
+        return;
+      }
+      const selected = doc.textBetween(selection.from, selection.to, '\n');
+      if (!selected.trim()) {
+        this.hide();
+        return;
+      }
       this.hide();
       callbacks.onCard(selected);
     });
@@ -346,6 +377,7 @@ export class BubbleToolbarController {
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
+    this.linkOpenBtn?.classList.toggle('hidden', !this.editor.isActive('link'));
   }
 
   private enterLinkMode(): void {
@@ -488,6 +520,7 @@ export class BubbleToolbarController {
     this.savedRange = null;
     this.linkRow.classList.add('hidden');
     this.mainRow.classList.remove('hidden');
+    this.linkOpenBtn?.classList.add('hidden');
     this.el.classList.add('hidden');
   }
 

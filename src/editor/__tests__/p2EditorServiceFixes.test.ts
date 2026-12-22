@@ -88,7 +88,7 @@ it('M14 图片和链接的标题保留引号、反斜线和前导零，没标题
   const title = String.raw`说明 \"原文\" \\ 路径`;
   const editor = roundTrip(`[链接](docs/a.md "${title}") [普通](b.md)\n\n![图](p.png "${title}")\n\n![编号](q.png "001")\n\n![普通](r.png)`);
   expect(editor.view.dom.querySelector('a')?.title).toBe('说明 "原文" \\ 路径');
-  expect(editor.view.dom.querySelector('a[href="b.md"]')?.hasAttribute('title')).toBe(false);
+  expect(editor.view.dom.querySelector('a[href="b.md"]')?.getAttribute('title')).toBe('Ctrl/Cmd + 点击打开文档');
 });
 
 const images = ['![图](123)', '![001](001)', '![图](0)', '![图](false)', '![true](1.5)', '![0](true)'];

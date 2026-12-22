@@ -38,6 +38,46 @@ export function isSamePath(a?: string | null, b?: string | null): boolean {
   return Boolean(a && b && normPath(a) === normPath(b));
 }
 
+const WIN32_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i;
+
+// 普通 Win32 路径段：排除会改变语义的结尾点/空格、保留设备名、数据流和非法字符。
+function isPlainWin32Segment(segment: string): boolean {
+  if (!segment || segment === '.' || segment === '..') return false;
+  if (/[. ]$/.test(segment)) return false;
+  if (/[<>:"|?*\/\x00-\x1f]/.test(segment)) return false;
+  return !WIN32_RESERVED_NAME.test(segment);
+}
+
+/**
+ * 仅用于 Windows 外部打开的路径判等键：把合法的 \\?\C:\ 与 \\?\UNC\server\share
+ * 扩展前缀折叠为普通盘符 / UNC 写法，卷 GUID 与带特殊语义的路径保持原样。
+ * 原路径仍用于实际读写，不改变 normPath 的既有语义。
+ */
+export function windowsExternalPathKey(p: string): string {
+  let path = p;
+  if (path.startsWith('\\\\?\\')) {
+    const rest = path.slice(4);
+    const drive = /^([a-z]:)\\(.*)$/is.exec(rest);
+    if (drive) {
+      const tail = drive[2].replace(/\\+$/, '');
+      if (!tail || tail.split('\\').every(isPlainWin32Segment)) path = `${drive[1]}\\${drive[2]}`;
+    } else {
+      const unc = /^unc\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/is.exec(rest);
+      if (unc && isPlainWin32Segment(unc[1]) && isPlainWin32Segment(unc[2])) {
+        const tail = (unc[3] ?? '').replace(/\\+$/, '');
+        if (!tail || tail.split('\\').every(isPlainWin32Segment)) {
+          path = `\\\\${unc[1]}\\${unc[2]}${unc[3] !== undefined ? `\\${unc[3]}` : ''}`;
+        }
+      }
+    }
+  }
+  return normPath(path);
+}
+
+export function isSameWindowsExternalPath(a?: string | null, b?: string | null): boolean {
+  return Boolean(a && b && windowsExternalPathKey(a) === windowsExternalPathKey(b));
+}
+
 function withSlash(dir: string): string {
   return dir.endsWith('/') ? dir : `${dir}/`;
 }
@@ -83,19 +123,24 @@ export function fileUrlToLocalPath(src: string): string {
   }
 }
 
+function decodePathRef(ref: string): string {
+  try {
+    return decodeURIComponent(ref);
+  } catch {
+    // 文件名里可能本来就有百分号，按原名查找。
+    return ref;
+  }
+}
+
 // 外部链接和缺少基准目录的相对引用没有可供本地读取的路径。
 export function resolveLocalPath(docPath: string | null, rawRef: string): string {
   if (/^file:\/\//i.test(rawRef)) return fileUrlToLocalPath(rawRef);
   const [ref] = rawRef.split(/[?#]/, 1);
   if (!ref) return '';
-  if (rootOf(slash(ref))) return localPath(ref);
+  // 绝对路径同样先按 URL 编码还原，兼容 Typora 导出的 %20 空格和中文文件名。
+  if (rootOf(slash(ref))) return localPath(decodePathRef(ref));
   if (!docPath || /^[a-z][a-z\d+.-]*:/i.test(ref)) return '';
-  let relative = ref;
-  try {
-    relative = decodeURIComponent(ref);
-  } catch {
-    // 文件名里可能本来就有百分号，按原名查找。
-  }
+  const relative = decodePathRef(ref);
   const dir = /[\\/]/.test(docPath) ? dirname(docPath) : '.';
   return localPath(withSlash(slash(dir)) + relative);
 }

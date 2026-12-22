@@ -1,6 +1,6 @@
 // 编辑器组装工厂：整合 TipTap 真所见即所得内核、图片自动压缩落盘、专注/打字机模式与大纲提取
 
-import { createDocument, Editor, type Range } from '@tiptap/core';
+import { createDocument, Editor, mergeAttributes, type Range } from '@tiptap/core';
 import { closeHistory, isHistoryTransaction, redoDepth, undoDepth } from '@tiptap/pm/history';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { isBulkEdit } from './codeHighlight';
@@ -8,7 +8,7 @@ import { ReplaceStep } from '@tiptap/pm/transform';
 import { EditorState, Plugin, PluginKey, Selection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
-import Link from '@tiptap/extension-link';
+import Link, { isAllowedUri as defaultLinkIsAllowedUri } from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import Table from '@tiptap/extension-table';
 import TableRow from '@tiptap/extension-table-row';
@@ -36,10 +36,17 @@ import { SlashMenuController } from './slash';
 import { BubbleToolbarController, TableToolbarController } from './table-bar';
 import { bridge, type AppSettings } from '../services/bridge';
 import { isAllowedImage, editorJsonToMarkdown, markdownToEditorHtml, type BlockLine, type PreviewAnchor } from '../services/markdown';
+import { withImageValidationScope } from '../services/htmlSanitizer';
 
 // 按原文读取图片属性和标题，避免把 001、false 等内容转成数字或布尔值。
 function textAttribute(name: string) {
   return { default: null, parseHTML: (element: HTMLElement) => element.getAttribute(name) };
+}
+
+const LOCAL_DOC_LINK_RE = /\.(?:md|markdown|mdown|txt)(?:[?#].*)?$/i;
+
+function linkHoverHint(href: string): string {
+  return LOCAL_DOC_LINK_RE.test(href) ? 'Ctrl/Cmd + 点击打开文档' : 'Ctrl/Cmd + 点击打开链接';
 }
 
 const findHighlightKey = new PluginKey<DecorationSet>('findHighlight');
@@ -312,6 +319,11 @@ export function createBlueEditor(opts: EditorHostOptions) {
     refreshEditorImages(editor.view.dom, opts.getDocPath());
   }
 
+  const openEditorLink = (href: string) => {
+    // 双斜杠链接按 HTTPS 打开，避免把网络地址当成本地共享路径。
+    opts.onOpenLink(href.startsWith('//') ? `https:${href}` : href);
+  };
+
   const editor = new Editor({
     element: opts.element,
     extensions: [
@@ -334,23 +346,52 @@ export function createBlueEditor(opts: EditorHostOptions) {
         },
       }),
       Link.extend({
+        addOptions() {
+          return {
+            ...this.parent?.(),
+            // 去掉默认的 target="_blank"，避免点击文档链接时跳出新窗口或应用自身地址。
+            HTMLAttributes: { target: null, rel: null, class: null },
+          };
+        },
         addAttributes() {
-          return { ...this.parent?.(), title: textAttribute('title') };
+          const parent = this.parent?.() ?? {};
+          const { target: _target, rel: _rel, class: _class, ...rest } = parent as Record<string, unknown>;
+          return { ...rest, title: textAttribute('title') };
+        },
+        renderHTML({ HTMLAttributes }) {
+          const attrs: Record<string, unknown> = { ...HTMLAttributes };
+          const href = String(attrs.href ?? '');
+          const allowed = this.options.isAllowedUri(href, {
+            defaultValidate: url => !!defaultLinkIsAllowedUri(url, this.options.protocols),
+            protocols: this.options.protocols,
+            defaultProtocol: this.options.defaultProtocol,
+          });
+          if (!allowed) attrs.href = '';
+          else if (!attrs.title && href) attrs.title = linkHoverHint(href);
+          return ['a', mergeAttributes(this.options.HTMLAttributes, attrs), 0];
         },
       }).configure({
         openOnClick: false,
         autolink: true,
         isAllowedUri(url, { defaultValidate }) {
           if (!url || /[\x00-\x1f\x7f-\x9f]/.test(url)) return false;
-          const compact = url.replace(/[\s\u180e\u2000-\u2029]/g, '');
-          if (url.startsWith('//')) {
-            if (!/^\/\/[^/?#\\\s]/.test(url) || url.includes('\\')) return false;
-            try { return !!new URL(`https:${url}`).hostname; }
+          const trimmed = url.trim();
+          const compact = trimmed.replace(/[\s\u180e\u2000-\u2029]/g, '');
+          if (!compact) return false;
+          if (trimmed.startsWith('//')) {
+            if (!/^\/\/[^/?#\\\s]/.test(trimmed) || trimmed.includes('\\')) return false;
+            try { return !!new URL(`https:${trimmed}`).hostname; }
             catch { return false; }
           }
+          // 本地 file:// 文档链接交给编辑器内打开流程，不放给外部浏览器。
+          if (/^file:\/\//i.test(trimmed)) return compact.length > 7;
+          // Windows 盘符路径（C:\... 或 C:/...）允许空格和中文，排除多余冒号。
+          if (/^[a-z]:[\\/]/i.test(trimmed)) return !trimmed.slice(2).includes(':');
+          // 单斜杠开头的 Unix 绝对路径。
+          if (trimmed.startsWith('/')) return true;
           // 只有首段不含冒号的相对地址可以跳过协议校验。
           if (/^[^/?#]*:/.test(compact)) return defaultValidate(compact);
-          return !!compact && !/^[\\/]{2}/.test(compact);
+          return !/^[\\/]{2}/.test(compact);
         },
       }),
       Placeholder.configure({
@@ -396,6 +437,37 @@ export function createBlueEditor(opts: EditorHostOptions) {
     ],
     editorProps: {
       handleDOMEvents: {
+        mousedown(_view, event) {
+          // 中键或 Ctrl/Cmd 点击链接：只拦住浏览器默认动作，真正打开放在 click/auxclick，避免重复触发。
+          if (event.button !== 1 && !((event.ctrlKey || event.metaKey) && event.button === 0)) return false;
+          const a = (event.target as HTMLElement | null)?.closest?.('a');
+          if (!a?.getAttribute('href')) return false;
+          event.preventDefault();
+          return true;
+        },
+        click(view, event) {
+          const a = (event.target as HTMLElement | null)?.closest?.('a');
+          if (!a) return false;
+          const href = a.getAttribute('href') || '';
+          // 无论是否打开，都拦住 <a> 的浏览器原生导航（尤其是相对路径跳到应用自身页面）。
+          event.preventDefault();
+          if (!href) return false;
+          if (event.ctrlKey || event.metaKey || !view.editable) {
+            openEditorLink(href);
+            return true;
+          }
+          // 编辑态普通左键点击保留光标进入链接文字，方便直接修改。
+          return false;
+        },
+        auxclick(_view, event) {
+          if (event.button !== 1) return false;
+          const a = (event.target as HTMLElement | null)?.closest?.('a');
+          if (!a) return false;
+          const href = a.getAttribute('href') || '';
+          event.preventDefault();
+          if (href) openEditorLink(href);
+          return true;
+        },
         paste(view, event) {
           const data = event.clipboardData;
           if (!opts.onLargePaste || !view.editable || !data?.getData || event.target instanceof HTMLInputElement
@@ -430,8 +502,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
         if (a && (event.ctrlKey || event.metaKey || !editor.isEditable)) {
           event.preventDefault();
           const href = a.getAttribute('href') || '';
-          // 双斜杠链接按 HTTPS 打开，避免把网络地址当成本地共享路径。
-          if (href) opts.onOpenLink(href.startsWith('//') ? `https:${href}` : href);
+          if (href) openEditorLink(href);
           return true;
         }
         return false;
@@ -580,6 +651,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
   tableCtrl = new TableToolbarController(opts.tableBarEl, editor);
   bubbleCtrl = new BubbleToolbarController(opts.bubbleBarEl, editor, {
     onCard: opts.onOpenCard,
+    onOpenLink: opts.onOpenLink,
   });
 
   const onScrollContainerScroll = () => {
@@ -654,9 +726,10 @@ export function createBlueEditor(opts: EditorHostOptions) {
       const t0 = performance.now();
       let doc = cachedDoc;
       if (!doc || doc.type.schema !== editor.schema) {
-        const parsed = createDocument(markdownToEditorHtml(md), editor.schema, {}, {
+        // Markdown 解析与 TipTap 建树共用一次图片校验作用域，同一 data:image 不重复扫描，结束后立即释放。
+        const parsed = withImageValidationScope(() => createDocument(markdownToEditorHtml(md), editor.schema, {}, {
           errorOnInvalidContent: editor.options.enableContentCheck,
-        });
+        }));
         // 只在内存中修表、补链接，避免高亮和历史插件处理整篇替换。
         const previous = editor.state;
         const normalizer = previous.reconfigure({ plugins: previous.plugins.filter(p => !!p.spec.appendTransaction) });
@@ -694,7 +767,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
       cancelPendingRawHtmlEdits();
       beginDocumentLoad();
       try {
-        const doc = createDocument(markdownToEditorHtml(md), editor.schema);
+        const doc = withImageValidationScope(() => createDocument(markdownToEditorHtml(md), editor.schema));
         cancelScroll();
         // 单独记录这一次整篇替换，不和前后紧挨着的输入合并。
         const tr = closeHistory(editor.state.tr).setTime(0);

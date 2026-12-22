@@ -127,13 +127,30 @@ export function applyCnTypographyToEditor(editor: Editor): number {
   return totalCount;
 }
 
-/** 统计精准中文字数 + 英文词数，以及阅读分钟数 */
+/** 统计精准中文字数 + 英文词数，以及阅读分钟数（单遍字符扫描，规则与旧正则实现完全一致） */
 export function countDocumentWords(text: string): { chars: number; minutes: number } {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return { chars: 0, minutes: 1 };
-  const cjk = (clean.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
-  const words = (clean.replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, ' ').match(/[A-Za-z0-9_]+/g) || []).length;
-  const total = cjk + words;
+  let total = 0;
+  let inWord = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    // 与旧实现一致：只统计这两段 CJK 统一汉字，每个汉字记 1；其余字符不作为中文计数。
+    if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf)) {
+      total++;
+      inWord = false;
+      continue;
+    }
+    // 英文词/数字串：连续 [A-Za-z0-9_] 记 1 个词，遇到其他任意字符（含空白、标点、全角、代理对）断开。
+    const isWordChar = (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
+      || (code >= 0x30 && code <= 0x39) || code === 0x5f;
+    if (isWordChar) {
+      if (!inWord) {
+        total++;
+        inWord = true;
+      }
+    } else {
+      inWord = false;
+    }
+  }
   const minutes = Math.max(1, Math.ceil(total / 380));
   return { chars: total, minutes };
 }

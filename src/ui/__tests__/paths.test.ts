@@ -76,9 +76,20 @@ it.each([
   ['/a/b.md', '%E4%B8%AD%E6%96%87.md#sec', '/a/中文.md'],
   ['Z:/foo.md', 'a%20b%23%2520.md', 'Z:\\a b#%20.md'],
   ['/foo.md', 'bad%.png', '/bad%.png'], ['/foo.md', '#sec', ''],
-  ['/foo.md', 'Z:/a%20b.md#sec', 'Z:\\a%20b.md'],
-  ['/foo.md', share + '\\a%20b.md', share + '\\a%20b.md'],
+  ['/foo.md', 'Z:/a%20b.md#sec', 'Z:\\a b.md'],
+  ['/foo.md', share + '\\a%20b.md', share + '\\a b.md'],
   ['Z:/foo.md', '/Users/a/p.png', '/Users/a/p.png'],
+  ['/foo.md', '/Users/alice/Library/Application%20Support/a.png', '/Users/alice/Library/Application Support/a.png'],
+  ['/foo.md', 'C:/Users/alice/My%20Pictures/a.png', 'C:\\Users\\alice\\My Pictures\\a.png'],
+  ['/foo.md', '/Users/alice/100%测试.png', '/Users/alice/100%测试.png'],
+  ['/foo.md', 'C:/Users/alice/100%测试.png', 'C:\\Users\\alice\\100%测试.png'],
+  ['/foo.md', 'file:///Users/alice/Library/Application%20Support/a.png', '/Users/alice/Library/Application Support/a.png'],
+  ['/foo.md', 'file:///D:/Pics/A%23B.png', 'D:\\Pics\\A#B.png'],
+  ['/foo.md', 'file:///D:/Pics/A%2520B.png', 'D:\\Pics\\A%20B.png'],
+  ['/foo.md', 'D:/Pics/A%23B.png', 'D:\\Pics\\A#B.png'],
+  ['/foo.md', 'D:/Pics/A%2520B.png', 'D:\\Pics\\A%20B.png'],
+  ['D:/docs/a.md', './A%23B.png', 'D:\\docs\\A#B.png'],
+  ['D:/docs/a.md', './A%2520B.png', 'D:\\docs\\A%20B.png'],
 ])('从 %s 解析 %s', (doc, ref, expected) => {
   expect(resolveLocalPath(doc, ref)).toBe(expected);
 });

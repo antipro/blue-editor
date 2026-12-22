@@ -1,5 +1,6 @@
 // Blue Editor 后端入口：模块声明、状态注册、应用启动与命令表
 
+mod article_png;
 mod common;
 mod ai;
 mod fs_ops;
@@ -10,6 +11,8 @@ mod snapshots;
 mod updater;
 mod watcher;
 mod window_state;
+#[cfg(windows)]
+mod windows_open;
 
 use tauri::Manager;
 
@@ -35,6 +38,12 @@ use {common::{has_ext, MD_EXTS}, std::path::Path, tauri::Emitter};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    // Windows：关闭配置里的自动建窗，由 setup 在确认本进程负责开窗后手动创建，避免转发进程启动 WebView
+    #[cfg(windows)]
+    let main_window_config = windows_open::take_main_window_config(&mut context);
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -43,7 +52,23 @@ pub fn run() {
         .manage(OpenedFilesState::default())
         .manage(FileWatcherState::default())
         .manage(ai::AiState::default())
-        .setup(|app| {
+        .setup(move |app| {
+            // Windows：在 setup 最前面确定固定配置根、读取已提交设置与命令行文件，尝试转发给已有窗口。
+            // 转发确认后直接退出：不获取会话锁、不注册草稿、不创建 WebView。
+            #[cfg(windows)]
+            let receiver = match windows_open::prepare_startup(app.handle()) {
+                Ok(windows_open::StartupPlan::Forwarded) => return Ok(()),
+                Ok(windows_open::StartupPlan::OpenOwn { receiver }) => receiver,
+                Err(e) => {
+                    // 预期内的启动/转发失败（如已有窗口暂时无响应）：温和提示后正常退出，
+                    // 绝不把 Err 交回 Tauri setup 触发 panic!/abort
+                    windows_open::show_startup_error(&format!(
+                        "Blue Editor 启动时遇到问题：\n{e}\n\n请稍后重试。"
+                    ));
+                    app.handle().exit(1);
+                    return Ok(());
+                }
+            };
             let session = common::settings_file(app.handle())
                 .map(|path| settings_themes::SessionOwnershipState::acquire(&path))
                 .unwrap_or_default();
@@ -101,6 +126,38 @@ pub fn run() {
                 });
             }
 
+            // Windows：本进程负责开窗时才用原 main 配置手动建窗；建窗失败温和提示后正常退出，
+            // 已登记的接收管道与标记随 receiver 释放（注销），等待者重试。
+            #[cfg(windows)]
+            {
+                let Some(cfg) = main_window_config.as_ref() else {
+                    windows_open::show_startup_error(
+                        "Blue Editor 启动时遇到问题：\n缺少主窗口配置。",
+                    );
+                    drop(receiver);
+                    app.handle().exit(1);
+                    return Ok(());
+                };
+                let window = match tauri::WebviewWindowBuilder::from_config(app.handle(), cfg)
+                    .and_then(|builder| builder.build())
+                {
+                    Ok(window) => window,
+                    Err(e) => {
+                        windows_open::show_startup_error(&format!(
+                            "Blue Editor 启动时遇到问题：\n创建主窗口失败：{e}\n\n请稍后重试。"
+                        ));
+                        drop(receiver);
+                        app.handle().exit(1);
+                        return Ok(());
+                    }
+                };
+                // 原生窗口句柄已就绪后才启动接收线程并开始接受确认
+                let _ = window.hwnd();
+                if let Some(registration) = receiver {
+                    registration.start(app.handle());
+                }
+            }
+
             // 分平台初始化原生窗口框架，并在启动首帧按已保存皮肤刷色避免闪白或露系统强调色
             if let Some(win) = app.get_webview_window("main") {
                 // macOS 兜底确保保留原生红绿灯一体式顶栏（主配置亦在 tauri.macos.conf.json 中声明）
@@ -131,10 +188,22 @@ pub fn run() {
                 window_state::restore(&win, &settings);
                 let _ = win.set_focus();
             }
+            // Windows：窗口销毁时停止接收线程并释放登记标记（不在 CloseRequested 处理，用户可能取消）
+            #[cfg(windows)]
+            if let Some(win) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                win.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        windows_open::shutdown(&handle);
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             common::get_startup_files,
+            common::windows_take_open_files,
+            common::windows_set_closing,
             fs_ops::read_text_file,
             fs_ops::write_text_file,
             fs_ops::write_binary_file,
@@ -166,6 +235,9 @@ pub fn run() {
             settings_themes::themes_create_template,
             settings_themes::themes_open_dir,
             print_pdf::export_pdf,
+            article_png::render_article_png,
+            article_png::cancel_article_png,
+            article_png::save_article_png,
             updater::get_app_version,
             updater::check_github_release,
             updater::download_and_launch_installer,
@@ -178,14 +250,19 @@ pub fn run() {
             ai::ai_list_models,
             ai::ai_test_connection,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("启动 Blue Editor 失败");
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             window_state::save(app_handle);
             settings_themes::flush_cached_session_on_exit(app_handle);
-            app_handle.state::<snapshots::DraftState>().close();
+            // 转发进程没有注册 DraftState 与会话锁：用 try_state 安全跳过退出保存
+            if let Some(draft) = app_handle.try_state::<snapshots::DraftState>() {
+                draft.close();
+            }
+            #[cfg(windows)]
+            windows_open::shutdown(app_handle);
         }
         // macOS Finder 双击 .md：冷启动阶段暂存供前端读取，前端就绪后直接事件推送不再堆积
         #[cfg(target_os = "macos")]

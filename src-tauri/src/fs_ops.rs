@@ -150,6 +150,10 @@ pub async fn write_text_file(
             eol: eol.as_deref(),
         };
         let watcher = app.try_state::<FileWatcherState>();
+        // Windows 改走公共入口，保存历史与设置、草稿、会话锁使用同一固定配置根；macOS 保持原行为
+        #[cfg(windows)]
+        let dir = crate::common::app_data_dir(&app)?;
+        #[cfg(not(windows))]
         let dir = app.path().app_data_dir().map_err(|e| format!("无法获取应用数据目录: {e}"))?;
         write_with_history(&dir, &path, content, opts, watcher.as_deref(), now_ms)
     })

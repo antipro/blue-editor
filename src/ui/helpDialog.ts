@@ -4,6 +4,7 @@ import { iconSvg, type IconName } from '../utils/icons';
 import { $ } from './dom';
 import { copyProjectRecommendation, openProjectRepo } from './projectShare';
 import type { SidebarPane, SidebarOptions } from './sidebarState';
+import type { PublishTab } from './publishDialog';
 
 export type HelpGroup = 'write' | 'focus' | 'publish' | 'efficiency';
 
@@ -22,7 +23,7 @@ export interface HelpDialogDeps {
   runCnTypography: () => void;
   toggleSidebar: (force?: boolean, persist?: boolean) => void;
   toggleEditorFullWidth: () => void;
-  openPublishDialog: (tab: 'wechat' | 'card' | 'export') => void;
+  openPublishDialog: (tab: PublishTab) => void;
   openSettingsDialog: (tab?: 'appearance' | 'writing' | 'about') => Promise<void>;
   createTab: () => void;
   switchSidebarPane: (pane: SidebarPane, opts?: SidebarOptions) => void;
@@ -81,7 +82,7 @@ const HELP_GROUPS: Record<HelpGroup, HelpCard[]> = {
   publish: [
     { icon: 'publish', name: '一稿多发', desc: '同一篇文章一键复制成公众号（内联样式+外链脚注）、知乎、掘金的格式，到目标平台直接粘贴。', kbd: 'Ctrl+Shift+C', try: () => { closeHelp(); d().openPublishDialog('wechat'); }, tryLabel: '打开' },
     { icon: 'card', name: '金句分享卡片', desc: '选中一段金句一键生成 2× 高清分享图，6 套精品皮肤风格适配小红书 / 朋友圈。', try: () => { closeHelp(); d().openPublishDialog('card'); }, tryLabel: '打开' },
-    { icon: 'file', name: '免依赖导出', desc: '不用装 Pandoc / WPS / Word，直接导出 Word (.docx)、无页眉页脚 A4 PDF (.pdf)、单文件 HTML。', try: () => { closeHelp(); d().openPublishDialog('export'); }, tryLabel: '打开' },
+    { icon: 'file', name: '免依赖导出', desc: '不用装 Pandoc / WPS / Word，直接导出 Word (.docx)、无页眉页脚 A4 PDF (.pdf)、单文件 HTML；桌面版还能把整篇文档导出为桌面版或手机版高清长图，复制图片或保存 PNG 都很方便。', try: () => { closeHelp(); d().openPublishDialog('export'); }, tryLabel: '打开' },
     { icon: 'copy', name: '专业复制', desc: '代码块右上角一键复制纯代码；选中任意文字按 Ctrl+Alt+C 复制为精确 Markdown。', kbd: 'Ctrl+Alt+C' },
   ],
   efficiency: [

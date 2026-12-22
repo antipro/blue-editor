@@ -124,6 +124,12 @@ export interface AppSettings {
   skipUpdateVersion?: string;
   recentDir?: string;
   restoreSession?: boolean;
+  /** 启动时默认进入沉浸模式，默认 false */
+  launchImmersive?: boolean;
+  /** 关闭最后一个标签页时直接退出应用（仅桌面端），默认 false */
+  closeLastTabExits?: boolean;
+  /** Windows 双击文件时的打开方式：tab 在现有窗口新标签页打开（默认），window 在新窗口打开 */
+  windowsOpenMode?: 'tab' | 'window';
   lastSession?: LastSession | null;
 }
 
@@ -276,6 +282,18 @@ export const bridge = {
   async consumeStartupFiles(): Promise<string[]> {
     if (!isTauri()) return [];
     return invoke<string[]>('get_startup_files');
+  },
+
+  /** Windows 桌面：一次性取回原生层尚未交给前端的双击/命令行打开文件；其他环境返回空数组 */
+  async windowsTakeOpenFiles(): Promise<string[]> {
+    if (!isTauri() || !isWindows()) return [];
+    return invoke<string[]>('windows_take_open_files');
+  },
+
+  /** Windows 桌面：告知原生层当前是否正在关窗；仍有待交接文件时返回 false 并保持可接收 */
+  async windowsSetClosing(closing: boolean): Promise<boolean> {
+    if (!isTauri() || !isWindows()) return true;
+    return invoke<boolean>('windows_set_closing', { closing });
   },
 
   async pickOpenFile(): Promise<string | null> {
@@ -445,6 +463,13 @@ export const bridge = {
       console.error('读取设置失败，已回退默认设置：', e);
       return {};
     }
+  },
+
+  /** 运行期局部刷新专用：直接读取后端设置，失败只抛给调用方，绝不污染启动期 settingsLoadFailed 保护 */
+  async settingsReadRaw(): Promise<AppSettings> {
+    const value = isTauri() ? await invoke<AppSettings>('settings_get') : readLocalSettings();
+    if (!isPlainObject(value)) throw new Error('设置格式异常');
+    return value;
   },
 
   async settingsSet(patch: Partial<AppSettings>): Promise<void> {
@@ -666,4 +691,65 @@ export const bridge = {
     return invoke<string>('download_and_launch_installer', { url, fileName });
   },
 
+  /** 整篇导出长图仅支持 Tauri 桌面端（Windows / macOS）；纯浏览器网页端返回 false */
+  supportsArticleImage(): boolean {
+    return isTauri() && (isWindows() || isMac());
+  },
+
+  /** 当前是否运行在桌面应用内（Tauri）；纯浏览器网页模式返回 false */
+  isDesktop(): boolean {
+    return isTauri();
+  },
+
+  /** 当前是否运行在 Tauri 桌面容器内 */
+  isTauri(): boolean {
+    return isTauri();
+  },
+
+  /** 当前是否运行在 Windows 平台（普通浏览器与桌面端都会按平台返回） */
+  isWindows(): boolean {
+    return isWindows();
+  },
+
+  /** 离屏渲染整篇文档为 PNG，返回原始二进制字节 */
+  async renderArticlePng(params: { jobId: string; width: 375 | 800; body: string; css: string }): Promise<Uint8Array> {
+    const result = await invoke<ArrayBuffer | Uint8Array | ArrayBufferView | number[]>('render_article_png', {
+      jobId: params.jobId,
+      width: params.width,
+      body: params.body,
+      css: params.css,
+    });
+    if (result instanceof Uint8Array) return result;
+    if (result instanceof ArrayBuffer) return new Uint8Array(result);
+    if (result && typeof result === 'object' && Object.prototype.toString.call(result) === '[object ArrayBuffer]') {
+      return new Uint8Array(result as unknown as ArrayBuffer);
+    }
+    if (ArrayBuffer.isView(result)) {
+      return new Uint8Array(result.buffer, result.byteOffset, result.byteLength);
+    }
+    if (Array.isArray(result)) return Uint8Array.from(result);
+    throw new Error('导出返回数据格式异常');
+  },
+
+  /** 取消正在进行的离屏长图任务；非桌面端静默返回 */
+  async cancelArticlePng(jobId: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('cancel_article_png', { jobId });
+  },
+
+  /** 通过 JSON 参数保存 PNG（path + 分块 Base64），不依赖 raw fetch 通道 */
+  async saveArticlePng(path: string, bytes: Uint8Array): Promise<void> {
+    await invoke('save_article_png', { path, pngBase64: uint8ToBase64(bytes) });
+  },
+
 };
+
+/** 把字节数组每 32768 字节分块编码为标准 Base64，避免 String.fromCharCode 参数过多导致爆栈 */
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}

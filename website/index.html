@@ -43,7 +43,7 @@
   </svg>
   <header class="mast">
     <a class="brand" href="#top"><img src="./assets/app-icon.svg" alt="" width="39" height="39">Blue Editor</a>
-    <nav aria-label="主导航"><a href="#try">在线试写</a><a href="#features">主要功能</a><a href="#speed">性能对比</a><a href="#download">下载安装</a></nav>
+    <nav aria-label="主导航"><a href="#try">在线试写</a><a href="#features">主要功能</a><a href="#speed">性能对比</a><a href="#philosophy">设计理念</a><a href="#roadmap">后续计划</a><a href="#download">下载安装</a></nav>
     <div class="tools">
       <div id="palette" role="group" aria-label="切换皮肤"></div>
       <a class="repo" aria-label="GitHub 仓库" href="https://github.com/betterblueblue/blue-editor"><svg><use href="#github"/></svg><span>GitHub</span></a>
@@ -97,8 +97,8 @@
         </article>
         <article><h3>原生支持 9 种常用 Mermaid 图表</h3><p>直接在文中画流程图、时序图、状态图、类图、ER 图、甘特图、思维导图、Git 分支图和饼图。</p></article>
         <article><h3>图表跟着皮肤换色</h3><p>用到图表时才加载绘图功能，普通文档照样秒开。图表配色自动适配 6 套皮肤，可导出高清图，也能随正文导出为 PDF、独立 HTML 或 Word。</p></article>
-        <article><h3>多平台发布与文档导出</h3><p>排好版就能复制到公众号、知乎或掘金。直接导出 Word、HTML、PDF，无需安装 Office 或 Pandoc。</p>
-          <div class="sample publish" aria-hidden="true"><svg><use href="#page"/></svg>山中来信.md <b>→</b> Word　HTML　PDF</div>
+        <article><h3>多平台发布与文档导出</h3><p>排好版就能复制到公众号、知乎或掘金。直接导出高清长图、Word、HTML、PDF，无需安装 Office 或 Pandoc。</p>
+          <div class="sample publish" aria-hidden="true"><svg><use href="#page"/></svg>山中来信.md <b>→</b> 长图　Word　HTML　PDF</div>
         </article>
         <article><h3>六套写作皮肤</h3><p>点击下方色卡，试试不同的纸张、字体和配色。</p><div id="swatches" role="group" aria-label="试用皮肤"></div></article>
       </div>
@@ -113,24 +113,61 @@
       </div>
       <div class="privacy"><h2>文件只保存在本机</h2><p>直接读写电脑上的文件，草稿和历史版本也保存在本机。无需账号，写作不连云端，断网也能继续。</p><p>无广告，无遥测。源代码按 <a href="https://github.com/betterblueblue/blue-editor/blob/main/LICENSE">MIT 许可</a> 开放。</p></div>
     </section>
+    <section class="section" id="philosophy">
+      <h2>设计理念与边界</h2>
+      <p class="section-lead">先把取舍说在前面：哪些是我们认真打磨的，哪些不在它的能力范围内。</p>
+      <div class="philosophy-grid">
+        <article>
+          <h3>为什么从 Electron 换成 Tauri 2</h3>
+          <p>最早的 v0.5.x 用 Electron 和 Vditor 写成，安装包超过 110 MB，打开稍长的文档容易卡顿。换成 Tauri 2、系统自带 WebView（Windows 复用 WebView2、macOS 复用 WKWebView，全机共享一份，不用每个软件各塞一份上百 MB 内核）和 ProseMirror 后，安装包降到 3.4 MB 左右，响应轻快许多。不同系统间确实会有少量渲染差异，但对免费开源的轻量写作工具来说，这是务实的取舍。</p>
+        </article>
+        <article>
+          <h3>和 Typora 有什么区别</h3>
+          <p>Typora 是一款经典成熟的付费编辑器，多年打磨的细节和生态很扎实。Blue Editor 不想替代它，而是更偏重日常写作与发布的开箱即用：MIT 免费开源，自带 6 套文房风皮肤、一键中文排版、公式、9 种 Mermaid 图表和本地时光机，写完还能一键复制到公众号、知乎、掘金，或导出高清长图、Word、PDF 等格式。</p>
+        </article>
+        <article>
+          <h3>最适合怎样的你</h3>
+          <p>适合每天写文章、技术笔记、工作总结和自媒体长文的人。想要一个界面顺眼、常用功能齐全、纯本地免注册、打开就能安安静静写字的工具，不需要折腾配置，它就很合适。</p>
+        </article>
+        <article>
+          <h3>不勉强它做什么</h3>
+          <p>它面向日常写作，不适合做超出定位的事：几十 MB、几百 MB 甚至几 GB 的超大 Markdown 或日志文件，虽然有分级保护不会直接卡死，但阅读和检索更适合交给 VS Code、Sublime Text 等工具。为了界面干净、体积克制，也不计划内置 AI 聊天续写、云同步账号或常驻工具栏。</p>
+        </article>
+      </div>
+    </section>
+    <section class="section" id="roadmap">
+      <h2>后续计划与需求征集</h2>
+      <div class="roadmap-card">
+        <p>近期高频迭代已把主力 AI 编程工具的每周 token 限额用得差不多了，<strong>v1.9.7 之后的新功能计划在 12 月 27 日起</strong>按反馈热度陆续更新。这几天依然持续收集大家的使用反馈与新想法，影响正常使用的问题也会及时排查处理。</p>
+        <ul class="roadmap-list">
+          <li><strong>外部文件与左侧目录树自动刷新</strong>：切回窗口静默同步，配合 AI 工具改稿更顺手</li>
+          <li><strong>调用本机 PicGo 等图床服务</strong>：默认保持纯本地，按需启用自动上传图片</li>
+          <li><strong>调用本机 Pandoc 导出更多格式</strong>：检测到本机已安装时直接支持 EPUB 等格式</li>
+        </ul>
+        <div class="roadmap-actions">
+          <a class="primary" href="https://github.com/betterblueblue/blue-editor/issues">去 GitHub 提需求 ↗</a>
+          <a href="https://github.com/betterblueblue/blue-editor/blob/main/ROADMAP.md">查看完整路线图 ↗</a>
+        </div>
+      </div>
+    </section>
     <section class="section" id="download">
-      <div class="release"><h2>下载 Blue Editor</h2><a href="https://github.com/betterblueblue/blue-editor/releases/latest"><span id="version">v1.9.2</span> · <time>2026-12-21</time> 发布 ↗</a></div>
+      <div class="release"><h2>下载 Blue Editor</h2><a href="https://github.com/betterblueblue/blue-editor/releases/latest"><span id="version">v1.9.3</span> · <time>2026-12-21</time> 发布 ↗</a></div>
       <div class="packages">
         <article><h3><svg><use href="#win"/></svg>Windows</h3>
-          <a id="windows" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.2/Blue-Editor_1.9.2_x64-setup.exe">NSIS 安装包 · x64 <span data-size="windows">3.33 MB</span><svg><use href="#down"/></svg></a>
-          <a id="portable" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.2/Blue-Editor-1.9.2-portable.exe">免安装绿色版 · x64 <span data-size="portable">6.77 MB</span><svg><use href="#down"/></svg></a>
+          <a id="windows" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.3/Blue-Editor_1.9.3_x64-setup.exe">NSIS 安装包 · x64 <span data-size="windows">3.33 MB</span><svg><use href="#down"/></svg></a>
+          <a id="portable" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.3/Blue-Editor-1.9.3-portable.exe">免安装绿色版 · x64 <span data-size="portable">6.77 MB</span><svg><use href="#down"/></svg></a>
           <button data-copy="scoop"><svg><use href="#copy"/></svg>复制 Scoop 安装命令</button>
         </article>
         <article><h3><svg><use href="#apple"/></svg>macOS</h3>
-          <a id="silicon" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.2/Blue-Editor_1.9.2_aarch64.dmg">Apple Silicon · .dmg <span data-size="silicon">5.5 MB</span><svg><use href="#down"/></svg></a>
-          <a id="intel" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.2/Blue-Editor_1.9.2_x64.dmg">Intel · .dmg <span data-size="intel">5.7 MB</span><svg><use href="#down"/></svg></a>
+          <a id="silicon" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.3/Blue-Editor_1.9.3_aarch64.dmg">Apple Silicon · .dmg <span data-size="silicon">5.5 MB</span><svg><use href="#down"/></svg></a>
+          <a id="intel" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.3/Blue-Editor_1.9.3_x64.dmg">Intel · .dmg <span data-size="intel">5.7 MB</span><svg><use href="#down"/></svg></a>
           <button data-copy="brew"><svg><use href="#copy"/></svg>复制 Homebrew 安装命令</button>
           <small>首次打开若提示无法验证开发者，请到「系统设置 → 隐私与安全性」点「仍要打开」。</small>
         </article>
       </div>
     </section>
   </main>
-  <footer><span>Blue Editor　© betterblue</span><a href="https://github.com/betterblueblue/blue-editor/releases">更新日志 ↗</a><a href="#top">回到顶部 ↑</a></footer>
+  <footer><span>Blue Editor　© betterblue</span><a href="https://github.com/betterblueblue/blue-editor/releases">更新日志 ↗</a><a href="https://github.com/betterblueblue/blue-editor/blob/main/ROADMAP.md">后续计划 ↗</a><a href="#top">回到顶部 ↑</a></footer>
   <div id="notice" role="status"></div>
   <dialog><form method="dialog"><button>关闭</button></form><label>请手动复制安装命令<textarea readonly rows="5"></textarea></label></dialog>
 </body>

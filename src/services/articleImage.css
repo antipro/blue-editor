@@ -1,0 +1,704 @@
+/* 整篇长图导出排版：所有颜色与尺寸由 articleImage.ts 按内置皮肤与模式注入的 --ai-* 变量提供 */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--ai-bg);
+  -webkit-text-size-adjust: 100%;
+}
+
+.blue-article-root {
+  width: 100%;
+  margin: 0;
+  padding: var(--ai-pad-y) var(--ai-pad-x);
+  background: var(--ai-bg);
+  color: var(--ai-text);
+  font-family: var(--ai-font-body);
+  font-size: var(--ai-font-size);
+  line-height: var(--ai-line-height);
+  letter-spacing: 0.01em;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.blue-article-root > :first-child {
+  margin-top: 0;
+}
+
+.blue-article-root > :last-child {
+  margin-bottom: 0;
+}
+
+/* ---------- 标题与段落 ---------- */
+
+.blue-article-root h1,
+.blue-article-root h2,
+.blue-article-root h3,
+.blue-article-root h4,
+.blue-article-root h5,
+.blue-article-root h6 {
+  font-family: var(--ai-font-heading);
+  color: var(--ai-heading);
+  line-height: 1.36;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.blue-article-root h1 {
+  font-size: var(--ai-h1);
+  margin: 0.7em 0 0.75em;
+  padding-bottom: 0.36em;
+  border-bottom: 1px solid var(--ai-border);
+  letter-spacing: 0.01em;
+}
+
+.blue-article-root h2 {
+  font-size: var(--ai-h2);
+  margin: 1.35em 0 0.6em;
+  padding-left: 11px;
+  border-left: 4px solid var(--ai-accent);
+}
+
+.blue-article-root h3 {
+  font-size: var(--ai-h3);
+  margin: 1.2em 0 0.5em;
+}
+
+.blue-article-root h4 {
+  font-size: var(--ai-h4);
+  margin: 1.05em 0 0.45em;
+}
+
+.blue-article-root h5,
+.blue-article-root h6 {
+  font-size: 0.96em;
+  margin: 0.95em 0 0.4em;
+  color: var(--ai-muted);
+}
+
+.blue-article-root p {
+  margin: 0.85em 0;
+  overflow-wrap: anywhere;
+}
+
+.blue-article-root strong,
+.blue-article-root b {
+  font-weight: 700;
+  color: var(--ai-heading);
+}
+
+.blue-article-root em,
+.blue-article-root i {
+  font-style: italic;
+}
+
+.blue-article-root del,
+.blue-article-root s {
+  color: var(--ai-muted);
+  text-decoration: line-through;
+}
+
+.blue-article-root u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.blue-article-root mark {
+  background: var(--ai-mark-bg);
+  color: inherit;
+  padding: 0 0.16em;
+  border-radius: 3px;
+}
+
+.blue-article-root kbd {
+  font-family: var(--ai-font-mono);
+  font-size: 0.84em;
+  padding: 1px 5px;
+  border: 1px solid var(--ai-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--ai-code-bg);
+  color: var(--ai-code-text);
+}
+
+.blue-article-root sub,
+.blue-article-root sup {
+  font-size: 0.74em;
+  line-height: 0;
+}
+
+.blue-article-root hr {
+  border: 0;
+  border-top: 1px solid var(--ai-border);
+  margin: 1.6em 0;
+  height: 0;
+}
+
+/* 链接在静态长图中不再跳转，仅保留可读的链接样式 */
+.blue-article-root .blue-article-link {
+  color: var(--ai-accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 引用块与 Callout 提示框 ---------- */
+
+.blue-article-root blockquote {
+  margin: 1.1em 0;
+  padding: 11px 15px;
+  border-left: 3px solid var(--ai-quote-border);
+  border-radius: 0 8px 8px 0;
+  background: var(--ai-quote-bg);
+  color: var(--ai-quote-text);
+  overflow-wrap: anywhere;
+}
+
+.blue-article-root blockquote > :first-child {
+  margin-top: 0;
+}
+
+.blue-article-root blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.blue-article-root blockquote > p {
+  margin: 0.4em 0;
+}
+
+.blue-article-root blockquote blockquote {
+  margin: 0.6em 0;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--ai-border-strong);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.blue-article-root .callout-box {
+  --callout-tone: var(--ai-callout-note);
+  --callout-bg: var(--ai-callout-note-bg);
+  --callout-border: var(--ai-callout-note-border);
+  margin: 1.1em 0;
+  padding: 11px 15px 12px;
+  border: 1px solid var(--callout-border);
+  border-left: 3px solid var(--callout-tone);
+  border-radius: 8px;
+  background: var(--callout-bg);
+  color: var(--ai-text);
+  overflow-wrap: anywhere;
+}
+
+.blue-article-root .callout-box[data-kind="tip"] {
+  --callout-tone: var(--ai-callout-tip);
+  --callout-bg: var(--ai-callout-tip-bg);
+  --callout-border: var(--ai-callout-tip-border);
+}
+
+.blue-article-root .callout-box[data-kind="warning"] {
+  --callout-tone: var(--ai-callout-warning);
+  --callout-bg: var(--ai-callout-warning-bg);
+  --callout-border: var(--ai-callout-warning-border);
+}
+
+.blue-article-root .callout-box[data-kind="important"] {
+  --callout-tone: var(--ai-callout-important);
+  --callout-bg: var(--ai-callout-important-bg);
+  --callout-border: var(--ai-callout-important-border);
+}
+
+.blue-article-root .callout-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  color: var(--callout-tone);
+  font-family: var(--ai-font-heading);
+  font-size: 0.85em;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.5;
+}
+
+.blue-article-root .callout-head::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--callout-tone);
+  flex: none;
+}
+
+.blue-article-root .callout-box > :first-child:not(.callout-head) {
+  margin-top: 0;
+}
+
+.blue-article-root .callout-box > :last-child {
+  margin-bottom: 0;
+}
+
+.blue-article-root .callout-box p {
+  margin: 0.4em 0;
+}
+
+/* ---------- 列表与任务清单 ---------- */
+
+.blue-article-root ul,
+.blue-article-root ol {
+  margin: 0.7em 0;
+  padding-left: 1.6em;
+}
+
+.blue-article-root li {
+  margin: 0.28em 0;
+  overflow-wrap: anywhere;
+}
+
+.blue-article-root li > p {
+  margin: 0.2em 0;
+}
+
+.blue-article-root li > ul,
+.blue-article-root li > ol {
+  margin: 0.25em 0;
+}
+
+.blue-article-root ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0;
+  margin: 0.7em 0;
+}
+
+.blue-article-root ul[data-type="taskList"] li[data-type="taskItem"] {
+  position: relative;
+  padding-left: 25px;
+  margin: 0.4em 0;
+  list-style: none;
+}
+
+.blue-article-root ul[data-type="taskList"] li[data-type="taskItem"] > p {
+  margin: 0.16em 0;
+}
+
+.blue-article-root ul[data-type="taskList"] li[data-type="taskItem"].is-checked > p {
+  color: var(--ai-muted);
+}
+
+.blue-article-root .blue-task-box {
+  position: absolute;
+  left: 0;
+  top: 0.34em;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--ai-check-border);
+  border-radius: 4.5px;
+  background: var(--ai-check-bg);
+  display: inline-block;
+}
+
+.blue-article-root .blue-task-box.is-checked {
+  border-color: var(--ai-accent);
+  background: var(--ai-accent);
+}
+
+.blue-article-root .blue-task-box.is-checked::after {
+  content: "";
+  position: absolute;
+  left: 4.2px;
+  top: 1.2px;
+  width: 4.6px;
+  height: 8.6px;
+  border: solid var(--ai-on-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(42deg);
+}
+
+/* ---------- 折叠块（长图中全部展开） ---------- */
+
+.blue-article-root details {
+  margin: 1em 0;
+  padding: 10px 14px;
+  border: 1px solid var(--ai-border);
+  border-radius: 8px;
+  background: var(--ai-details-bg);
+}
+
+.blue-article-root summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: default;
+  color: var(--ai-heading);
+  font-family: var(--ai-font-heading);
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.blue-article-root summary::-webkit-details-marker {
+  display: none;
+}
+
+.blue-article-root summary::before {
+  content: "\25B8";
+  color: var(--ai-accent);
+  font-size: 0.92em;
+  line-height: 1;
+  flex: none;
+}
+
+.blue-article-root details[open] > summary::before {
+  content: "\25BE";
+}
+
+.blue-article-root .raw-details-body {
+  margin-top: 8px;
+}
+
+.blue-article-root .raw-details-body > :first-child {
+  margin-top: 0;
+}
+
+.blue-article-root .raw-details-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* ---------- 表格 ---------- */
+
+.blue-article-root .blue-article-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  margin: 1.1em 0;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.blue-article-root .blue-article-table-wrap > table {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  table-layout: auto;
+  font-size: 0.92em;
+  line-height: 1.62;
+}
+
+.blue-article-root th,
+.blue-article-root td {
+  padding: 8px 10px;
+  border: 1px solid var(--ai-table-border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.blue-article-root th {
+  background: var(--ai-table-head-bg);
+  color: var(--ai-heading);
+  font-family: var(--ai-font-heading);
+  font-weight: 700;
+}
+
+.blue-article-root tbody tr:nth-child(even) > td {
+  background: var(--ai-table-zebra);
+}
+
+.blue-article-root th[align="center"],
+.blue-article-root td[align="center"] {
+  text-align: center;
+}
+
+.blue-article-root th[align="right"],
+.blue-article-root td[align="right"] {
+  text-align: right;
+}
+
+/* 手机版宽表格卡片化：逐行「列名 + 值」 */
+.blue-article-root .blue-table-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 1.1em 0;
+}
+
+.blue-article-root .blue-table-card {
+  padding: 8px 12px;
+  border: 1px solid var(--ai-card-border);
+  border-radius: 8px;
+  background: var(--ai-card-bg);
+  color: var(--ai-text);
+}
+
+.blue-article-root .blue-table-card-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 5px 0;
+}
+
+.blue-article-root .blue-table-card-row + .blue-table-card-row {
+  border-top: 1px dashed var(--ai-card-divider);
+}
+
+.blue-article-root .blue-table-card-label {
+  flex: 0 0 84px;
+  color: var(--ai-card-label);
+  font-family: var(--ai-font-heading);
+  font-size: 0.84em;
+  font-weight: 700;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.blue-article-root .blue-table-card-value {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.65;
+}
+
+.blue-article-root .blue-table-card-value > :first-child {
+  margin-top: 0;
+}
+
+.blue-article-root .blue-table-card-value > :last-child {
+  margin-bottom: 0;
+}
+
+.blue-article-root .blue-table-card-value p {
+  margin: 0.25em 0;
+}
+
+/* ---------- 代码与语法高亮 ---------- */
+
+.blue-article-root code {
+  font-family: var(--ai-font-mono);
+  font-size: 0.88em;
+  padding: 0.14em 0.38em;
+  border-radius: 4px;
+  background: var(--ai-inline-code-bg);
+  color: var(--ai-inline-code-text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.blue-article-root pre {
+  margin: 1.1em 0;
+  padding: 13px 15px;
+  background: var(--ai-code-bg);
+  border: 1px solid var(--ai-code-border);
+  border-radius: 8px;
+  color: var(--ai-code-text);
+  font-family: var(--ai-font-mono);
+  font-size: 0.86em;
+  line-height: 1.62;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  tab-size: 2;
+  max-width: 100%;
+}
+
+.blue-article-root pre code,
+.blue-article-root pre code.hljs {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ai-code-text);
+  font: inherit;
+  white-space: inherit;
+  overflow-wrap: inherit;
+  word-break: inherit;
+}
+
+.blue-article-root .hljs-comment,
+.blue-article-root .hljs-quote {
+  color: var(--ai-hl-comment);
+  font-style: italic;
+}
+
+.blue-article-root .hljs-keyword,
+.blue-article-root .hljs-selector-tag,
+.blue-article-root .hljs-subst,
+.blue-article-root .hljs-meta-keyword {
+  color: var(--ai-hl-keyword);
+  font-weight: 500;
+}
+
+.blue-article-root .hljs-string,
+.blue-article-root .hljs-doctag,
+.blue-article-root .hljs-regexp,
+.blue-article-root .hljs-addition {
+  color: var(--ai-hl-string);
+}
+
+.blue-article-root .hljs-title,
+.blue-article-root .hljs-section,
+.blue-article-root .hljs-selector-id,
+.blue-article-root .hljs-name,
+.blue-article-root .hljs-selector-class {
+  color: var(--ai-hl-title);
+}
+
+.blue-article-root .hljs-number,
+.blue-article-root .hljs-literal,
+.blue-article-root .hljs-symbol,
+.blue-article-root .hljs-bullet,
+.blue-article-root .hljs-link {
+  color: var(--ai-hl-number);
+}
+
+.blue-article-root .hljs-built_in,
+.blue-article-root .hljs-type {
+  color: var(--ai-hl-type);
+}
+
+.blue-article-root .hljs-attr,
+.blue-article-root .hljs-attribute,
+.blue-article-root .hljs-variable,
+.blue-article-root .hljs-template-variable,
+.blue-article-root .hljs-selector-attr,
+.blue-article-root .hljs-selector-pseudo,
+.blue-article-root .hljs-property,
+.blue-article-root .hljs-params {
+  color: var(--ai-hl-attr);
+}
+
+.blue-article-root .hljs-punctuation,
+.blue-article-root .hljs-operator,
+.blue-article-root .hljs-meta,
+.blue-article-root .hljs-tag {
+  color: var(--ai-hl-punct);
+}
+
+/* ---------- 图片与占位 ---------- */
+
+.blue-article-root img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  vertical-align: middle;
+}
+
+.blue-article-root p > img:only-child,
+.blue-article-root p > .blue-img-placeholder:only-child {
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.blue-article-root p > img:only-child {
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+
+.blue-article-root .blue-img-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 64px;
+  margin: 1em 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--ai-placeholder-border);
+  border-radius: 8px;
+  background: var(--ai-placeholder-bg);
+  color: var(--ai-placeholder-text);
+  font-size: 0.86em;
+  line-height: 1.55;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Mermaid 图表 ---------- */
+
+.blue-article-root figure.blue-diagram {
+  display: block;
+  margin: 1.15em 0;
+  padding: 0;
+  max-width: 100%;
+  text-align: center;
+}
+
+.blue-article-root figure.blue-diagram > svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+}
+
+/* ---------- 数学公式 ---------- */
+
+.blue-article-root .katex {
+  font-size: 1.06em;
+}
+
+.blue-article-root .katex-display {
+  margin: 1em 0;
+  max-width: 100%;
+}
+
+.blue-article-root .katex-display > .katex {
+  white-space: nowrap;
+}
+
+.blue-article-root .blue-math-fallback {
+  font-family: var(--ai-font-mono);
+  font-size: 0.9em;
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--ai-code-bg);
+  color: var(--ai-code-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+/* 超宽块公式缩放后仍看不清或放不下时，改用可自动换行的源码块完整展示 */
+.blue-article-root .blue-math-overflow-fallback {
+  margin: 1em 0;
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--ai-code-border);
+  border-radius: 8px;
+  background: var(--ai-code-bg);
+  color: var(--ai-code-text);
+  font-family: var(--ai-font-mono);
+  font-size: 0.9em;
+  line-height: 1.6;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.blue-article-root .blue-math-block-fallback {
+  margin: 1em 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ai-code-border);
+  border-radius: 8px;
+  background: var(--ai-code-bg);
+  color: var(--ai-code-text);
+  font-family: var(--ai-font-mono);
+  font-size: 0.9em;
+  line-height: 1.6;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}

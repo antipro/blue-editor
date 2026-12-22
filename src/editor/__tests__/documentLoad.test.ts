@@ -10,6 +10,7 @@ import { bridge } from '../../services/bridge';
 const hosts: ReturnType<typeof createBlueEditor>[] = [];
 afterEach(() => {
   hosts.splice(0).forEach(host => host.destroy());
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -92,21 +93,56 @@ it('解析失败仍保留旧状态并恢复编辑通知', () => {
   expect(onChange).toHaveBeenCalledOnce();
 });
 
-it('打开 203 块只计算 203 次，正文、选区和代码输入分别计算 0、0、1 次', () => {
+it('加载 203 块手册只给窗口内 3 块上色，停下不再派发，正文与选区不重算，代码输入防抖一次', () => {
+  vi.useFakeTimers();
+  const targets: Element[] = [];
+  let intersect: (index: number, visible: boolean) => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) {
+      intersect = (index, visible) => callback([{ target: targets[index], isIntersecting: visible } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+    observe(target: Element) { targets.push(target); }
+    unobserve() {}
+    disconnect() {}
+  });
   const { host, editor, view } = setup();
   const known = vi.spyOn(lowlight, 'highlight');
   const auto = vi.spyOn(lowlight, 'highlightAuto');
   host.setMarkdown('正文\n\n' + '```js\nconst x = 1\n```\n\n'.repeat(203));
-  expect(known).toHaveBeenCalledTimes(203);
+  // 大文档首帧不阻塞打开，观察器报告前不预先猜测哪些块可见。
+  expect(codeHighlightKey.getState(editor.state)!.find()).toEqual([]);
+  const dispatch = vi.spyOn(view, 'dispatch');
+  const batches = () => dispatch.mock.calls.filter(([tr]) => tr.getMeta(codeHighlightKey)).length;
+  expect(targets).toHaveLength(203);
+  vi.advanceTimersByTime(500);
+  expect(known).not.toHaveBeenCalled();
+  for (const index of [0, 1, 2]) intersect(index, true);
+  vi.advanceTimersByTime(100);
+  expect(known).toHaveBeenCalledTimes(3);
+  expect(targets.filter(target => target.querySelector('pre span'))).toEqual(targets.slice(0, 3));
+  expect(batches()).toBe(1);
+  vi.advanceTimersByTime(15_000);
+  expect(batches()).toBe(1);
+  expect(known).toHaveBeenCalledTimes(3);
+  expect(auto).not.toHaveBeenCalled();
   known.mockClear();
   view.dispatch(editor.state.tr.insertText('字'));
   expect(known).not.toHaveBeenCalled();
   editor.commands.setTextSelection(editor.state.doc.firstChild!.nodeSize + 1);
   expect(known).not.toHaveBeenCalled();
   view.dispatch(editor.state.tr.insertText('x'));
-  expect(known).toHaveBeenCalledOnce();
+  // 大文档模式下单个代码块输入走 100ms 防抖，不再同步重算整块。
+  expect(known).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(100);
+  expect(known).toHaveBeenCalledTimes(1);
   expect(auto).not.toHaveBeenCalled();
-}, 15000);
+  intersect(0, false);
+  intersect(202, true);
+  vi.advanceTimersByTime(1_000);
+  expect(known).toHaveBeenCalledTimes(2);
+  expect(targets[202].querySelector('pre span')).toBeTruthy();
+  expect(targets.slice(3, 202).every(target => !target.querySelector('pre span'))).toBe(true);
+}, 20000);
 
 it('同一模式复用修好的树，跨编辑器重新解析，整篇还原仍可撤销', () => {
   const { host, editor } = setup();

@@ -66,6 +66,7 @@ small { font-size: var(--small); color: var(--ui-text2) }
 .mast { margin: auto; width: min(92%,1240px); height: 80px; justify-content: space-between; gap: 28px }
 .brand { color: var(--ui-heading); font-size: 23px; font-weight: 700; letter-spacing: -.035em }
 nav { gap: clamp(18px,3.1vw,48px); font-size: 15px; font-weight: 500 }
+nav a { white-space: nowrap }
 #palette { gap: 3px }
 #palette button { width: 26px; height: 34px; padding: 0; position: relative }
 #palette button::before { width: 18px; height: 18px; content: ''; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px #0001; transition: transform .16s }
@@ -206,6 +207,40 @@ meter::-moz-meter-bar { background: var(--bar); border-radius: 5px }
 .legend span { margin: 0 14px }
 .legend span::before { background: var(--ui-border2) }
 .privacy h2 { margin-bottom: 22px }
+#philosophy .section-lead { margin-top: 12px }
+.philosophy-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; margin-top: 32px }
+.philosophy-grid article { padding: 26px 30px 28px; background: var(--ui-sheet); border: var(--line); border-radius: var(--sheet-radius); box-shadow: var(--ui-sheet-shadow) }
+.philosophy-grid h3 { margin-bottom: 10px; font-size: 1.2em; font-weight: 700 }
+.philosophy-grid p { margin: 0; line-height: 1.85 }
+.roadmap-card {
+  margin-top: 22px;
+  padding: 26px 30px 24px;
+  background: var(--ui-sheet);
+  border: var(--line);
+  border-radius: var(--sheet-radius);
+  box-shadow: var(--ui-sheet-shadow);
+}
+.roadmap-card p { margin: 0; color: var(--ui-text); line-height: 1.85 }
+.roadmap-card p strong { color: var(--ui-heading); font-weight: 600 }
+.roadmap-list {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0 0;
+  padding: 13px 18px 14px 20px;
+  list-style: none;
+  font-size: var(--small);
+  line-height: 1.75;
+  color: var(--ui-text2);
+  background: var(--ui-accent-soft);
+  border-radius: var(--ui-radius);
+}
+.roadmap-list li { position: relative; padding-left: 16px }
+.roadmap-list li::before { content: ''; position: absolute; left: 2px; top: .72em; width: 5px; height: 5px; border-radius: 50%; background: var(--ui-accent) }
+.roadmap-list strong { color: var(--ui-heading); font-weight: 600 }
+.roadmap-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 22px; margin-top: 20px; padding-top: 18px; border-top: var(--line) }
+.roadmap-actions .primary { padding: 10px 22px; font-size: var(--small) }
+.roadmap-actions > a:not(.primary) { color: var(--ui-accent); font-weight: 500; font-size: var(--small) }
+.roadmap-actions > a:not(.primary):hover { text-decoration: underline; text-underline-offset: 4px }
 .release { justify-content: space-between; flex-wrap: wrap; gap: 10px }
 .release a,.packages button { font-size: var(--small) }
 .packages article { padding: 24px 30px; background: var(--ui-sheet); border-radius: var(--sheet-radius); box-shadow: var(--ui-sheet-shadow) }
@@ -222,18 +257,24 @@ footer span { margin-right: auto }
 dialog { background: var(--ui-sheet); border: var(--line); color: inherit; width: min(550px,95%); border-radius: var(--sheet-radius) }
 dialog button { float: right }
 dialog textarea { width: 100%; margin-top: 12px }
-@media(max-width:1050px) {
-  .mast { gap: 15px }
+@media(max-width:1180px) {
+  .mast { gap: 10px }
+  nav { gap: clamp(14px,2.2vw,32px); font-size: var(--small) }
+  .repo { margin-left: 12px; padding-left: 12px }
   .repo span { display: none }
+}
+@media(max-width:1050px) {
   .toolbar { padding-inline: 12px }
   .modes button { padding-inline: 8px }
   .modes button span { display: none }
   #swatches { gap: 7px }
   .features, #speed, .packages { gap: 32px }
 }
-@media(max-width:850px) {
+@media(max-width:960px) {
   .mast { flex-wrap: wrap; height: auto; padding: 16px 0; gap: 14px }
   nav { order: 3; width: 100%; justify-content: center; gap: 6vw; font-size: var(--small) }
+}
+@media(max-width:850px) {
   .intro { padding-top: 22px }
   .workbench { width: 95% }
   .toolbar { flex-wrap: wrap; gap: 5px }
@@ -245,6 +286,7 @@ dialog textarea { width: 100%; margin-top: 12px }
   .sheet h2:first-child { font-size: 1.8em }
   [data-mode=split] #source,[data-mode=split] #article { padding: 16px 16px 40px; font-size: 14px }
   .features, #speed, .packages { grid-template-columns: minmax(0,1fr); gap: 40px }
+  .philosophy-grid { grid-template-columns: minmax(0,1fr); gap: 18px }
   .section { padding: 40px 0 }
   .packages { gap: 18px }
   #features { margin-top: 42px; padding-block: 40px }
@@ -289,6 +331,13 @@ dialog textarea { width: 100%; margin-top: 12px }
   .install-shortcuts { gap: 6px }
   .publish { gap: 6px }
   .publish b { margin: 0 }
+  .philosophy-grid { gap: 14px }
+  .philosophy-grid article { padding: 20px 18px 22px }
+  .philosophy-grid h3 { font-size: 1.12em }
+  .roadmap-card { margin-top: 18px; padding: 20px 18px }
+  .roadmap-list { margin-top: 14px; padding: 12px 14px 13px 16px }
+  .roadmap-actions { margin-top: 16px; padding-top: 15px; gap: 10px 18px }
+  .roadmap-actions .primary { padding: 10px 18px }
   #swatches button span { font-size: 16px }
   .legend { display: block }
   .legend span { margin: 0 8px }
@@ -298,6 +347,7 @@ dialog textarea { width: 100%; margin-top: 12px }
 @media(max-width:355px) {
   .brand { font-size: 16px }
   .brand img { width: 24px; height: 24px }
+  nav { font-size: clamp(11px, 3.45vw, 12px) }
   #palette button { width: 21px }
   .repo { padding: 0; border: 0 }
 }

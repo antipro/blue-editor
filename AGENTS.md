@@ -5,26 +5,32 @@
 - **双端一致**：改动窗口、标题栏、快捷键或启动流程时，必须同时兼顾 Windows（无边框自绘）和 macOS（原生 Overlay 标题栏）。
 - **配置安全**：`settings.json` 读写统一走后端安全加锁合并；遇到损坏配置只兜底运行、绝不清空覆盖原文件。
 - **界面克制**：保持「开卷」书页感与简洁设置中心，不轻易加低频开关或下拉框，不在页面暴露内部字段名或技术黑话。
+- **设置中心防膨胀原则**：设置中心长期保持 3 个页签（外观与主题 / 写作与文件 / 更新与关于），页内按小节分组，不轻易新增页签或堆搜索框；能靠合理默认交互解决的功能（如外部文件自动刷新、单文件侧边栏体验）绝不加开关；已在顶栏或底栏一键可切且会自动记忆的视图状态（侧边栏、专注模式、打字机模式）不重复放进设置中心；只在两派用户习惯直接冲突时才新增长期偏好；未来外部工具集成不打扰普通用户（如 PicGo 折叠在图片保存下，Pandoc 检测到本机安装后直接出现在文档导出页）。
 - **更新日志与 Release 格式**：`CHANGELOG.md` 与 Release 的标题和正文一律写普通用户一眼能看懂的大白话，不搞抽象、不堆程序员行话或生硬缩略词（如“编辑器往返”“竞态收敛”“状态同步”等，直接说“文档保存不变形”“改名后图片不裂”）；Git Tag 统一用小写 `vX.Y.Z`（如 `v1.7.0`）轻量标签，不加后缀也不带空格；GitHub Release 标题必须统一为 `Blue Editor vX.Y.Z — 一句话中文核心摘要`（中文全角破折号 `—`，左右各留一个半角空格，如 `Blue Editor v1.7.0 — 推出双模式沉浸体验、重绘松烟皮肤并全面加固版本时光机`），严禁留成光秃秃的 `vX.Y.Z`；正文先列与 `CHANGELOG.md` 一致的大白话更新条目和 `Full Changelog` 链接，再统一附带 `### 更新与下载方式`（含应用内更新、Windows 安装版/便携版实际体积与 Scoop 更新命令、macOS 双架构实际体积与 Homebrew 更新命令及首次打开提示）。
+- **版本切分克制**：大新功能单独发版，零碎体验小修集中另发，不把跨端大功能和多处底层小修搅进同一个版本，控制单次改动范围。
+- **Markdown 解析走原生规则**：改动 `src/services/markdown.ts` 语法兼容时，优先使用 `markdown-it` 原生块级或行内解析规则，严禁在解析前手写正则扫描改写正文（避免与嵌套反引号、缩进围栏、表格单元格互相打架）；修改共享 CSS 时须核对可能被顺带命中的其他元素。
+- **异步操作防丢稿**：凡把原本同步的操作（切标签、切源码/富文本、打开文件、后台恢复）改成跨帧或异步等待时，必须给操作加递增编号（有新操作立刻作废旧任务）并按明确目标状态切换（禁止回来后按当前状态取反）；任何会卸载编辑器的路径都必须先核对当前归属并同步最新正文，绝不能用旧内容覆盖等待期间的新输入。
 
 ## 二、新需求 / Issue 与发版标准 7 步流程
-1. **先摸底现状（DeepSeek V4.1 Flash / HY4 Flash）**：走 `magpie` 通道只读排查相关代码与入口，查清现有实现和隐藏边界，不凭记忆瞎猜。
-2. **动手前先审方案（GPT-6.3 Astra `high` 档）**：写出明确技术方案后，先让 **GPT-6.3 Astra**（`pi` 通道，实际派发前按实时可用模型 ID 匹配，`thinking: "high"`）对照仓库和底层依赖源码挑刺把关，排掉跨端与竞态大坑再动工。
-3. **按难度分流并行施工**：
-   - 核心逻辑、跨端窗口行为、精细 UI 与复杂状态联动 → 交给 **GPT-6.3 Astra**（`pi` 通道，实际派发前按实时可用模型 ID 匹配，`thinking: "medium"`），前后端按目录隔离并行写；
-   - 文档、版本号、更新日志、包管理器同步、Git 提交、自动回复 Issue 等常规跑腿活 → 交给 **DeepSeek V4.1 Flash / HY4 Flash**（`magpie` 通道）。
+1. **先摸底现状（DeepSeek V4.1 Flash / HY4 Flash）**：优先走 `magpie` 通道下的 `workbuddy/deepseek-v4.1-flash`、`workbuddy-ai/deepseek-v4.1-flash` 或 `hy4flash-free` 只读排查相关代码与入口，查清现有实现和隐藏边界，不凭记忆瞎猜。
+2. **复杂需求先审方案（GPT-6.3 Astra `high` 档）**：涉及大功能、底层编辑器状态或高风险改动时，写出明确技术方案后，先让 **GPT-6.3 Astra**（`pi` 通道，实际派发前按实时可用模型 ID 匹配，`thinking: "high"`）对照仓库和底层依赖源码挑刺把关，排掉跨端与竞态大坑再动工；**明确的小需求或常规 Bug 无需开 Astra 审方案，直接进入第 3 步**。
+3. **默认用 DeepSeek 并行施工，遇难再升级 Astra**：
+   - 普通功能开发、常规 Bug 修复、OCR 评审后的常规必改项修复、单测补齐、样式微调、文档与发版跑腿（版本号、更新日志、包管理器同步、Git 提交、自动回复 Issue 等） → 统一优先交给 `magpie` 通道下的 **`workbuddy/deepseek-v4.1-flash`** 与 **`workbuddy-ai/deepseek-v4.1-flash`**（实际派发前按实时完整 ID 匹配，可按目录零重叠双路并行）；编码与修复默认显式开 `effort: "high"`，纯文档与发版跑腿可走默认；
+   - 仅在极复杂的底层架构重构、疑难性能深挖、精细视觉改版、或 DeepSeek 连续 2 次未能修干净的硬缺陷时，才升级派给 **GPT-6.3 Astra**（`pi` 通道，实际派发前按实时可用模型 ID 匹配，`thinking: "medium"`），前后端按目录隔离并行写。
 4. **代码复查与全量测试**：主大脑核对关键 Diff 与跨端衔接点，跑通以下全部检查：
-   - 前端：`npm test && npm run build`
+   - 前端：`npm test && npm run build && npm run test:browser`（真浏览器 5 项体检，防样式滚动条、越界与真鼠标弹窗回归）
    - 后端：`cd src-tauri && cargo check && cargo test`
+   - 性能相关单测不写死极窄的绝对耗时阈值（如 `< 20ms`，GitHub 共享机高负载容易误报），优先按操作计数/倍数增长校验，或留足宽松余量。
 5. **OCR 独立代码评审与修复后再复审（GPT-6.3 Astra `high` 档）**：凡涉及核心编辑、保存/草稿/时光机、文件管理、导出、安全校验的改动或发版前，单测和构建全绿后，必须使用 **`open-code-review-delegate`（`ocr` CLI）** 另开独立评审任务，交给 **GPT-6.3 Astra**（`pi` 通道，实际派发前按实时可用模型 ID 匹配，`thinking: "high"`）做代码评审：
    - **日常改动与发版前审 Diff**：先执行 `ocr delegate preview` 选定变更文件，再用 `ocr delegate rule` 拉取对应规则逐项严审；
    - **阶段性全仓体检**：先执行 `ocr scan --preview --format json --exclude "src-tauri/gen/**"` 列出检查清单，再按后端、核心、UI 分组做到 100% 覆盖排查；
-   - **分级定性与修复后再复审**：评审结果必须分清「必改项（Critical / High：真 Bug、丢稿、格式损坏、安全隐患、功能回归）」和「可选建议（Medium / Low）」。只要还有必改项，修完后必须针对本轮修复再跑一轮独立的 OCR 复审（新开评审任务，并附上此前的发现和改动清单），专门拦住“修旧坑带出新回归”和边界漏洞，直到复审确认 0 Critical / 0 High 才能进入实机测试与发版；同一个缺陷最多返工 2 轮，超过就停下请用户拍板。
-6. **正式编译与 `cua-driver` 真机端到端实测（GPT-6.3 Astra `high` 档）**：OCR 复审清零必改项后，凡发版前或涉及窗口、标题栏、编辑保存、文件树、导出、设置与启动打开文件的改动，必须先编译正式桌面端（如 Windows 下跑 `npx tauri build`，并核对 NSIS 安装包体积 `≤ 3.5 MB`），再用 **`cua-driver`** 在真实桌面环境里跑关键用户路径的端到端实测：
+   - **分级定性与修复后再复审**：评审结果必须分清「必改项（Critical / High：真 Bug、丢稿、格式损坏、安全隐患、功能回归）」和「可选建议（Medium / Low）」。评审查出的常规必改项修复一律优先交回 **DeepSeek V4.1 Flash**（`magpie` 通道下的 `workbuddy/deepseek-v4.1-flash` / `workbuddy-ai/deepseek-v4.1-flash`，实际派发前按实时完整 ID 匹配）执行；只要还有必改项，修完后必须针对本轮修复再跑一轮独立的 OCR 复审（由 **GPT-6.3 Astra** 坐镇把关，新开评审任务，并附上此前的发现和改动清单），专门拦住“修旧坑带出新回归”和边界漏洞，直到复审确认 0 Critical / 0 High 才能进入实机测试与发版；同一个缺陷最多返工 2 轮，超过就停下请用户拍板。
+6. **正式编译与 `cua-driver` 真机端到端实测（默认 DeepSeek V4.1 Flash，疑难再升级 GPT-6.3 Astra）**：OCR 复审清零必改项后，凡发版前或涉及窗口、标题栏、编辑保存、文件树、导出、设置与启动打开文件的改动，必须先编译正式桌面端（如 Windows 下跑 `npx tauri build`，并核对 NSIS 安装包体积 `≤ 3.5 MB`），再用 **`cua-driver`** 在真实桌面环境里跑关键用户路径的端到端实测。常规编译打包、核对体积与按清单执行 `cua-driver` 真机实测并截图，优先交给 **DeepSeek V4.1 Flash**（`magpie` 通道下的 `workbuddy/deepseek-v4.1-flash` / `workbuddy-ai/deepseek-v4.1-flash`，实际派发前按实时完整 ID 匹配）执行，由主大脑亲自验图与核对磁盘证据；仅在需要深度多模态画面诊断或疑难桌面排障时，才升级启用 **GPT-6.3 Astra**（`pi` 通道，实际派发前按实时可用模型 ID 匹配）：
    - **严格隔离用户真实数据**：实测前用临时目录隔离 `APPDATA`、`LOCALAPPDATA`、`WEBVIEW2_USER_DATA_FOLDER`，避免污染用户真实的 `%APPDATA%\blue.editor.v1\` 配置和草稿；场景确实需要动真实配置目录时，必须先备份、测完原样还原；
    - **画面与磁盘双重验真**：不能只看界面弹窗，必须截图核验真实画面，并直接检查磁盘上保存后的文件内容、图片文件哈希或导出成品（如 PDF）是否完好；
    - **干净收尾与诚实标注**：实测结束彻底关闭所有测试进程、清理临时测试目录；遇到驱动限制覆盖不了的交互（比如后台模式发不了部分全局复合快捷键），必须如实注明并补做浏览器或自动化测试，绝不口头放行。
-7. **发版与一条龙收尾（DeepSeek V4.1 Flash / HY4 Flash）**：经用户确认后统一升级版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`）并更新 `CHANGELOG.md`，提交推送并打 Tag；Tag 统一用小写 `vX.Y.Z`（如 `v1.7.0`）的轻量标签触发云端打包，不加后缀也不带空格。云端自动创建 Release 后**必须**按以下格式统一修正，再同步 Homebrew Tap 与 Scoop Bucket，并自动回复对应 Issue 后直接按 `completed` 状态关闭：
+   - **后台资源复核**：凡改动后台任务、文件监听、高亮调度或大文档加载，真机不能只看首屏截图，必须在打开后静置 10～15 秒采样主进程与 WebView2 的 CPU 和内存，确认后台工作及时停下、无持续满载或内存暴涨。
+7. **发版与一条龙收尾（`magpie` 通道 DeepSeek V4.1 Flash）**：继续交给 `magpie` 通道下的 `workbuddy/deepseek-v4.1-flash` / `workbuddy-ai/deepseek-v4.1-flash`（实际派发前按实时完整 ID 匹配）执行。经用户确认后统一升级版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`）并更新 `CHANGELOG.md`，提交推送并打 Tag；Tag 统一用小写 `vX.Y.Z`（如 `v1.7.0`）的轻量标签触发云端打包，不加后缀也不带空格。云端自动创建 Release 后**必须**按以下格式统一修正，再同步 Homebrew Tap 与 Scoop Bucket，并自动回复对应 Issue 后直接按 `completed` 状态关闭：
    - **GitHub Release 标题（左侧目录显示名）**：统一改为 `Blue Editor vX.Y.Z — 一句话中文核心摘要`（中文全角破折号 `—`，左右各留一个半角空格；如 `Blue Editor v1.7.0 — 推出双模式沉浸体验、重绘松烟皮肤并全面加固版本时光机`），严禁留成光秃秃的 `vX.Y.Z`，也严禁在标题里写“往返”之类普通用户看不懂的抽象行话。
    - **GitHub Release 正文**：先列出与 `CHANGELOG.md` 一致的大白话更新条目和 `Full Changelog` 链接，再统一附带 `### 更新与下载方式`（含应用内更新、Windows 安装版/便携版实际体积与 Scoop 更新命令、macOS 双架构实际体积与 Homebrew 更新命令及首次打开提示）。
    - **GitHub Pages 部署**：发版或改动 `website/` 后，顺带核对 GitHub Pages 工作流（`.github/workflows/pages.yml`）已成功部署。

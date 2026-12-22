@@ -14,10 +14,21 @@ import {
   type PublishPlatform,
   type PublishThemeKey,
 } from '../services/publish';
+import type { ArticleImageHighlighter, ArticleImageSnapshot } from '../services/articleImage';
 import { SKINS, migrateSkinId, type SkinId } from '../styles/skins';
 import { $ } from './dom';
+import {
+  bindArticleImagePaneEvents,
+  clearArticleImage,
+  hideArticleImage,
+  initArticleImagePane,
+  setArticleWidthMode,
+  showArticleImage,
+  supportsArticleImage,
+  syncArticleImageAvailability,
+} from './articleImagePane';
 
-export type PublishTab = 'wechat' | 'card' | 'export';
+export type PublishTab = 'wechat' | 'card' | 'image' | 'export';
 
 export interface PublishDialogDeps {
   isLargeFile?: () => boolean;
@@ -32,6 +43,8 @@ export interface PublishDialogDeps {
   isSourceMode: () => boolean;
   getFallbackSkin: () => SkinId | undefined;
   showToast: (msg: string) => void;
+  /** 已有代码高亮实例，供长图导出复用 */
+  highlighter?: ArticleImageHighlighter | null;
 }
 
 let deps: PublishDialogDeps | null = null;
@@ -43,6 +56,11 @@ function d(): PublishDialogDeps {
 
 export function initPublishDialog(next: PublishDialogDeps): void {
   deps = next;
+  initArticleImagePane({
+    showToast: (msg) => d().showToast(msg),
+    pickSavePath: pickExportPath,
+    getHighlighter: () => next.highlighter ?? null,
+  });
 }
 
 function renderCardSkinPicker(activeCardSkin: SkinId): void {
@@ -74,15 +92,47 @@ function renderCardSkinPicker(activeCardSkin: SkinId): void {
   }
 }
 
+let currentTab: PublishTab = 'wechat';
+
+function currentPersistedSkin(): string {
+  // 优先用已保存的皮肤，避开命令面板悬停预览时的临时皮肤
+  const persisted = d().getFallbackSkin?.();
+  const live = document.documentElement.dataset.skin;
+  return migrateSkinId(persisted || live || 'porcelain');
+}
+
+function articleSnapshot(doc: PublishDocument): ArticleImageSnapshot {
+  return {
+    tabId: doc.tabId ?? '',
+    title: doc.title,
+    filePath: doc.filePath,
+    markdown: doc.markdown,
+    softLineBreaks: doc.softLineBreaks !== false,
+    skin: currentPersistedSkin(),
+  };
+}
+
 export function switchPublishTab(name: PublishTab): void {
+  const target: PublishTab = name === 'image' && !supportsArticleImage() ? 'export' : name;
+  if (currentTab === 'image' && target !== 'image') hideArticleImage();
+  currentTab = target;
   document.querySelectorAll('.ptab').forEach((btn) => {
-    const active = (btn as HTMLElement).dataset.pub === name;
+    const active = (btn as HTMLElement).dataset.pub === target;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
+    if (active) (btn as HTMLElement).scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
   });
-  $('pub-pane-wechat').classList.toggle('hidden', name !== 'wechat');
-  $('pub-pane-card').classList.toggle('hidden', name !== 'card');
-  $('pub-pane-export').classList.toggle('hidden', name !== 'export');
+  $('pub-pane-wechat').classList.toggle('hidden', target !== 'wechat');
+  $('pub-pane-card').classList.toggle('hidden', target !== 'card');
+  document.getElementById('pub-pane-image')?.classList.toggle('hidden', target !== 'image');
+  $('pub-pane-export').classList.toggle('hidden', target !== 'export');
+  if (target === 'wechat') {
+    // 长图直达时没构建平台稿，真正切到「多平台复制」再补上
+    if (preview && !preview.articleStarted) refreshPublishPreview(preview);
+  } else if (target === 'image') {
+    if (preview) showArticleImage(articleSnapshot(preview));
+    else hideArticleImage();
+  }
 }
 
 function captureDocument(includeDom = false) {
@@ -94,19 +144,21 @@ function captureDocument(includeDom = false) {
 }
 
 type PublishDocument = ReturnType<typeof captureDocument>;
-let preview: (PublishDocument & { article: PlatformArticle | null }) | null = null;
+let preview: (PublishDocument & { article: PlatformArticle | null; articleStarted: boolean }) | null = null;
 let previewSequence = 0;
 let previewController: AbortController | undefined;
 
 export function invalidatePublish() {
-  if (!preview) return;
+  const dlg = document.getElementById('publish-dialog') as HTMLDialogElement | null;
+  const hadPreview = preview !== null;
   previewSequence++;
   previewController?.abort();
   previewController = undefined;
   preview = null;
-  $('pub-preview').replaceChildren();
-  const dlg = $<HTMLDialogElement>('publish-dialog');
-  if (dlg.open) dlg.close();
+  clearArticleImage();
+  if (!hadPreview && !dlg?.open) return;
+  $('pub-preview')?.replaceChildren();
+  if (dlg?.open) dlg.close();
 }
 function blocked() {
   if (!d().isLargeFile?.() && d().prepare?.() === false) return true;
@@ -116,7 +168,15 @@ function blocked() {
 }
 function exportDocument(includeDom = false): PublishDocument {
   // 命令面板也能直接导出，关闭发布窗口后不能继续用上一次预览。
-  return $<HTMLDialogElement>('publish-dialog').open && preview ? preview : captureDocument(includeDom);
+  const dlg = $<HTMLDialogElement>('publish-dialog');
+  if (dlg.open && preview) {
+    // 长图直达时没克隆富文本节点，打印 PDF 前再按需补上
+    if (includeDom && !preview.editorDom && !d().isSourceMode()) {
+      preview.editorDom = d().getEditorDom()?.cloneNode(true) as HTMLElement | null;
+    }
+    return preview;
+  }
+  return captureDocument(includeDom);
 }
 
 function breakArgs({ softLineBreaks }: PublishDocument): [] | [boolean] {
@@ -124,8 +184,11 @@ function breakArgs({ softLineBreaks }: PublishDocument): [] | [boolean] {
 }
 
 export function refreshPublishLineBreaks(on: boolean) {
-  if (preview && $<HTMLDialogElement>('publish-dialog').open) {
+  if (!preview || !$<HTMLDialogElement>('publish-dialog').open) return;
+  if (currentTab === 'wechat' || preview.articleStarted) {
     refreshPublishPreview({ ...preview, softLineBreaks: on, editorDom: null });
+  } else {
+    preview.softLineBreaks = on;
   }
 }
 
@@ -145,7 +208,7 @@ function refreshPublishPreview(doc: PublishDocument): void {
   previewController?.abort();
   previewController = new AbortController();
   const { signal } = previewController;
-  const snapshot: NonNullable<typeof preview> = { ...doc, article: null };
+  const snapshot: NonNullable<typeof preview> = { ...doc, article: null, articleStarted: true };
   preview = snapshot;
   const platformSelect = $<HTMLSelectElement>('pub-platform');
   const themeSelect = $<HTMLSelectElement>('pub-theme');
@@ -198,10 +261,22 @@ function refreshCardCanvas(): void {
 
 export function openPublishDialog(initialTab: PublishTab = 'wechat', seedText?: string): void {
   if (blocked()) return;
+  syncArticleImageAvailability();
   const dlg = $<HTMLDialogElement>('publish-dialog');
-  switchPublishTab(initialTab);
-  const doc = captureDocument(true);
-  refreshPublishPreview(doc);
+  const tab: PublishTab = initialTab === 'image' && !supportsArticleImage() ? 'export' : initialTab;
+  const imageFastPath = tab === 'image';
+  // 长图直达只采集文字快照，不克隆富文本节点，也不提前构建平台稿件
+  const doc = captureDocument(!imageFastPath);
+
+  if (imageFastPath) {
+    previewSequence++;
+    previewController?.abort();
+    previewController = undefined;
+    preview = { ...doc, article: null, articleStarted: false };
+  } else {
+    refreshPublishPreview(doc);
+    switchPublishTab(tab);
+  }
 
   const cardTextEl = $<HTMLTextAreaElement>('card-text');
   const cardAuthorEl = $<HTMLInputElement>('card-author');
@@ -213,6 +288,7 @@ export function openPublishDialog(initialTab: PublishTab = 'wechat', seedText?: 
   refreshCardCanvas();
 
   dlg.showModal();
+  if (imageFastPath) switchPublishTab('image');
 }
 
 async function pickExportPath(name: string, filter: string, extension: string) {
@@ -354,16 +430,14 @@ export async function handleExportHtml(): Promise<void> {
 
 /** 绑定发布弹窗内全部交互（main 的 bindEvents 调用一次） */
 export function bindPublishDialogEvents(): void {
+  syncArticleImageAvailability();
+  bindArticleImagePaneEvents();
   document.querySelectorAll<HTMLElement>('.ptab').forEach((btn) => {
     btn.addEventListener('click', () => switchPublishTab(btn.dataset.pub as PublishTab));
   });
   document.querySelectorAll<HTMLElement>('[data-pub-width]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const mode = btn.dataset.pubWidth === 'mobile' ? 'mobile' : 'desktop';
-      document.querySelectorAll<HTMLElement>('[data-pub-width]').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-      });
-      $('pub-preview').classList.toggle('is-mobile', mode === 'mobile');
+      setArticleWidthMode(btn.dataset.pubWidth === 'mobile' ? 'mobile' : 'desktop');
     });
   });
   const dialog = $<HTMLDialogElement>('publish-dialog');
@@ -373,6 +447,8 @@ export function bindPublishDialogEvents(): void {
     previewController?.abort();
     previewController = undefined;
     preview = null;
+    clearArticleImage();
+    currentTab = 'wechat';
   });
   const sameTab = () => {
     if (!preview) return false;

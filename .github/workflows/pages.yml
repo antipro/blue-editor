@@ -8,6 +8,7 @@ on:
     paths:
       - 'website/**'
       - '.github/workflows/pages.yml'
+      - '.github/scripts/sync-website-release.mjs'
   release:
     types: [published]
 
@@ -32,6 +33,11 @@ jobs:
         uses: actions/checkout@v4
       - name: 配置 GitHub Pages
         uses: actions/configure-pages@v5
+      - name: 同步最新已完整发布的版本信息
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node .github/scripts/sync-website-release.mjs
       - name: 上传静态主页
         uses: actions/upload-pages-artifact@v3
         with:

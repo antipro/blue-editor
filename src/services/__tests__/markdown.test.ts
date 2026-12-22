@@ -5,12 +5,15 @@ import {
   decodeRawHtmlB64,
   editorJsonToMarkdown,
   encodeRawHtml,
+  isAllowedImage,
   markdownToCleanHtml,
   markdownToEditorHtml,
   renderRawHtmlPreview,
   renderSplitPreview,
   serializeWithLines,
 } from '../markdown';
+import { resolveLocalPath } from '../../ui/paths';
+import { hasActiveImageValidationScope } from '../htmlSanitizer';
 
 function parseFragment(html: string): DocumentFragment {
   const template = document.createElement('template');
@@ -657,6 +660,362 @@ describe('文档软换行', () => {
       const parsed = parseFragment(markdownToEditorHtml(saved));
       const node = parsed.querySelector('[data-type="math-inline"]');
       expect(node?.getAttribute('data-latex')).toBe(expectedLatex);
+    }
+  });
+});
+
+describe('行内本地路径与代码边界', () => {
+  function createEditor(markdown: string) {
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => '/docs/a.md', isTypewriter: () => false, isFocusMode: () => false, getSoftLineBreaks: () => true,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    host.setMarkdown(markdown);
+    return host;
+  }
+
+  function imageSources(host: ReturnType<typeof createBlueEditor>): unknown[] {
+    const out: unknown[] = [];
+    host.editor.state.doc.descendants(node => { if (node.type.name === 'image') out.push(node.attrs.src); });
+    return out;
+  }
+
+  function editTwice(source: string, check: (host: ReturnType<typeof createEditor>, saved: string) => void) {
+    const host = createEditor(`前言\n\n${source}`);
+    try {
+      for (let round = 1; round <= 2; round++) {
+        host.editor.view.dispatch(host.editor.state.tr.insertText('改', 1));
+        const saved = host.getMarkdown();
+        expect(saved).toContain(`${'改'.repeat(round)}前言`);
+        host.setMarkdown(saved);
+        check(host, saved);
+      }
+    } finally {
+      host.destroy();
+    }
+  }
+
+  it.each([
+    ['用 ` 开始\n```js\nconst keep = 42;\n```\n用 ` 结束', 'js', 'const keep = 42;'],
+    ['  ~~~md\n`<details>示例</details>`\n  ~~~', 'md', '`<details>示例</details>`'],
+    ['  ~~~md\n<details>示例</details>\n  ~~~', 'md', '<details>示例</details>'],
+    ['  ```html\n<details>\n<summary>标题</summary>\n正文\n</details>\n  ```', 'html', '<details>\n<summary>标题</summary>\n正文\n</details>'],
+  ])('围栏外的反引号和围栏内的 HTML 不改变代码块 %#', (source, lang, body) => {
+    editTwice(source, (host, saved) => {
+      expect(saved).toContain(`\`\`\`${lang}\n${body}\n\`\`\``);
+      expect(saved).not.toContain('@@BLUE_');
+      const nodes = host.editor.getJSON().content!;
+      expect(nodes.filter(n => n.type === 'codeBlock')).toMatchObject([{ content: [{ text: `${body}\n` }] }]);
+      expect(nodes.some(n => n.type === 'rawHtmlBlock')).toBe(false);
+    });
+  });
+
+  it.each(['[链接](target.md "``") ', '\\`'])('标题或转义反引号不影响跨行代码 %s', prefix => {
+    editTwice(prefix + '``示例 `code` 与\n![示例](a b.png)``', (host, saved) => {
+      expect(saved).toContain('``示例 `code` 与 ![示例](a b.png)``');
+      expect(saved).not.toContain('<a b.png>');
+      expect(imageSources(host)).toEqual([]);
+      expect(host.editor.view.dom.querySelector('code')?.textContent).toBe('示例 `code` 与 ![示例](a b.png)');
+      if (prefix.startsWith('[')) expect(saved).toContain('[链接](target.md "``")');
+    });
+  });
+
+  it('两侧单元格里的反引号不会挡住中间的图片', () => {
+    editTwice('| 甲 | 乙 | 丙 |\n| --- | --- | --- |\n| ` | ![外部](c d.png) | ` |', (host, saved) => {
+      expect(saved).toContain('| ` | ![外部](<c d.png>) | ` |');
+      expect(imageSources(host)).toEqual(['c d.png']);
+      expect(host.editor.view.dom.querySelector('td:nth-child(2) img')).toBeTruthy();
+    });
+  });
+
+  it('转义说明、行内样式、标题和本地路径在重开后仍能识别', () => {
+    const source = [
+      `![图\\]**一**](/Users/alice/Library/Application Support/a (1).png '说明)一')`,
+      '![图二](C:\\My Pics\\b.webp?x=1#part "图\\"二")',
+      '[**笔记**](./my notes/a.md#第二节 "``")',
+      '[盘符](C:\\Docs\\b.txt)',
+    ].join('\n\n');
+    editTwice(source, (host, saved) => {
+      expect(imageSources(host)).toEqual(['/Users/alice/Library/Application Support/a (1).png', 'C:/My Pics/b.webp?x=1#part']);
+      expect(saved).toContain('![图\\]一](</Users/alice/Library/Application Support/a (1).png> "说明)一")');
+      expect(saved).toContain('![图二](<C:/My Pics/b.webp?x=1#part> "图\\"二")');
+      expect(saved).toContain('[**笔记**](<./my notes/a.md#第二节> "``")');
+      expect(saved).toContain('[盘符](C:/Docs/b.txt)');
+    });
+  });
+
+  it('不把含空格的普通说明、错误扩展名和非本地协议当成本地路径', () => {
+    const source = ['![不是图](这里有 空格 说明)', '![不是图](图片 说明.txt)',
+      ...['javascript:', 'vbscript:', 'data:text/html,', 'https://host/', '//host/'].flatMap(prefix =>
+        [`![图](${prefix}a b.png)`, `[链接](${prefix}a b.md)`]),
+    ].join('\n\n');
+    editTwice(source, (host) => {
+      expect(host.editor.view.dom.querySelector('a, img')).toBeNull();
+      expect(host.editor.state.doc.textContent).toContain(source.replace(/\n/g, ''));
+    });
+  });
+
+  it('分屏预览中的图片和后续段落保留源码行号', () => {
+    const source = '用 ` 开始\n```js\nconst keep = 42;\n```\n用 ` 结束\n\n![图](a b.png)\n\n[后文](my doc.md)';
+    const { fragment, anchors } = renderSplitPreview(source);
+    expect(anchors.map(a => a.line)).toEqual([0, 1, 4, 6, 8]);
+    expect(fragment.querySelector('img')?.getAttribute('src')).toBe('a b.png');
+    expect(fragment.querySelector('a')?.getAttribute('href')).toBe('my doc.md');
+  });
+
+  it.each([
+    ['列表内围栏', '前言\n\n- ~~~md\n  ![示例](a b.png)\n  ~~~'],
+    ['引用内围栏', '前言\n\n> ~~~md\n> ![示例](a b.png)\n> ~~~'],
+    ['跨行反引号代码', '前言\n\n`第一行\n![示例](a b.png)`'],
+    ['跨行双反引号代码', '前言\n\n``第一行\n![示例](a b.png)``'],
+    ['跨行双反引号代码内嵌成对单反引号', '前言\n\n``示例 `code` 与\n![示例](a b.png)``'],
+    ['跨行双反引号代码内嵌起始单反引号', '前言\n\n``用 ` 作为符号\n![示例](a b.png)``'],
+  ])('%s：编辑别处再保存重开两轮，示例路径保持不变', (_name, source) => {
+    const host = createEditor(source);
+    try {
+      expect(host.getMarkdown()).toContain('![示例](a b.png)');
+      expect(host.getMarkdown()).not.toContain('<a b.png>');
+      for (let round = 0; round < 2; round++) {
+        host.editor.view.dispatch(host.editor.state.tr.insertText('改', 1));
+        const saved = host.getMarkdown();
+        expect(saved).toContain('改');
+        expect(saved).toContain('![示例](a b.png)');
+        expect(saved).not.toContain('<a b.png>');
+        host.setMarkdown(saved);
+      }
+      expect(host.getMarkdown()).toContain('![示例](a b.png)');
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it.each([
+    ['- ~~~md\n  ![示例](a b.png)\n  ~~~', 'md'],
+    ['* ~~~\n  ![示例](a b.png)\n  ~~~', ''],
+    ['+ ```\n  ![示例](a b.png)\n  ```', ''],
+    ['1. ~~~\n   ![示例](a b.png)\n   ~~~', ''],
+    ['> ```\n> ![示例](a b.png)\n> ```', ''],
+    ['   ~~~\n   ![示例](a b.png)\n   ~~~', ''],
+  ])('各种容器标记的围栏代码块都保留示例路径原文 %#', (source, lang) => {
+    const html = markdownToEditorHtml(source);
+    expect(html).not.toContain('<a b.png>');
+    const code = parseFragment(html).querySelector('pre code');
+    expect(code?.textContent).toContain('![示例](a b.png)');
+    if (lang) expect(code?.className).toContain(`language-${lang}`);
+  });
+
+  it('转义方括号提示语后紧跟的图片仍是图片，两轮保存重开不失效', () => {
+    const host = createEditor('前言\n\n\\[提示\\] 下面是图片\n\n![示例](a b.png)');
+    try {
+      expect(imageSources(host)).toEqual(['a b.png']);
+      for (let round = 0; round < 2; round++) {
+        host.editor.view.dispatch(host.editor.state.tr.insertText('改', 1));
+        const saved = host.getMarkdown();
+        expect(saved).toContain('下面是图片');
+        expect(saved).toContain('![示例](<a b.png>)');
+        expect(saved).not.toContain('!\\[示例\\]');
+        host.setMarkdown(saved);
+        expect(imageSources(host)).toEqual(['a b.png']);
+      }
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it.each([
+    '- 项目\n\n  ~~~md\n  <details>示例</details>\n  ~~~',
+    '> ```html\n> <details>示例</details>\n> ```',
+    '    <details>示例</details>',
+  ])('列表、引用和缩进代码里的 HTML 两轮保存后仍是代码 %#', source => {
+    editTwice(source, (host, saved) => {
+      expect(saved).toContain('<details>示例</details>');
+      expect(host.editor.view.dom.querySelector('pre code')?.textContent).toContain('<details>示例</details>');
+    });
+  });
+
+  it('代码内的空锚点和代码外的详情块都不影响分屏行号', () => {
+    const source = '前言\n\n   ~~~md\n<a id="demo"></a>\n   ~~~\n\n<details>\n正文\n</details>\n\n后文';
+    const { fragment, anchors } = renderSplitPreview(source);
+    expect(anchors.map(a => a.line)).toEqual([0, 2, 6, 10]);
+    expect(fragment.querySelector('pre code')?.textContent).toContain('<a id="demo"></a>');
+    expect(fragment.querySelector('details')?.textContent).toContain('正文');
+  });
+
+  it.each([
+    ['', 'file:///C:/photos/one%20photo%2Epng'],
+    ['图', 'file:///C:/photos/a.heic'],
+    ['图', 'file://server/share/x.png'],
+    ['图', 'file:///C:/photos/icon.svg#blue'],
+    ['图', 'file:///C:/photos/a.png?v=1#top'],
+  ])('两轮保存重开后保留图片说明和完整地址 %s %s', (alt, src) => {
+    const source = `![${alt}](${src})`;
+    editTwice(source, (host, saved) => {
+      expect(saved).toContain(source);
+      expect(imageSources(host)).toEqual([src]);
+    });
+  });
+
+  it('拒绝无效文件地址和控制字符', () => {
+    for (const src of ['file://', 'file:///a\tb.png', 'file:///a%00b.png', 'file://bad host/share/x.png']) {
+      expect(isAllowedImage(src)).toBe(false);
+    }
+  });
+
+  it('file:// 图片里的 %23 与 %2520 只解码一次，两轮保存重开仍准确指向原文件', () => {
+    const source = [
+      '前言',
+      '',
+      '![井号](file:///D:/Pics/A%23B.png)',
+      '',
+      '![百分号](file:///D:/Pics/A%2520B.png)',
+      '',
+      '![带空格](file:///D:/My%20Pics/A%23B.png)',
+      '',
+      '![问号](file:///D:/Pics/A%3FB.png)',
+    ].join('\n');
+    const expectedSrcs = ['file:///D:/Pics/A%23B.png', 'file:///D:/Pics/A%2520B.png', 'file:///D:/My%20Pics/A%23B.png', 'file:///D:/Pics/A%3FB.png'];
+    const expectedPaths = ['D:\\Pics\\A#B.png', 'D:\\Pics\\A%20B.png', 'D:\\My Pics\\A#B.png', 'D:\\Pics\\A?B.png'];
+    const host = createEditor(source);
+    try {
+      expect(imageSources(host)).toEqual(expectedSrcs);
+      for (let round = 0; round < 2; round++) {
+        host.editor.view.dispatch(host.editor.state.tr.insertText('改', 1));
+        const saved = host.getMarkdown();
+        expect(saved).toContain(source.slice('前言'.length));
+        host.setMarkdown(saved);
+        expect(imageSources(host)).toEqual(expectedSrcs);
+        expect((imageSources(host) as string[]).map(src => resolveLocalPath('/docs/a.md', src))).toEqual(expectedPaths);
+      }
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it('单行转义方括号提示语不会吞掉后面的含空格图片', () => {
+    const root = parseFragment(markdownToCleanHtml('\\[提示\\] 下面是图片\n\n![示例](a b.png)'));
+    expect(root.querySelector('img')?.getAttribute('src')).toBe('a b.png');
+    expect(root.textContent).toContain('[提示] 下面是图片');
+  });
+
+  it('双反引号跨行代码内嵌单反引号时，代码外的普通含空格图片照常显示与保存', () => {
+    const source = '前言\n\n``示例 `code` 与\n![示例](a b.png)``\n\n![普通](a b.png)';
+    const host = createEditor(source);
+    try {
+      // 代码里的示例保持原文（不转图片），代码外的普通图片正常渲染并带尖括号序列化
+      expect(imageSources(host)).toEqual(['a b.png']);
+      for (let round = 0; round < 2; round++) {
+        host.editor.view.dispatch(host.editor.state.tr.insertText('改', 1));
+        const saved = host.getMarkdown();
+        // 行内代码里的换行按渲染规则变为空格，图片路径原文不能带尖括号
+        expect(saved).toContain('``示例 `code` 与 ![示例](a b.png)``');
+        expect(saved).not.toContain('<a b.png>``');
+        expect(saved).not.toContain('<a b.png>)``');
+        expect(saved).toContain('![普通](<a b.png>)');
+        host.setMarkdown(saved);
+        expect(imageSources(host)).toEqual(['a b.png']);
+      }
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it('Clean HTML 中的 file:// 图片路径只解码一次并保留保留字符', () => {
+    const root = parseFragment(markdownToCleanHtml('![井号](file:///D:/Pics/A%23B.png)\n\n![百分号](file:///D:/Pics/A%2520B.png)'));
+    const srcs = [...root.querySelectorAll('img')].map(img => img.getAttribute('src'));
+    expect(srcs).toEqual(['file:///D:/Pics/A%23B.png', 'file:///D:/Pics/A%2520B.png']);
+    expect(srcs.map(src => resolveLocalPath('/docs/a.md', src || ''))).toEqual(['D:\\Pics\\A#B.png', 'D:\\Pics\\A%20B.png']);
+  });
+});
+
+describe('任务列表完成状态', () => {
+  const md = '- [x] 复核\n- [ ] 复核';
+
+  it('纯净 HTML 与分屏预览默认保留可见的 [x]/[ ]，仅显式开启时才转为任务节点', () => {
+    const clean = markdownToCleanHtml(md);
+    expect(clean).toContain('[x] 复核');
+    expect(clean).toContain('[ ] 复核');
+    expect(clean).not.toContain('data-type="taskList"');
+    expect(clean).not.toContain('data-checked');
+
+    const { fragment } = renderSplitPreview(md);
+    expect(fragment.textContent).toContain('[x] 复核');
+    expect(fragment.textContent).toContain('[ ] 复核');
+    expect(fragment.querySelector('ul[data-type="taskList"]')).toBeNull();
+
+    const upgraded = parseFragment(markdownToCleanHtml(md, { upgradeTasks: true }));
+    expect(upgraded.querySelector('ul[data-type="taskList"]')).not.toBeNull();
+    expect(upgraded.querySelector('li[data-checked="true"]')?.textContent).toBe('复核');
+    expect(upgraded.querySelector('li[data-checked="false"]')?.textContent).toBe('复核');
+  });
+});
+
+describe('data:image base64 快速通道与图片校验作用域', () => {
+  const largePayload = 'QUJD'.repeat(30_000);
+
+  it('标准 data:image base64 原样输出（含大写协议头与超长图片），不因编码改写地址', () => {
+    const src = `data:image/png;base64,${largePayload}`;
+    const root = parseFragment(markdownToEditorHtml(`![大图](${src})`));
+    expect(root.querySelector('img')?.getAttribute('src')).toBe(src);
+    const clean = parseFragment(markdownToCleanHtml(`![大图](${src})`));
+    expect(clean.querySelector('img')?.getAttribute('src')).toBe(src);
+
+    const upper = `DATA:IMAGE/WEBP;BASE64,${largePayload}`;
+    const upperRoot = parseFragment(markdownToEditorHtml(`![大写](${upper})`));
+    expect(upperRoot.querySelector('img')?.getAttribute('src')).toBe(upper);
+
+    for (const type of ['png', 'jpeg', 'gif', 'webp']) {
+      const small = `data:image/${type};base64,AQID`;
+      expect(parseFragment(markdownToEditorHtml(`![图](${small})`)).querySelector('img')?.getAttribute('src'), type).toBe(small);
+    }
+  });
+
+  it('危险协议与非法 data 地址仍按原规则拦截，不会因快速通道被放行', () => {
+    const blocked = [
+      'javascript:alert(1)',
+      'data:text/html;base64,AAAA',
+      'data:image/svg+xml;base64,AAAA',
+      'data:image/png,AAAA',
+      'data:image/png;base64,AA-A',
+      'data:image/png;base64,AA==AA',
+      'data:image/png;base64,AAA===',
+      'data:image/png;base64,====',
+      'data:image/png;base64,A',
+    ];
+    for (const src of blocked) {
+      expect(isAllowedImage(src), src).toBe(false);
+      const html = markdownToEditorHtml(`![图](${src})`);
+      expect(parseFragment(html).querySelector('img'), src).toBeNull();
+      expect(parseFragment(markdownToCleanHtml(`<img src="${src}">`)).querySelector('img[src]'), src).toBeNull();
+      expect(parseFragment(markdownToEditorHtml(`<img src="${src}">`)).querySelector('img'), src).toBeNull();
+    }
+    const escaped = parseFragment(markdownToCleanHtml(`<a href="javascript:alert(1)">x</a>`));
+    expect(escaped.querySelector('a[href]')).toBeNull();
+  });
+
+  it('markdownToEditorHtml 与 setMarkdown 结束后图片校验作用域立即释放', () => {
+    expect(hasActiveImageValidationScope()).toBe(false);
+    const src = `data:image/jpeg;base64,${'QUJD'.repeat(2_000)}`;
+    const html = markdownToEditorHtml(`![图](${src})`);
+    expect(html).toContain('data:image/jpeg;base64,');
+    expect(hasActiveImageValidationScope()).toBe(false);
+
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown(`前文\n\n![图](${src})\n\n后文`);
+      expect(hasActiveImageValidationScope()).toBe(false);
+      expect(host.getMarkdown()).toContain(src);
+      // 再次解析非法 data 地址后作用域也不会残留。
+      markdownToEditorHtml('![坏](data:image/svg+xml;base64,AAAA)');
+      expect(hasActiveImageValidationScope()).toBe(false);
+    } finally {
+      host.destroy();
     }
   });
 });

@@ -1,4 +1,5 @@
 import type { DiagramTheme } from './mermaid';
+import { migrateSkinId } from '../styles/skins';
 
 const defaults = new Map(Object.entries({
   porcelain: 'FCFEFF E1EEF2 FFFFFF EDF4F8 C9DBE3 9EB9CA 20354A 102D4C 1954BC 526880',
@@ -108,6 +109,18 @@ const paper = colors('porcelain');
 paper[0] = paper[2] = white;
 const printTheme = buildTheme(paper);
 export function paperDiagramTheme() { return printTheme; }
+
+// 长图导出只按内置皮肤取色，不读取 DOM 或用户自定义 CSS。
+const builtinThemes = new Map<string, DiagramTheme>();
+export function builtinDiagramTheme(skin?: string | null): DiagramTheme {
+  const id = migrateSkinId(skin);
+  let theme = builtinThemes.get(id);
+  if (!theme) {
+    theme = buildTheme(colors(id));
+    builtinThemes.set(id, theme);
+  }
+  return theme;
+}
 
 function sample(value: string, base: string): string | undefined {
   if (!value) return;

@@ -2,10 +2,8 @@
 name: 持续集成
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -52,6 +50,10 @@ jobs:
 
       - name: 检查类型并构建前端
         run: npm run build
+
+      - name: 运行浏览器回归测试
+        timeout-minutes: 5
+        run: npm run test:browser
 
       - name: 运行 Rust 单元测试
         run: cargo test --manifest-path src-tauri/Cargo.toml

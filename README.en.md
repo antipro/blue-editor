@@ -6,7 +6,7 @@
 
 <p align="center">
   A fast, local Markdown editor for WYSIWYG writing and publishing<br>
-  Tauri 2 + Rust + ProseMirror · ~3.3 MB Installer · Windows &amp; macOS
+  Tauri 2 + Rust + ProseMirror · ~3.4 MB Installer · Windows &amp; macOS
 </p>
 
 <p align="center">
@@ -25,6 +25,7 @@
 <p align="center">
   <a href="https://betterblueblue.github.io/blue-editor/">Website &amp; Live Demo</a> ·
   <a href="#features">Features</a> ·
+  <a href="#design-philosophy-and-boundaries">Philosophy</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#download-and-installation">Install</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
@@ -36,7 +37,7 @@
 
 ## Features
 
-Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the native desktop installer around 3.3 MB.
+Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the native desktop installer around 3.4 MB.
 
 ### Two writing modes
 
@@ -48,7 +49,7 @@ Open writing preferences in the bottom right to adjust line spacing, choose a te
 
 Press `F11` to enter **immersive mode**, the editor’s version of the turntable view. The sidebar folds away and the page glides to the center. The line you’re typing stays at the same height on screen, so you can keep writing. Switching either way preserves your text width and split ratio and leaves focus mode alone.
 
-On wide screens, choose Morning Mist (晨雾) or Writing Desk (书案) for the margins. As you scroll, only the text moves. The scrollbar hides automatically when you stop. Wide tables and long lines of code expand into the margins. Dark themes add a soft, steady glow beneath the top bar.
+On wide screens, choose Morning Mist (晨雾) or Writing Desk (书案) for the margins. As you scroll, only the text moves. The scrollbar hides automatically when you stop. Wide tables and very long lines of code scroll sideways inside their own area, so the page layout stays intact. Dark themes add a soft, steady glow beneath the top bar.
 
 ### Look back without losing your place
 
@@ -64,7 +65,25 @@ The light themes are Porcelain (青瓷), Cinnabar (笺纸), and Gazette (刊物)
 - **WYSIWYG editing**: Type `/` to insert a block or select text to add a link. Preview equations live with KaTeX and read code with syntax highlighting. Fix Chinese punctuation and spacing in one click, then undo the entire pass with `Ctrl+Z`.
 - **Native Mermaid diagrams**: Write a `` ```mermaid `` code block directly in your document to draw 9 common diagram types, including flowcharts, sequence diagrams, state diagrams, class diagrams, ER diagrams, Gantt charts, mind maps, Git graphs, and pie charts. You can also insert ready-made examples from the `/` menu or the `Ctrl+K` command palette. Diagrams load on demand, so documents without diagrams stay light and open instantly, and their colors follow all six themes as well as the system light/dark mode. Diagrams can be exported to images, PDF, single-file HTML, and Word.
 - **Publish across platforms**: Check the layout in a 375 px mobile preview, then copy formatted text for WeChat Official Accounts, Zhihu, or Juejin in one click. The WeChat format turns external links into footnotes. Turn a selection into a 2× PNG quote card for Xiaohongshu or WeChat Moments.
-- **Export**: Save as Word (`.docx`), single-file HTML, or PDF without headers or footers. No Office or Pandoc required.
+- **Export**: Save as an HD long image (PNG, with desktop and mobile layouts), Word (`.docx`), single-file HTML, or PDF without headers or footers. No Office or Pandoc required.
+
+## Design Philosophy and Boundaries
+
+### Why we moved from Electron to Tauri 2
+
+The earliest v0.5.x releases were built with Electron and Vditor. The installer came in at over 110 MB, even moderately long documents felt sluggish to open, and maintaining a full bundled rendering engine over the long run was costly. So we started over with Tauri 2, the system WebView (Windows reuses system WebView2 and macOS reuses WKWebView, shared across the OS rather than bundling another 100+ MB Chromium per app), and ProseMirror. That brought the installer down to about 3.4 MB and made opening files and writing feel much more responsive. Relying on the system WebView does mean a few rendering differences from one system to another, but for a lightweight, free, open-source local writing tool, it is the most practical trade-off.
+
+### How it differs from Typora
+
+Typora is a classic, mature paid editor, polished over many years with a strong ecosystem around it. Blue Editor is not meant to replace it. It leans instead toward being ready out of the box for everyday writing and publishing: it is free and open source under the MIT license, easy on the eyes, and ships with six Chinese study-inspired themes, one-click Chinese typography cleanup, math formulas, nine Mermaid diagram types, and a local version history. When a draft is done, you can copy it straight to WeChat Official Accounts, Zhihu, or Juejin in one click, or export it as an HD long image, Word, PDF, single-file HTML, or a quote card, without hunting for themes, installing plugins, or fighting with formatting.
+
+### Who it is for
+
+People who write articles, technical notes, work summaries, and long-form posts every day, and who want a good-looking tool with the essentials built in, fully local, no sign-up required, ready to open so they can simply write in peace.
+
+### What it is not meant for
+
+Blue Editor is a WYSIWYG editor built for everyday writing, and it is not meant to stretch far beyond that. It is not the right tool for opening huge Markdown or log files tens of megabytes, hundreds of megabytes, or even several gigabytes in size. The app does include tiered safeguards for large files so it will not simply freeze, but for reading and searching text that large, VS Code, Sublime Text, or a dedicated large-file viewer will serve you better. And to keep the interface clean and the installer small, we do not currently plan to build in AI chat or autocompletion, cloud sync accounts, or a Word-style permanent toolbar.
 
 ## Screenshots
 
@@ -116,6 +135,8 @@ Get the latest build from [GitHub Releases](https://github.com/betterblueblue/bl
 
 > macOS builds are ad-hoc signed and not yet Apple notarized. If Gatekeeper blocks the first launch, try opening the app once and then click **Open Anyway** in **System Settings → Privacy & Security** (or run `xattr -cr "/Applications/Blue Editor.app"` in Terminal). In-app updates do not require re-signing.
 
+> Windows 11 and up-to-date Windows 10 include WebView2 Runtime; on stripped-down Windows builds without it, the installer will prompt to install it once.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -163,7 +184,7 @@ See [RELEASE_UPDATER.md](RELEASE_UPDATER.md) for release signing and updater con
 <details>
 <summary><b>v1.0 vs v0.5.6: architecture upgrade and performance comparison</b></summary>
 
-Migrated from `Electron + Vditor` to `Tauri 2 + ProseMirror`: the installer shrank from about 111 MB to ~3.3 MB, a 175 KB document now loads in 283–435 ms instead of about 5000 ms, and per-key latency is about 4 ms.
+Migrated from `Electron + Vditor` to `Tauri 2 + ProseMirror`: the installer shrank from about 111 MB to ~3.4 MB, a 175 KB document now loads in 283–435 ms instead of about 5000 ms, and per-key latency is about 4 ms.
 
 ![Performance and size comparison](docs/benchmark-compare.svg)
 

@@ -149,11 +149,11 @@ describe('启动读取', () => {
   it('全部超时不覆盖原记录，成功打开外部文件后可以写入', async () => {
     vi.useFakeTimers();
     const request = vi.fn(() => new Promise<never>(() => {}));
-    const read = readSessionFiles(['/a.md', '/b.md'], request);
-    await vi.advanceTimersByTimeAsync(SESSION_RESTORE_TIMEOUT_MS);
+    const read = readSessionFiles(['/a.md', '/b.md', '/c.md'], request);
+    await vi.advanceTimersByTimeAsync(SESSION_RESTORE_TIMEOUT_MS * 2);
     const results = await read;
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(results.map(r => r.status)).toEqual(['timeout_or_error', 'timeout_or_error']);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(results.map(r => r.status)).toEqual(['timeout_or_error', 'timeout_or_error', 'timeout_or_error']);
     expect(shouldSaveAfterRestore(results, false)).toBe(false);
     expect(shouldSaveAfterRestore(results, true)).toBe(true);
   });

@@ -38,13 +38,11 @@ export interface SettingsDialogDeps {
   getEditorWidth: () => number;
   applyEditorWidth: (px: number, opts?: { fullWidth?: boolean; persist?: boolean }) => void;
   getDefaultEditorWidth: () => number;
-  // 模式与侧栏
+  // 沉浸两翼
   setImmersiveWing: (wing: 'mist' | 'desk') => void;
-  setFocusMode: (on: boolean) => void;
-  isFocusMode: () => boolean;
-  setTypewriterMode: (on: boolean) => void;
-  isTypewriterMode: () => boolean;
-  toggleSidebar: (force?: boolean) => void;
+  // 启动与退出偏好
+  onLaunchImmersiveChange: (on: boolean) => void;
+  onCloseLastTabExitsChange: (on: boolean) => void;
 }
 
 let deps: SettingsDialogDeps | null = null;
@@ -67,6 +65,93 @@ export function applyShowReadingTime(show: boolean): void {
 function savePreference(patch: Partial<AppSettings>) {
   Object.assign(d().getSettings(), patch);
   void bridge.settingsSet(patch).catch(() => d().showToast('没能保存设置，请重试'));
+}
+
+// ---------- Windows 桌面：双击文件时的打开方式 ----------
+const isWindowsDesktopSettings = (): boolean => bridge.isTauri() && bridge.isWindows();
+let windowsModeEventsBound = false;
+let windowsModeReadSeq = 0;
+let windowsModeSaving = false;
+let windowsModeReadFailed = false;
+
+function normalizeWindowsOpenMode(value: unknown): 'tab' | 'window' {
+  return value === 'window' ? 'window' : 'tab';
+}
+
+function renderWindowsOpenMode(mode: 'tab' | 'window' = normalizeWindowsOpenMode(d().getSettings().windowsOpenMode)): void {
+  const group = document.getElementById('set-windows-open-mode');
+  if (!group) return;
+  const disabled = windowsModeSaving || windowsModeReadFailed;
+  group.querySelectorAll<HTMLButtonElement>('[data-windows-open-mode]').forEach((btn) => {
+    const active = btn.dataset.windowsOpenMode === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+    btn.disabled = disabled;
+  });
+}
+
+async function saveWindowsOpenMode(mode: 'tab' | 'window'): Promise<void> {
+  if (windowsModeSaving || !isWindowsDesktopSettings()) return;
+  const settings = d().getSettings();
+  const previous = normalizeWindowsOpenMode(settings.windowsOpenMode);
+  // 写入开始即作废仍在路上的旧读请求，避免旧值回来覆盖刚保存的选择
+  windowsModeReadSeq++;
+  windowsModeSaving = true;
+  windowsModeReadFailed = false;
+  renderWindowsOpenMode(previous);
+  try {
+    await bridge.settingsSet({ windowsOpenMode: mode });
+  } catch {
+    windowsModeSaving = false;
+    renderWindowsOpenMode(previous);
+    d().showToast('没能保存打开方式，请重试');
+    return;
+  }
+  settings.windowsOpenMode = mode;
+  windowsModeSaving = false;
+  renderWindowsOpenMode(mode);
+}
+
+async function refreshWindowsOpenMode(): Promise<void> {
+  if (!isWindowsDesktopSettings() || windowsModeSaving) return;
+  const seq = ++windowsModeReadSeq;
+  let fetched: AppSettings | null = null;
+  let failed = false;
+  try {
+    // 运行期局部刷新走不污染启动期 settingsLoadFailed 的读取通道
+    fetched = await bridge.settingsReadRaw();
+  } catch {
+    failed = true;
+  }
+  if (seq !== windowsModeReadSeq || windowsModeSaving) return;
+  if (failed || !fetched || typeof fetched !== 'object' || Array.isArray(fetched)) {
+    windowsModeReadFailed = true;
+    renderWindowsOpenMode(normalizeWindowsOpenMode(d().getSettings().windowsOpenMode));
+    d().showToast('没能读取打开方式，请重试');
+    return;
+  }
+  windowsModeReadFailed = false;
+  const mode = normalizeWindowsOpenMode(fetched.windowsOpenMode);
+  d().getSettings().windowsOpenMode = mode;
+  renderWindowsOpenMode(mode);
+}
+
+/** 仅 Windows 桌面移除整组 hidden 并绑定；macOS 桌面与普通浏览器保持整组隐藏不占位 */
+function syncWindowsOpenModeControls(): void {
+  const group = document.getElementById('set-windows-open-mode');
+  if (!group) return;
+  const visible = isWindowsDesktopSettings();
+  group.classList.toggle('hidden', !visible);
+  if (!visible) return;
+  if (!windowsModeEventsBound) {
+    windowsModeEventsBound = true;
+    group.addEventListener('click', (e) => {
+      const target = e.target instanceof Element ? e.target.closest<HTMLButtonElement>('[data-windows-open-mode]') : null;
+      if (!target || !group.contains(target) || target.disabled) return;
+      void saveWindowsOpenMode(target.dataset.windowsOpenMode === 'window' ? 'window' : 'tab');
+    });
+  }
+  renderWindowsOpenMode();
 }
 
 export function syncSoftLineBreaksControls(on: boolean) {
@@ -129,7 +214,7 @@ export function setCachedAppVersion(v: string): void {
 }
 
 // ---------- 设置中心 ----------
-export function switchSettingsTab(name: SettingsTab): void {
+export function switchSettingsTab(name: SettingsTab, opts: { refreshWindowsOpenMode?: boolean } = {}): void {
   document.querySelectorAll<HTMLElement>('.settab').forEach((btn) => {
     const active = btn.dataset.set === name;
     btn.classList.toggle('active', active);
@@ -139,6 +224,7 @@ export function switchSettingsTab(name: SettingsTab): void {
   $('set-pane-writing').classList.toggle('hidden', name !== 'writing');
   $('set-pane-about').classList.toggle('hidden', name !== 'about');
   document.getElementById('set-pane-ai')?.classList.toggle('hidden', name !== 'ai');
+  if (name === 'writing' && opts.refreshWindowsOpenMode !== false) void refreshWindowsOpenMode();
 }
 
 export function syncSettingsDialog(): void {
@@ -169,23 +255,25 @@ export function syncSettingsDialog(): void {
   if (auto.disabled) $('set-auto-save-hint').textContent = '设置读取失败，本次已暂停自动保存';
   $<HTMLInputElement>('set-asset-name').value = settings.assetDirName || 'assets';
   syncAssetMode();
-  $<HTMLInputElement>('set-focus-mode').checked = d().isFocusMode();
-  $<HTMLInputElement>('set-typewriter-mode').checked = d().isTypewriterMode();
-  $<HTMLInputElement>('set-sidebar').checked = !$('sidebar').classList.contains('hidden');
   $<HTMLInputElement>('set-restore-session').checked = settings.restoreSession === true;
+  $<HTMLInputElement>('set-launch-immersive').checked = settings.launchImmersive === true;
+  $<HTMLInputElement>('set-close-last-tab-exits').checked = settings.closeLastTabExits === true;
   $<HTMLInputElement>('set-auto-update').checked = settings.autoCheckUpdate !== false;
   $('set-version').textContent = cachedAppVersion ? fmtVer(cachedAppVersion) : '—';
+  syncWindowsOpenModeControls();
 }
 
 export async function openSettingsDialog(tab: SettingsTab = 'appearance'): Promise<void> {
-  switchSettingsTab(tab);
+  switchSettingsTab(tab, { refreshWindowsOpenMode: false });
   syncSettingsDialog();
   const dlg = $<HTMLDialogElement>('settings-dialog');
   if (!dlg.open) dlg.showModal();
+  const windowsRefresh = refreshWindowsOpenMode();
   if (!cachedAppVersion) {
     cachedAppVersion = await bridge.getAppVersion();
     $('set-version').textContent = fmtVer(cachedAppVersion);
   }
+  await windowsRefresh;
 }
 
 async function refreshThemesAndToast(): Promise<void> {
@@ -196,6 +284,12 @@ async function refreshThemesAndToast(): Promise<void> {
 
 /** 设置中心的专属事件绑定 */
 export function bindSettingsDialogEvents(): void {
+  syncWindowsOpenModeControls();
+  // A/B 两个窗口可能先后改过打开方式：设置弹窗打开期间窗口重新获得焦点时单独刷新这一项
+  window.addEventListener('focus', () => {
+    const dlg = document.getElementById('settings-dialog') as HTMLDialogElement | null;
+    if (dlg?.open) void refreshWindowsOpenMode();
+  });
   $('set-soft-line-breaks').addEventListener('change', e => setSoftLineBreaks((e.target as HTMLInputElement).checked));
   $('set-show-reading-time').addEventListener('change', e => setReadingTime((e.target as HTMLInputElement).checked));
   $('set-auto-save').addEventListener('change', e => setAutoSave((e.target as HTMLInputElement).checked));
@@ -217,6 +311,12 @@ export function bindSettingsDialogEvents(): void {
   });
   $<HTMLInputElement>('set-restore-session').addEventListener('change', (e) =>
     d().onRestoreSessionChange((e.target as HTMLInputElement).checked)
+  );
+  $<HTMLInputElement>('set-launch-immersive').addEventListener('change', (e) =>
+    d().onLaunchImmersiveChange((e.target as HTMLInputElement).checked)
+  );
+  $<HTMLInputElement>('set-close-last-tab-exits').addEventListener('change', (e) =>
+    d().onCloseLastTabExitsChange((e.target as HTMLInputElement).checked)
   );
   document.querySelectorAll<HTMLElement>('[data-wing]').forEach(btn => {
     btn.addEventListener('click', () => d().setImmersiveWing(btn.dataset.wing === 'desk' ? 'desk' : 'mist'));
@@ -300,15 +400,6 @@ export function bindSettingsDialogEvents(): void {
     applyShowPublishButton(show);
     d().showToast(show ? '已显示顶栏「发布 / 导出」按钮' : '已隐藏顶栏「发布 / 导出」按钮');
   });
-  $<HTMLInputElement>('set-focus-mode').addEventListener('change', (e) =>
-    d().setFocusMode((e.target as HTMLInputElement).checked)
-  );
-  $<HTMLInputElement>('set-typewriter-mode').addEventListener('change', (e) =>
-    d().setTypewriterMode((e.target as HTMLInputElement).checked)
-  );
-  $<HTMLInputElement>('set-sidebar').addEventListener('change', (e) =>
-    d().toggleSidebar((e.target as HTMLInputElement).checked)
-  );
   $<HTMLInputElement>('set-auto-update').addEventListener('change', (e) => {
     const on = (e.target as HTMLInputElement).checked;
     d().getSettings().autoCheckUpdate = on;
@@ -318,10 +409,6 @@ export function bindSettingsDialogEvents(): void {
   $('btn-check-update').addEventListener('click', () => {
     $<HTMLDialogElement>('settings-dialog').close();
     void openUpdateDialog(true);
-  });
-  $('btn-about-open-themes').addEventListener('click', async () => {
-    const dir = await bridge.themesOpenDir();
-    d().showToast(dir);
   });
   $('btn-about-github-star').addEventListener('click', () => {
     void openProjectRepo();

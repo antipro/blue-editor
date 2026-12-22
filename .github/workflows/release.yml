@@ -173,6 +173,64 @@ jobs:
           }
           trap cleanup EXIT
 
+          cat > "$WORK/check-markdown-doc-type.py" <<'PY'
+          import os
+          import plistlib
+          import sys
+
+          plist_path, icon_path = sys.argv[1], sys.argv[2]
+          with open(plist_path, "rb") as fh:
+              info = plistlib.load(fh)
+
+          doc_types = info.get("CFBundleDocumentTypes")
+          if not isinstance(doc_types, list):
+              raise SystemExit("错误：Info.plist 缺少 CFBundleDocumentTypes 列表")
+
+          markdown_types = []
+          for entry in doc_types:
+              if not isinstance(entry, dict):
+                  continue
+              exts = entry.get("CFBundleTypeExtensions")
+              exts = exts if isinstance(exts, list) else []
+              content_types = entry.get("LSItemContentTypes")
+              content_types = content_types if isinstance(content_types, list) else []
+              if (entry.get("CFBundleTypeName") == "Markdown"
+                      or "net.daringfireball.markdown" in content_types
+                      or any(ext in exts for ext in ("md", "markdown", "mdown"))):
+                  markdown_types.append(entry)
+
+          if len(markdown_types) != 1:
+              raise SystemExit(
+                  f"错误：Info.plist 中 Markdown 文档类型条目应恰好 1 个，实际 {len(markdown_types)} 个（疑似合并重复）"
+              )
+
+          entry = markdown_types[0]
+          expected = {
+              "CFBundleTypeName": "Markdown",
+              "CFBundleTypeRole": "Editor",
+              "CFBundleTypeIconFile": "icon.icns",
+              "LSHandlerRank": "Alternate",
+          }
+          for key, value in expected.items():
+              if entry.get(key) != value:
+                  raise SystemExit(f"错误：Markdown 条目 {key} 应为 {value!r}，实际为 {entry.get(key)!r}")
+
+          if "net.daringfireball.markdown" not in (entry.get("LSItemContentTypes") or []):
+              raise SystemExit("错误：Markdown 条目缺少 net.daringfireball.markdown 类型声明")
+
+          missing_exts = [
+              ext for ext in ("md", "markdown", "mdown")
+              if ext not in (entry.get("CFBundleTypeExtensions") or [])
+          ]
+          if missing_exts:
+              raise SystemExit(f"错误：Markdown 条目缺少扩展名：{', '.join(missing_exts)}")
+
+          if not os.path.isfile(icon_path) or os.path.getsize(icon_path) <= 0:
+              raise SystemExit(f"错误：缺少非空图标文件 {icon_path}")
+
+          print(f"Info.plist Markdown 类型声明与图标校验通过：{plist_path}")
+          PY
+
           verify_app() {
             local app="$1" arch="$2" info exe version
             test -d "$app"
@@ -190,6 +248,8 @@ jobs:
             lipo "$app/Contents/MacOS/$exe" -verify_arch "$arch"
             version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
             test "$version" = "$VER"
+            plutil -lint "$app/Contents/Info.plist"
+            python3 "$WORK/check-markdown-doc-type.py" "$app/Contents/Info.plist" "$app/Contents/Resources/icon.icns"
           }
 
           for spec in aarch64:arm64 x64:x86_64; do
@@ -234,6 +294,9 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -307,11 +370,33 @@ jobs:
           console.log(`latest.json 已生成（版本 ${ver}）`);
           EOF
 
-      - name: 创建并发布 Release
+      - name: 创建草稿 Release 并上传全部资产
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*
           body_path: ${{ env.RELEASE_BODY_PATH }}
           generate_release_notes: true
-          draft: false
+          draft: true
           prerelease: false
+
+      - name: 全部资产上传完成后一次性公开正式 Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --draft=false
+          IS_DRAFT=$(gh release view "$TAG" --json isDraft -q .isDraft)
+          if [ "$IS_DRAFT" != "false" ]; then
+            echo "错误：Release $TAG 仍处于草稿状态，未完成公开" >&2
+            exit 1
+          fi
+          echo "Release $TAG 已一次性公开。"
+
+      - name: 触发产品主页同步最新版本
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run pages.yml --ref main || echo "::warning::自动触发 pages.yml 失败，可手动运行部署产品主页工作流"

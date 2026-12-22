@@ -97,4 +97,51 @@ describe('countDocumentWords', () => {
     expect(countDocumentWords('中文 five words，中文')).toEqual({ chars: 6, minutes: 1 });
     expect(countDocumentWords('   ')).toEqual({ chars: 0, minutes: 1 });
   });
+
+  /** 改造前的旧多遍正则实现，作为逐字符单遍循环的等价性基准。 */
+  function legacyCountDocumentWords(text: string): { chars: number; minutes: number } {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return { chars: 0, minutes: 1 };
+    const cjk = (clean.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
+    const words = (clean.replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, ' ').match(/[A-Za-z0-9_]+/g) || []).length;
+    const total = cjk + words;
+    const minutes = Math.max(1, Math.ceil(total / 380));
+    return { chars: total, minutes };
+  }
+
+  it('中英文/数字/下划线/标点/空白/扩展区汉字/代理对与旧算法逐一等价', () => {
+    const samples = [
+      '', ' ', '\n\n\t  \u00a0\u3000', '。，！？——……', 'hello world', '中文 five words，中文',
+      '你好world你好123', 'abc_def ghi__jkl', 'foo-bar baz.qux', '汉字\u3400扩展区\uf900兼容区',
+      '😀表情😀test😀', '１２３全角ＡＢＣ', 'a\u0000b\u200bc', 'one\ntwo\r\nthree\tfour',
+      '中文English混合123_456文本', '___ 123 456abc def_', 'e\u0301 café naïve',
+      'a'.repeat(379), 'a '.repeat(380), '中'.repeat(380), '中'.repeat(381),
+      `${'word '.repeat(379)}尾`, `${'汉字'.repeat(400)} and words_123`,
+    ];
+    for (const sample of samples) {
+      expect(countDocumentWords(sample), JSON.stringify(sample.slice(0, 30))).toEqual(legacyCountDocumentWords(sample));
+    }
+  });
+
+  it('大文档单遍计数与旧算法完全一致且覆盖 380 字/分钟边界', () => {
+    let seed = 20261221;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed;
+    };
+    const pieces = [
+      '中文', '排版', '测试', '文档', '蓝色', '\u3400', '\uf900',
+      'hello', 'world', 'Code', 'API', 'snake_case', '123', '456',
+      ' ', '\n', '\t', '，', '。', '!', '?', '-', '_', '😀', 'Ａ', '.', '/',
+    ];
+    let text = '';
+    for (let i = 0; i < 40000; i++) text += pieces[next() % pieces.length];
+    expect(text.length).toBeGreaterThan(50_000);
+    expect(countDocumentWords(text)).toEqual(legacyCountDocumentWords(text));
+    for (const count of [1, 379, 380, 381, 760, 761, 1000]) {
+      const sample = `词${'a '.repeat(count - 1)}`;
+      expect(countDocumentWords(sample)).toEqual(legacyCountDocumentWords(sample));
+      expect(countDocumentWords(sample).minutes).toBe(Math.max(1, Math.ceil(count / 380)));
+    }
+  });
 });

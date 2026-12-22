@@ -313,7 +313,10 @@ export const MathInline = Node.create({
         update(updatedNode) {
           if (updatedNode.type.name !== 'mathInline') return false;
           currentNode = updatedNode;
-          currentLatex = String(updatedNode.attrs.latex || '');
+          const nextLatex = String(updatedNode.attrs.latex || '');
+          // 仅位置或选区变化而公式内容未变时跳过重复的 KaTeX DOM 重建。
+          if (nextLatex === currentLatex) return true;
+          currentLatex = nextLatex;
           renderLatex(dom, currentLatex, false);
           return true;
         },
@@ -395,7 +398,10 @@ export const MathBlock = Node.create({
         update(updatedNode) {
           if (updatedNode.type.name !== 'mathBlock') return false;
           currentNode = updatedNode;
-          currentLatex = String(updatedNode.attrs.latex || '');
+          const nextLatex = String(updatedNode.attrs.latex || '');
+          // 仅位置或选区变化而公式内容未变时跳过重复的 KaTeX DOM 重建。
+          if (nextLatex === currentLatex) return true;
+          currentLatex = nextLatex;
           renderLatex(dom, currentLatex, true);
           return true;
         },
@@ -1033,7 +1039,6 @@ export const RawHtmlBlock = Node.create<RawHtmlBlockOptions>({
   addOptions() {
     return {
       getDocPath: () => null,
-      onOpenLink: () => {},
     };
   },
 
@@ -1233,26 +1238,45 @@ export const RawHtmlBlock = Node.create<RawHtmlBlockOptions>({
         target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       };
 
-      // details/summary 保留原生点击展开；其余链接点击交给系统浏览器或文内锚点
-      preview.addEventListener('mousedown', (e) => {
-        if ((e.target as HTMLElement | null)?.closest('summary')) e.stopPropagation();
-      });
-      preview.addEventListener('click', (e) => {
-        const target = e.target as HTMLElement | null;
-        if (target?.closest('summary')) {
-          e.stopPropagation();
-          return;
-        }
-        const anchor = target?.closest('a');
+      const openPreviewLink = (anchor: HTMLElement | null, e: Event) => {
         const href = anchor?.getAttribute('href') || '';
-        if (!href) return;
+        if (!href) return false;
         e.preventDefault();
         e.stopPropagation();
         if (href.startsWith('#')) {
-          scrollToAnchor(href.slice(1));
-        } else if (/^(https?:\/\/|mailto:)/i.test(href)) {
-          nodeOptions.onOpenLink?.(href);
+          // 有主控回调时走统一标题定位，支持空格、大小写、slug 与中文编码；独立编辑器保留本地查找兜底。
+          if (nodeOptions.onOpenLink) nodeOptions.onOpenLink(href);
+          else scrollToAnchor(href.slice(1));
+        } else {
+          nodeOptions.onOpenLink?.(href.startsWith('//') ? `https:${href}` : href);
         }
+        return true;
+      };
+
+      // details/summary 保留原生点击展开；链接（包括折叠标题里的链接）统一交给编辑器打开
+      preview.addEventListener('mousedown', (e) => {
+        const target = e.target as HTMLElement | null;
+        if (e.button === 1 && target?.closest('a')) e.preventDefault();
+        if (target?.closest('summary')) e.stopPropagation();
+      });
+      preview.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement | null;
+        const link = target?.closest('a') as HTMLElement | null;
+        if (link) {
+          openPreviewLink(link, e);
+          return;
+        }
+        if (target?.closest('summary')) e.stopPropagation();
+      });
+      preview.addEventListener('auxclick', (e) => {
+        if (e.button !== 1) return;
+        const target = e.target as HTMLElement | null;
+        const link = target?.closest('a') as HTMLElement | null;
+        if (link) {
+          openPreviewLink(link, e);
+          return;
+        }
+        if (target?.closest('summary')) return;
       });
 
       return {

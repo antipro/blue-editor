@@ -245,6 +245,52 @@ mod settings_tests {
         }
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+
+    #[test]
+    fn windows_open_mode_normalization_and_corrupt_settings() {
+        use super::normalize_windows_open_mode;
+        // 仅显式 "window" 是新窗口模式，其余全部默认 tab
+        assert_eq!(normalize_windows_open_mode(&json!({})), "tab");
+        assert_eq!(normalize_windows_open_mode(&json!({"windowsOpenMode": "tab"})), "tab");
+        assert_eq!(normalize_windows_open_mode(&json!({"windowsOpenMode": "window"})), "window");
+        for bad in [
+            json!("WINDOW"), json!("Window"), json!("window "), json!(" new"), json!("win"),
+            json!(1), json!(true), json!(null), json!([]), json!({}), json!({"mode": "window"}),
+        ] {
+            assert_eq!(
+                normalize_windows_open_mode(&json!({"windowsOpenMode": bad})),
+                "tab",
+                "{bad}"
+            );
+        }
+        // 非对象根节点没有该字段，同样兜底 tab
+        assert_eq!(normalize_windows_open_mode(&json!(null)), "tab");
+        assert_eq!(normalize_windows_open_mode(&json!([])), "tab");
+
+        let path = test_path("win-open-mode");
+        // 缺失设置不写默认值
+        assert_eq!(normalize_windows_open_mode(&access_settings(&path, None).unwrap()), "tab");
+        assert!(!path.exists());
+        access_settings(&path, Some(json!({"skin": "paper", "windowsOpenMode": "window"}))).unwrap();
+        let stored = access_settings(&path, None).unwrap();
+        assert_eq!(stored["skin"], "paper");
+        assert_eq!(normalize_windows_open_mode(&stored), "window");
+        // 单字段合并保留其它设置
+        access_settings(&path, Some(json!({"windowsOpenMode": "tab"}))).unwrap();
+        let stored = access_settings(&path, None).unwrap();
+        assert_eq!(stored["skin"], "paper");
+        assert_eq!(normalize_windows_open_mode(&stored), "tab");
+        // 整体损坏：读取失败但原文件保持原样；调用方兜底 tab，绝不自动写回
+        for raw in ["{", "{\"windowsOpenMode\":", "[]", "null", "not json"] {
+            fs::write(&path, raw).unwrap();
+            let mode = access_settings(&path, None)
+                .map(|value| normalize_windows_open_mode(&value))
+                .unwrap_or("tab");
+            assert_eq!(mode, "tab", "{raw}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
 
 // ---------- 原生窗口标题栏与皮肤同步 ----------
@@ -307,6 +353,16 @@ pub fn resolve_startup_skin(settings: &serde_json::Value, system_is_dark: Option
         Some("light") => str_field("lightSkin").unwrap_or_else(|| "porcelain".to_string()),
         _ => "porcelain".to_string(),
     })
+}
+
+/// Windows 双击文件打开方式归一化：仅显式 `"window"` 为新窗口模式，
+/// 缺失、未知值、非字符串或整体损坏的配置一律回退 `"tab"`（现有窗口新标签页）。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn normalize_windows_open_mode(settings: &serde_json::Value) -> &'static str {
+    match settings.get("windowsOpenMode").and_then(|value| value.as_str()) {
+        Some("window") => "window",
+        _ => "tab",
+    }
 }
 
 #[cfg(target_os = "windows")]

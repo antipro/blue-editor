@@ -5,12 +5,12 @@ import type { Editor } from '@tiptap/core';
 import { insertMermaid, MERMAID_EXAMPLE } from '../editor/mermaidInsert';
 import { LARGE_FILE_BYTES, utf8Bytes } from './largeFile';
 import { sourceMirror } from './sourceMirror';
-import { wasSettingsLoadFailed, type AppSettings } from '../services/bridge';
+import { bridge, wasSettingsLoadFailed, type AppSettings } from '../services/bridge';
 import { SKINS, getSkinMeta } from '../styles/skins';
 import { $ } from './dom';
 import { hitIndexForLine } from './tabSafety';
 import type { SidebarPane, SidebarOptions } from './sidebarState';
-import { closeTreeContextMenu, getWorkspaceFilesFlat } from './fileTree';
+import { closeTreeContextMenu, closeWorkspaceDir, getWorkspaceFilesFlat, hasWorkspaceDir } from './fileTree';
 import { openHelpDialog } from './helpDialog';
 import { openHistoryDialog } from './historyDialog';
 import { handleExportDocx, handleExportHtml, handleExportPdf, openPublishDialog } from './publishDialog';
@@ -51,7 +51,8 @@ export interface FindCmdDeps {
   getSettings: () => AppSettings;
   showToast: (msg: string) => void;
   toggleSidebar: (force?: boolean, persist?: boolean) => void;
-  switchSidebarPane: (pane: SidebarPane, opts?: SidebarOptions) => void;
+  /** byUser 标记用户主动切页（包括不写入偏好的入口），后台恢复收尾不得再改回旧页签 */
+  switchSidebarPane: (pane: SidebarPane, opts?: SidebarOptions & { byUser?: boolean }) => void;
   toggleSplitPane: (force?: boolean) => void;
   toggleSourceMode: () => void;
   toggleImmersive: () => void;
@@ -417,11 +418,23 @@ function collectCommands(): CmdEntry[] {
     },
     { title: '在底栏显示预计阅读时间', sub: settings.showReadingTime === false ? '点击显示' : '点击隐藏', run: () => setReadingTime(settings.showReadingTime === false) },
     { title: '单回车直接换行', sub: settings.softLineBreaks === false ? '标准 Markdown · 软换行 · 点击开启' : 'Typora · 软换行 · 点击关闭', run: () => setSoftLineBreaks(d().getSettings().softLineBreaks === false) },
+    ...(typeof bridge.supportsArticleImage === 'function' && bridge.supportsArticleImage() === true
+      ? [{ title: '导出为图片（PNG）', sub: '整篇长图，桌面版或手机版，可复制图片', run: () => openPublishDialog('image') }]
+      : []),
     { title: '自动保存', sub: wasSettingsLoadFailed() ? '设置读取失败，本次暂停' : settings.autoSave === false ? '点击开启' : '点击关闭', run: () => setAutoSave(settings.autoSave === false) },
     { title: '重置自定义 CSS（恢复默认外观）', sub: '清除外部主题与内联 CSS，防止写坏无法恢复', run: () => resetCustomAppearance() },
     { title: '插入 Mermaid 流程图', sub: '图表 · flowchart', run: insertAtOpening },
     { title: '中文排版一键修正', sub: '自动加空格/全角标点，支持 Ctrl+Z 撤回', kbd: 'Ctrl+Shift+T', run: () => d().runCnTypography() },
-    { title: '搜索整个文件夹', sub: '在当前文件夹中查找文字', kbd: 'Ctrl+Shift+F', run: () => { d().toggleSidebar(true, false); d().switchSidebarPane('search', { persist: false, autoFocus: true }); } },
+    { title: '搜索整个文件夹', sub: '在当前文件夹中查找文字', kbd: 'Ctrl+Shift+F', run: () => { d().toggleSidebar(true, false); d().switchSidebarPane('search', { persist: false, autoFocus: true, byUser: true }); } },
+    {
+      title: '关闭当前文件夹',
+      sub: '收起文件树与文件夹搜索，不影响已打开的文档',
+      run: () => {
+        const hadWorkspace = hasWorkspaceDir();
+        closeWorkspaceDir();
+        d().showToast(hadWorkspace ? '已关闭当前文件夹' : '当前未打开文件夹');
+      },
+    },
     { title: '版本时光机', sub: '查看历史快照与红绿对比', run: () => void openHistoryDialog() },
     { title: '切换左右分屏对照', sub: '实时 Markdown 源码或阅读预览', kbd: 'Ctrl+\\', run: () => d().toggleSplitPane() },
     { title: '切换源码视图', sub: '所见即所得 ↔ 纯净源码', kbd: 'Ctrl+/', run: () => d().toggleSourceMode() },

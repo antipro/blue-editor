@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JSONContent } from '@tiptap/core';
 
 vi.mock('../bridge', () => ({
@@ -164,6 +164,24 @@ describe('buildPlatformHtml', () => {
     }
   });
 
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：任务列表的完成与未完成状态在富文本和纯文本里都保留', (platform) => {
+    const { html, plain } = buildPlatformHtml('- [x] 复核\n- [ ] 复核', platform, 'blue');
+    expect(html).toContain('[x] 复核');
+    expect(html).toContain('[ ] 复核');
+    expect(plain).toContain('[x] 复核');
+    expect(plain).toContain('[ ] 复核');
+    expect(html).not.toContain('data-checked');
+    expect(html).not.toContain('data-type="taskList"');
+  });
+
+  it('单文件 HTML 与打印稿从 Markdown 构建时同样保留任务标记', async () => {
+    const md = '- [x] 复核\n- [ ] 复核';
+    for (const html of [await buildStandaloneHtml('文', md, null), await buildPrintHtml('文', md, null)]) {
+      expect(html).toContain('[x] 复核');
+      expect(html).toContain('[ ] 复核');
+    }
+  });
+
   it('空文档只有容器和默认主题样式', () => {
     const result = buildPlatformHtml('', 'zhihu', 'tech');
     expect(result.refCount).toBe(0);
@@ -217,6 +235,38 @@ it('打印保留正文和源码公式，移除 HTML 编辑控件', async () => {
   expect(html).toContain('table-layout: auto');
   expect(html).toContain('th, td { overflow-wrap: anywhere');
   expect(await buildPrintHtml('', '$x$', null)).toContain('class="katex"');
+});
+
+describe('buildPrintHtml 富文本任务列表', () => {
+  it('打印稿保留编辑器里的真实勾选状态', async () => {
+    const md = '- [x] 复核\n- [ ] 复核';
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false, getSoftLineBreaks: () => true,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown(md);
+      const editorDom = host.editor.view.dom;
+      const liveInputs = [...editorDom.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+      // 真实编辑器 DOM 的勾选状态只保存在 input.checked 属性上
+      expect(liveInputs.map(input => input.checked)).toEqual([true, false]);
+      expect(liveInputs.map(input => input.hasAttribute('checked'))).toEqual([false, false]);
+      const html = await buildPrintHtml('标题', md, null, editorDom);
+      const printed = [...new DOMParser().parseFromString(html, 'text/html')
+        .querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+      expect(printed).toHaveLength(2);
+      expect(printed.map(input => input.hasAttribute('checked'))).toEqual([true, false]);
+      // 传入编辑器 DOM 的克隆副本时也保留勾选状态
+      const cloned = await buildPrintHtml('标题', md, null, editorDom.cloneNode(true) as HTMLElement);
+      const clonedPrinted = [...new DOMParser().parseFromString(cloned, 'text/html')
+        .querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+      expect(clonedPrinted.map(input => input.hasAttribute('checked'))).toEqual([true, false]);
+    } finally {
+      host.destroy();
+    }
+  });
 });
 
 describe('renderQuoteCard', () => {
@@ -495,4 +545,85 @@ it('PR #10 相邻两行加粗导出 Word：开启保留换行、关闭用空格�
     expect(boldRuns.map(run => run.getElementsByTagName('w:t')[0].textContent)).toEqual(['Name', 'Age']);
     expect(xml).not.toContain('NameAge');
   }
+});
+
+describe('KaTeX 严格样式收集', () => {
+  const woff2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2, 3, 4]);
+  const styles: HTMLStyleElement[] = [];
+  const addStyle = (css: string, id = '') => {
+    const style = document.createElement('style');
+    if (id) style.id = id;
+    style.textContent = css;
+    document.head.appendChild(style);
+    styles.push(style);
+  };
+  const freshCollect = async () => {
+    vi.resetModules();
+    const actual = await import('../publish');
+    return actual.collectStrictKatexCss();
+  };
+
+  afterEach(() => {
+    styles.splice(0).forEach(style => style.remove());
+    vi.unstubAllGlobals();
+  });
+
+  it('跳过 #blue-custom-css-style 与自定义主题样式，只收集内置 KaTeX 来源', async () => {
+    addStyle('@font-face{font-family:KaTeX_Main;src:url("fonts/KaTeX_Main-Regular.woff2") format("woff2")}.katex{font-style:normal}');
+    addStyle('.ProseMirror .katex { font-size: 1em }', 'blue-custom-css-style');
+    addStyle('.katex { color: red !important }', 'blue-custom-theme-style');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, arrayBuffer: async () => woff2.buffer } as unknown as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    const css = await freshCollect();
+    expect(css).toMatch(/data:font\/woff2;base64,d09G/);
+    expect(css).toContain('.katex');
+    expect(css).toMatch(/font-style\s*:\s*normal/);
+    expect(css).not.toMatch(/font-size\s*:\s*1em/);
+    expect(css).not.toMatch(/color\s*:\s*red/);
+    expect(css).not.toMatch(/url\(\s*["']?fonts\//);
+  });
+
+  it('字体与普通公式规则分属两张内置样式表时，合并后统一校验且完整内联', async () => {
+    addStyle('@font-face{font-family:KaTeX_Main;src:url("fonts/main.woff2") format("woff2"),url("fonts/main.woff") format("woff")}');
+    addStyle('.katex{font-style:normal}');
+    addStyle('.ProseMirror .katex { font-size: 1em }', 'blue-custom-css-style');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, arrayBuffer: async () => woff2.buffer } as unknown as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    const css = await freshCollect();
+    expect(css).toMatch(/data:font\/woff2;base64,d09G/);
+    expect(css).toContain('.katex');
+    expect(css).toMatch(/font-style\s*:\s*normal/);
+    expect(css).not.toMatch(/url\(\s*["']?fonts\//);
+    expect(css).not.toMatch(/font-size\s*:\s*1em/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('fonts/main.woff2');
+  });
+
+  it('只有自定义样式含 .katex 时不会被当成内置公式样式', async () => {
+    addStyle('.ProseMirror .katex { font-size: 1em }', 'blue-custom-css-style');
+    await expect(freshCollect()).rejects.toThrow('未找到数学公式样式');
+  });
+
+  it('自定义样式与字体/规则分表同时存在时，长图公式完整内联且不降级', async () => {
+    addStyle('@font-face{font-family:KaTeX_Main;src:url("fonts/main.woff2") format("woff2")}');
+    addStyle('.katex{font-style:normal}');
+    addStyle('.ProseMirror .katex { font-size: 1em }', 'blue-custom-css-style');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, arrayBuffer: async () => woff2.buffer } as unknown as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    vi.resetModules();
+    const { buildArticleImage } = await import('../articleImage');
+    const result = await buildArticleImage({
+      tabId: 'tab-1', title: '测试', filePath: null, markdown: '行内 $x^2$', softLineBreaks: true, skin: 'porcelain',
+    }, 'desktop', null);
+    expect(result.warnings).toEqual([]);
+    expect(result.body).toContain('class="katex"');
+    expect(result.body).not.toContain('blue-math-fallback');
+    expect(result.css).toMatch(/data:font\/woff2;base64,d09G/);
+    expect(result.css).not.toMatch(/font-size\s*:\s*1em/);
+  });
+
+  it('合并全部内置样式表后仍缺少字体的，严格模式照常报错', async () => {
+    addStyle('.katex{font-style:normal}');
+    await expect(freshCollect()).rejects.toThrow('数学公式样式不完整');
+  });
 });

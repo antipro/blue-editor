@@ -43,7 +43,7 @@ it.each([
   ['Z:\\foo.md', './p.png', 'Z:\\p.png'],
   ['Z:\\foo.md', '../p.png', 'Z:\\p.png'],
   ['Z:\\foo.md', '图%20片%23.png#x', 'Z:\\图 片#.png'],
-  ['Z:\\foo.md', 'C:/a%20b.png', 'C:\\a%20b.png'],
+  ['Z:\\foo.md', 'C:/a%20b.png', 'C:\\a b.png'],
   [share + '\\dir\\foo.md', './p.png', share + '\\dir\\p.png'],
   [share + '\\dir\\foo.md', '../p.png', share + '\\p.png'],
   [share + '\\dir\\foo.md', '中文%25.png', share + '\\dir\\中文%.png'],

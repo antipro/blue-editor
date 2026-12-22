@@ -215,12 +215,260 @@ pub fn assets_dir_of(doc_path: &Path) -> PathBuf {
 }
 
 pub fn app_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    // Windows：setup 最前面选定并解析好的固定配置根优先，设置、草稿、历史、锁与路由统一使用它
+    #[cfg(windows)]
+    if let Some(root) = app.try_state::<ProfileRoot>() {
+        return Ok(root.0.clone());
+    }
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("无法获取应用数据目录: {e}"))?;
     fs::create_dir_all(&dir).map_err(|e| format!("创建应用数据目录失败: {e}"))?;
     Ok(dir)
+}
+
+// ---------- Windows 固定配置根与外部路径校验 ----------
+
+/// Windows 本进程固定配置根（已创建并解析 Junction 的物理路径）。
+/// 注册后 `app_data_dir` 与保存历史等所有入口都只返回这一份路径。
+#[cfg(windows)]
+#[derive(Debug, Clone)]
+pub struct ProfileRoot(pub PathBuf);
+
+#[cfg(windows)]
+fn same_directory(a: &Path, b: &Path) -> bool {
+    let normalize = |p: &Path| -> String {
+        let text = p.to_string_lossy().replace('/', "\\");
+        text.trim_end_matches('\\').to_ascii_lowercase()
+    };
+    if normalize(a) == normalize(b) {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => normalize(&ca) == normalize(&cb),
+        _ => false,
+    }
+}
+
+/// 选定并创建本次启动的固定配置根：
+/// - APPDATA 未设置：使用 Tauri 默认目录；
+/// - APPDATA 与 Tauri 默认目录的父目录指向同一物理目录：仍用 Tauri 默认目录；
+/// - APPDATA 明确指向另一个绝对目录：改用 `APPDATA/<identifier>` 隔离；
+/// - 空值、相对路径、创建或解析失败：明确报错停止，绝不回退到真实目录。
+#[cfg(windows)]
+pub fn resolve_profile_root(
+    tauri_default: &Path,
+    identifier: &str,
+    appdata: Option<&std::ffi::OsStr>,
+) -> Result<ProfileRoot, String> {
+    if identifier.is_empty()
+        || identifier == "."
+        || identifier == ".."
+        || identifier.contains(['/', '\\', ':', '\0'])
+    {
+        return Err("应用标识不合法，无法确定配置目录".into());
+    }
+    if !tauri_default.is_absolute() {
+        return Err("应用默认配置目录不是绝对路径".into());
+    }
+    let chosen = match appdata {
+        None => tauri_default.to_path_buf(),
+        Some(raw) => {
+            if raw.is_empty() {
+                return Err("APPDATA 为空，无法确定隔离配置目录".into());
+            }
+            let provided = PathBuf::from(raw);
+            if !provided.is_absolute() {
+                return Err("APPDATA 不是绝对路径，无法确定隔离配置目录".into());
+            }
+            match tauri_default.parent() {
+                Some(parent) if same_directory(&provided, parent) => tauri_default.to_path_buf(),
+                Some(_) => provided.join(identifier),
+                None => return Err("无法确定应用默认配置目录的父目录".into()),
+            }
+        }
+    };
+    // 只在选定后创建目录；失败直接报错，绝不回退到真实目录
+    fs::create_dir_all(&chosen).map_err(|e| format!("创建应用配置目录失败: {e}"))?;
+    let physical = fs::canonicalize(&chosen).map_err(|e| format!("解析应用配置目录失败: {e}"))?;
+    if !physical.is_dir() {
+        return Err("应用配置目录不是目录".into());
+    }
+    Ok(ProfileRoot(physical))
+}
+
+#[cfg(windows)]
+const MAX_WINDOWS_PATH_UNITS: usize = 32767;
+
+#[cfg(windows)]
+fn is_reserved_device_component(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            })
+}
+
+#[cfg(windows)]
+fn valid_relative_components(rest: &str) -> bool {
+    if rest.is_empty() || rest.contains(':') {
+        return false;
+    }
+    let mut has_component = false;
+    for component in rest.split(['\\', '/']) {
+        if component.is_empty() {
+            continue;
+        }
+        has_component = true;
+        if is_reserved_device_component(component) {
+            return false;
+        }
+    }
+    has_component
+}
+
+/// tail 形如 `server\share\rest...`
+#[cfg(windows)]
+fn valid_unc_share_tail(tail: &str) -> bool {
+    let mut parts = tail.splitn(3, ['\\', '/']);
+    let Some(server) = parts.next() else { return false };
+    let Some(share) = parts.next() else { return false };
+    let Some(rest) = parts.next() else { return false };
+    if server.is_empty() || share.is_empty() {
+        return false;
+    }
+    // 拒绝设备命名空间（\\.\、\\?\）与带冒号的伪服务器/共享名
+    if server == "." || server == "?" || server.contains(':') || share.contains(':') {
+        return false;
+    }
+    if is_reserved_device_component(server) || is_reserved_device_component(share) {
+        return false;
+    }
+    valid_relative_components(rest)
+}
+
+#[cfg(windows)]
+fn valid_drive_tail(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 4 {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return false;
+    }
+    if bytes[2] != b'\\' && bytes[2] != b'/' {
+        return false;
+    }
+    valid_relative_components(&s[3..])
+}
+
+/// `\\?\Volume{GUID}\rest`（Volume 大小写不敏感，GUID 必须为标准 8-4-4-4-12 十六进制）
+#[cfg(windows)]
+fn valid_volume_guid_tail(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 9 || !bytes[..7].eq_ignore_ascii_case(b"volume{") {
+        return false;
+    }
+    let after = &s[7..];
+    let Some(close) = after.find('}') else { return false };
+    let guid = &after[..close];
+    if guid.len() != 36 {
+        return false;
+    }
+    for (i, b) in guid.bytes().enumerate() {
+        let expect_dash = matches!(i, 8 | 13 | 18 | 23);
+        if expect_dash {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    let rest = &after[close + 1..];
+    let Some(rest) = rest.strip_prefix('\\').or_else(|| rest.strip_prefix('/')) else {
+        return false;
+    };
+    valid_relative_components(rest)
+}
+
+/// `\\?\` 之后只允许盘符、UNC 或 Volume{GUID}
+#[cfg(windows)]
+fn valid_extended_tail(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"unc\\") {
+        let tail = &rest[4..];
+        if tail.starts_with(['\\', '/']) {
+            return false;
+        }
+        return valid_unc_share_tail(tail);
+    }
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return valid_relative_components(&rest[3..]);
+    }
+    valid_volume_guid_tail(rest)
+}
+
+/// 校验接收到的外部路径是否为合法 Windows 绝对文件路径（只做语法与伪路径检查，不触碰磁盘）。
+/// 保留盘符、UNC、`\\?\C:\`、`\\?\UNC\` 与合法卷 GUID；拒绝相对路径、设备、命名管道、
+/// GLOBALROOT、备用数据流以及保留设备名。
+#[cfg(windows)]
+pub fn is_valid_incoming_windows_path(raw: &str) -> bool {
+    if raw.is_empty() || raw.contains('\0') {
+        return false;
+    }
+    if raw.encode_utf16().count() > MAX_WINDOWS_PATH_UNITS {
+        return false;
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return valid_extended_tail(rest);
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\").or_else(|| raw.strip_prefix("//")) {
+        // 拒绝 \\.\ 设备命名空间、//?/ 以及重复分隔符
+        if rest.starts_with(['\\', '/']) || rest.starts_with("./") || rest.starts_with("?/") {
+            return false;
+        }
+        return valid_unc_share_tail(rest);
+    }
+    valid_drive_tail(raw)
+}
+
+/// 接收端路径校验：先做绝对路径/伪路径语法检查，再次执行 `canonical_md_file`
+///（沿用 md/markdown/mdown/txt 大小写无关白名单与真实普通文件检查），保留原路径给读写。
+#[cfg(windows)]
+pub fn validate_incoming_path(raw: &str) -> Option<String> {
+    if !is_valid_incoming_windows_path(raw) {
+        return None;
+    }
+    canonical_md_file(raw)
+}
+
+/// 整批校验并按输入顺序去重；任何一项无效都拒绝整批（无效项不能转成 activate）。
+#[cfg(windows)]
+pub fn validate_incoming_paths(raw_paths: &[String]) -> Result<Vec<String>, String> {
+    if raw_paths.is_empty() {
+        return Err("没有可打开的路径".into());
+    }
+    if raw_paths.len() > 8192 {
+        return Err("单帧路径数量超过上限".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        let path = validate_incoming_path(raw).ok_or_else(|| format!("无效路径: {raw}"))?;
+        if seen.insert(path.clone()) {
+            out.push(path);
+        }
+    }
+    Ok(out)
 }
 
 pub fn history_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -400,15 +648,126 @@ pub struct GithubReleaseInfo {
     pub asset_size: Option<u64>,
 }
 
-/// macOS 冷启动时 Finder 双击传入、但前端尚未就绪的文件路径暂存区
+/// macOS 冷启动时 Finder 双击传入、但前端尚未就绪的文件路径暂存区；
+/// Windows 同时承载启动命令行文件、命名管道收到的外部文件与关窗握手状态。
 #[derive(Default)]
 pub struct OpenedFilesInner {
     pub pending: Vec<String>,
     pub ready: bool,
+    #[cfg(windows)]
+    pub closing: bool,
 }
 
 #[derive(Default)]
 pub struct OpenedFilesState(pub std::sync::Mutex<OpenedFilesInner>);
+
+/// Windows 未交给前端的文件队列字节上限，防止异常请求把内存撑大
+#[cfg(windows)]
+pub const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
+
+/// 把校验后的外部文件放入队列（与关窗共用同一把锁，调用方已持锁）。
+/// 返回固定确认状态 accepted / closing / busy；任何情况下都不在此锁内做 I/O 或 emit。
+#[cfg(windows)]
+pub fn try_enqueue_incoming(
+    inner: &mut OpenedFilesInner,
+    paths: &[String],
+    max_bytes: usize,
+) -> &'static str {
+    if inner.closing {
+        return "closing";
+    }
+    let bytes_of = |p: &String| p.len().saturating_add(std::mem::size_of::<String>());
+    let queued: usize = inner.pending.iter().map(bytes_of).sum();
+    let added: usize = paths.iter().map(bytes_of).sum();
+    if queued.saturating_add(added) > max_bytes {
+        return "busy";
+    }
+    inner.pending.extend(paths.iter().cloned());
+    "accepted"
+}
+
+/// 关窗握手状态机：`closing == true` 时有尚未交给前端的文件就拒绝并保持可接收，
+/// 队列为空才进入关闭态；`closing == false` 无条件恢复可接收。
+#[cfg(windows)]
+pub fn windows_set_closing_state(inner: &mut OpenedFilesInner, closing: bool) -> bool {
+    if closing {
+        if !inner.pending.is_empty() {
+            return false;
+        }
+        inner.closing = true;
+    } else {
+        inner.closing = false;
+    }
+    true
+}
+
+/// 一次性取走并清空 Windows 尚未交给前端的文件队列
+#[cfg(windows)]
+pub fn windows_take_pending(inner: &mut OpenedFilesInner) -> Vec<String> {
+    inner.pending.drain(..).collect()
+}
+
+/// 只有 main 窗口可以取走文件队列或参与关窗握手；其他标签的窗口一律拒绝
+fn is_main_window_label(label: &str) -> bool {
+    label == "main"
+}
+
+/// Windows 前端取件提醒：一次性取走 Rust 队列（事件只作提醒，payload 不再重复追加）
+#[cfg(windows)]
+#[tauri::command]
+pub fn windows_take_open_files(
+    window: tauri::WebviewWindow,
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, OpenedFilesState>,
+) -> Vec<String> {
+    if !is_main_window_label(window.label()) {
+        return Vec::new();
+    }
+    let mut inner = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    windows_take_pending(&mut inner)
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub fn windows_take_open_files(
+    window: tauri::WebviewWindow,
+    _app: tauri::AppHandle,
+    _state: tauri::State<'_, OpenedFilesState>,
+) -> Vec<String> {
+    if !is_main_window_label(window.label()) {
+        return Vec::new();
+    }
+    Vec::new()
+}
+
+/// Windows 关窗握手：与接收线程共用 `OpenedFilesState` 的同一把锁
+#[cfg(windows)]
+#[tauri::command]
+pub fn windows_set_closing(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, OpenedFilesState>,
+    closing: bool,
+) -> bool {
+    if !is_main_window_label(window.label()) {
+        return false;
+    }
+    let mut inner = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    windows_set_closing_state(&mut inner, closing)
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub fn windows_set_closing(
+    window: tauri::WebviewWindow,
+    _state: tauri::State<'_, OpenedFilesState>,
+    closing: bool,
+) -> bool {
+    if !is_main_window_label(window.label()) {
+        return false;
+    }
+    let _ = closing;
+    true
+}
 
 // ---------- 启动文件 ----------
 
@@ -418,21 +777,59 @@ fn startup_path(p: &Path) -> PathBuf {
 }
 
 /// 把命令行 / Finder 事件传入的参数规整为真实存在的 Markdown 文件路径
-fn canonical_md_file(arg: &str) -> Option<String> {
+pub(crate) fn canonical_md_file(arg: &str) -> Option<String> {
     let p = Path::new(arg);
     (has_ext(p, MD_EXTS) && p.is_file()).then(|| startup_path(p).to_string_lossy().into_owned())
 }
 
+/// 启动参数解析结果：`files` 为规整后的真实 Markdown 文件路径；
+/// `had_non_option_args` 记录命令行是否传过非选项参数（即使最终不是存在的 Markdown 文件），
+/// 用来区分“真正零参数启动”和“传了无效/不存在路径”，避免把后者静默变成纯唤起。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StartupArgs {
+    pub files: Vec<String>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub had_non_option_args: bool,
+}
+
+/// 共用启动参数过滤（参数已跳过程序名）：无损转成 Unicode，丢弃 `-` 开头选项，
+/// 复用 `canonical_md_file` 按当前进程 cwd 补成绝对路径并保留输入顺序；
+/// 同时保留是否传过非选项参数的标记（无法无损转成 Unicode 的参数也算非选项参数）。
+pub fn startup_args_from_args<I>(args: I) -> StartupArgs
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    let mut parsed = StartupArgs::default();
+    for arg in args {
+        let Ok(text) = arg.into_string() else {
+            parsed.had_non_option_args = true;
+            continue;
+        };
+        if text.starts_with('-') {
+            continue;
+        }
+        parsed.had_non_option_args = true;
+        if let Some(file) = canonical_md_file(&text) {
+            parsed.files.push(file);
+        }
+    }
+    parsed
+}
+
 #[tauri::command]
 pub fn get_startup_files(state: tauri::State<'_, OpenedFilesState>) -> Vec<String> {
-    let mut files: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .filter_map(|a| canonical_md_file(&a))
-        .collect();
+    // Windows 启动参数已在 setup 判断是否转发时合并入队一次，这里只取出 Rust 队列；
+    // macOS 保持原有 Finder 事件 + 命令行参数合并。
+    #[cfg(windows)]
+    let mut files: Vec<String> = Vec::new();
+    #[cfg(not(windows))]
+    let mut files: Vec<String> = startup_args_from_args(std::env::args_os().skip(1)).files;
     // Finder 冷启动事件可能早于前端就绪：同一把锁内标记就绪并取出清空，消除竞态与重复打开
     if let Ok(mut inner) = state.0.lock() {
         inner.ready = true;
+        #[cfg(windows)]
+        files.extend(inner.pending.drain(..));
+        #[cfg(not(windows))]
         files.extend(inner.pending.drain(..).filter_map(|a| canonical_md_file(&a)));
     }
     let mut seen = std::collections::HashSet::new();
@@ -557,5 +954,288 @@ mod tests {
         assert_eq!(results[0].as_deref(), absolute.to_str());
         assert_eq!(results[1].as_deref(), absolute.to_str());
         assert_eq!(results[2].as_deref(), long.to_str());
+    }
+
+    fn fresh_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("blue-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn startup_args_filter_options_non_unicode_and_keep_order() {
+        let dir = fresh_temp_dir("args");
+        let first = dir.join("first.md");
+        let second = dir.join("second.txt");
+        let ignored = dir.join("image.png");
+        fs::write(&first, "a").unwrap();
+        fs::write(&second, "b").unwrap();
+        fs::write(&ignored, "c").unwrap();
+        let missing = dir.join("missing.md");
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "--flag".into(),
+            first.clone().into(),
+            "-x".into(),
+            ignored.clone().into(),
+            second.clone().into(),
+            missing.clone().into(),
+            first.clone().into(),
+        ];
+        #[cfg(windows)]
+        let bad_arg = {
+            use std::os::windows::ffi::OsStringExt;
+            // 孤立代理项无法无损转成 Unicode，必须丢弃而不是替换成 '?'
+            std::ffi::OsString::from_wide(&[0xD800u16])
+        };
+        #[cfg(unix)]
+        let bad_arg = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff, 0xfe])
+        };
+        args.insert(1, bad_arg);
+        let parsed = startup_args_from_args(args);
+        assert_eq!(parsed.files, vec![
+            first.to_string_lossy().into_owned(),
+            second.to_string_lossy().into_owned(),
+            first.to_string_lossy().into_owned(),
+        ]);
+        assert!(parsed.had_non_option_args);
+        // 只有选项或真正零参数：不算传过非选项参数
+        let options_only = startup_args_from_args(vec!["--flag".into(), "-x".into()]);
+        assert!(options_only.files.is_empty());
+        assert!(!options_only.had_non_option_args);
+        let empty = startup_args_from_args(Vec::<std::ffi::OsString>::new());
+        assert!(empty.files.is_empty());
+        assert!(!empty.had_non_option_args);
+        // 传了不存在的 missing.md（过滤后 files 为空）仍须保留非选项参数标记，
+        // 不能当成“零文件参数”静默变成 activate 纯唤起
+        let missing_parsed = startup_args_from_args(vec![missing.into()]);
+        assert!(missing_parsed.files.is_empty());
+        assert!(missing_parsed.had_non_option_args);
+        // 只有非 Unicode 参数时同样不能当成零参数启动
+        #[cfg(windows)]
+        let bad_unicode_arg = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xD800u16])
+        };
+        #[cfg(unix)]
+        let bad_unicode_arg = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff, 0xfe])
+        };
+        let bad_unicode = startup_args_from_args(vec![bad_unicode_arg]);
+        assert!(bad_unicode.files.is_empty());
+        assert!(bad_unicode.had_non_option_args);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn main_window_label_check_only_accepts_main() {
+        assert!(is_main_window_label("main"));
+        assert!(!is_main_window_label("settings"));
+        assert!(!is_main_window_label(""));
+        assert!(!is_main_window_label("MAIN"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_root_normal_and_appdata_isolation() {
+        use std::ffi::OsStr;
+        let base = fresh_temp_dir("profile");
+        let roaming = base.join("roaming");
+        let real = roaming.join("blue.editor.v1");
+        fs::create_dir_all(&real).unwrap();
+        let canonical_real = fs::canonicalize(&real).unwrap();
+
+        // 无 APPDATA：使用 Tauri 默认目录
+        assert_eq!(resolve_profile_root(&real, "blue.editor.v1", None).unwrap().0, canonical_real);
+        // APPDATA 与 Tauri 默认目录的父目录相同（大小写/斜杠不同也算）：仍用 Tauri 原值
+        let same = roaming.to_string_lossy().replace('\\', "/").to_uppercase();
+        assert_eq!(
+            resolve_profile_root(&real, "blue.editor.v1", Some(OsStr::new(&same))).unwrap().0,
+            canonical_real
+        );
+        // APPDATA 明确指向另一个绝对目录：隔离到 APPDATA/<identifier>，不碰真实目录
+        let isolated_parent = base.join("isolated");
+        fs::create_dir_all(&isolated_parent).unwrap();
+        let marker = real.join("keep.txt");
+        fs::write(&marker, "original").unwrap();
+        let isolated = resolve_profile_root(&real, "blue.editor.v1", Some(isolated_parent.as_os_str())).unwrap();
+        assert_eq!(isolated.0, fs::canonicalize(isolated_parent.join("blue.editor.v1")).unwrap());
+        assert_ne!(isolated.0, canonical_real);
+        assert!(isolated.0.is_dir());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "original");
+        assert!(!isolated_parent.join("blue.editor.v1").join("keep.txt").exists());
+
+        // 隔离目录尚不存在时按选定后创建
+        let fresh_parent = base.join("fresh");
+        let created = resolve_profile_root(&real, "blue.editor.v1", Some(fresh_parent.as_os_str())).unwrap();
+        assert!(created.0.is_dir());
+        assert_eq!(created.0, fs::canonicalize(fresh_parent.join("blue.editor.v1")).unwrap());
+
+        // 空值、相对路径、非目录：明确报错且不回退、不创建真实目录
+        for bad in ["", "relative\\dir", ".", "C:drive-relative"] {
+            assert!(resolve_profile_root(&real, "blue.editor.v1", Some(OsStr::new(bad))).is_err(), "{bad:?}");
+        }
+        let untouched = base.join("untouched").join("roaming").join("blue.editor.v1");
+        let file_as_appdata = base.join("not-a-dir");
+        fs::write(&file_as_appdata, "x").unwrap();
+        assert!(resolve_profile_root(&untouched, "blue.editor.v1", Some(file_as_appdata.as_os_str())).is_err());
+        assert!(!untouched.exists(), "隔离失败时绝不能回退创建真实目录");
+        assert!(resolve_profile_root(&real, "bad/id", Some(isolated_parent.as_os_str())).is_err());
+
+        // 同一物理目录的 Junction 别名按实际目录身份比较，仍使用 Tauri 原值
+        let alias = base.join("alias");
+        let status = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&roaming)
+            .output()
+            .unwrap();
+        if status.status.success() {
+            let via_alias = resolve_profile_root(&real, "blue.editor.v1", Some(alias.as_os_str())).unwrap();
+            assert_eq!(via_alias.0, canonical_real);
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn incoming_path_syntax_rejects_devices_and_pseudo_paths() {
+        let valid = [
+            r"C:\docs\a.md",
+            r"c:/docs/a.md",
+            r"\\server\share\docs\a.md",
+            r"\\server\share\a.md",
+            r"\\?\C:\docs\a.md",
+            r"\\?\UNC\server\share\docs\a.md",
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\docs\a.md",
+            r"\\?\volume{ABCDEF01-2345-6789-abcd-ef0123456789}\a.md",
+        ];
+        for path in valid {
+            assert!(is_valid_incoming_windows_path(path), "{path}");
+        }
+        let invalid = [
+            "",
+            "a.md",
+            r"\a.md",
+            "/a.md",
+            r"C:a.md",
+            r"C:",
+            r"C:\a.md:stream",
+            r"C:\docs\CON.md",
+            r"C:\docs\nul.txt",
+            r"C:\docs\COM1.md",
+            r"C:\docs\LPT¹.txt",
+            r"C:\docs\con .txt",
+            "C:\\a\0.md",
+            "C:\\a.md\0",
+            r"\\.\pipe\evil.md",
+            r"\\.\C:\docs\a.md",
+            r"\\.\GLOBALROOT\a.md",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\a.md",
+            r"\\?\PIPE\evil.md",
+            r"\\?\C:\docs\a.md:zone",
+            r"\\?\Volume{not-a-guid}\a.md",
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\a.md:zone",
+            r"\\server\share",
+            r"\\server\share\",
+            r"\\server\share\a.md:zone",
+            r"\\?\UNC\server\share\CON.txt",
+            r"//?/C:/a.md",
+            r"\\?\UNC\server\share",
+            r"\Device\HarddiskVolume1\a.md",
+            "\\\\?\\C:\\docs\\a.md\0",
+        ];
+        for path in invalid {
+            assert!(!is_valid_incoming_windows_path(path), "{path:?}");
+        }
+        // 超过 Windows 命令行路径上限（32767 UTF-16 码元）拒绝
+        let huge = format!(r"C:\{}.md", "a".repeat(32768));
+        assert!(!is_valid_incoming_windows_path(&huge));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn incoming_paths_require_real_markdown_files_and_dedupe_in_order() {
+        let dir = fresh_temp_dir("incoming");
+        let a = dir.join("甲 文档.md");
+        let b = dir.join("B.MARKDOWN");
+        let c = dir.join("c.txt");
+        let exe = dir.join("other.exe");
+        let folder = dir.join("folder.md");
+        for path in [&a, &b, &c, &exe] {
+            fs::write(path, "x").unwrap();
+        }
+        fs::create_dir(&folder).unwrap();
+        let a_s = a.to_string_lossy().into_owned();
+        let b_s = b.to_string_lossy().into_owned();
+        let c_s = c.to_string_lossy().into_owned();
+        assert_eq!(validate_incoming_path(&a_s).as_deref(), Some(a_s.as_str()));
+        assert_eq!(validate_incoming_path(&b_s).as_deref(), Some(b_s.as_str()));
+        assert_eq!(validate_incoming_path(&c_s).as_deref(), Some(c_s.as_str()));
+        assert_eq!(validate_incoming_path(&exe.to_string_lossy()), None);
+        assert_eq!(validate_incoming_path(&folder.to_string_lossy()), None);
+        assert_eq!(validate_incoming_path("甲 文档.md"), None);
+        assert_eq!(validate_incoming_path(&format!("{a_s}:zone")), None);
+        let extended = format!(r"\\?\{}", a_s);
+        assert_eq!(validate_incoming_path(&extended).as_deref(), Some(extended.as_str()));
+        // 超长路径（>260 字符）不截断
+        let long_dir = dir.join("甲".repeat(100)).join("b".repeat(100)).join("c".repeat(100));
+        fs::create_dir_all(&long_dir).unwrap();
+        let long_file = long_dir.join("长路径.md");
+        fs::write(&long_file, "long").unwrap();
+        let long_s = long_file.to_string_lossy().into_owned();
+        assert!(long_s.chars().count() > 260);
+        assert_eq!(validate_incoming_path(&long_s).as_deref(), Some(long_s.as_str()));
+
+        let batch = validate_incoming_paths(&[
+            a_s.clone(), b_s.clone(), a_s.clone(), c_s.clone(), b_s.clone(),
+        ]).unwrap();
+        assert_eq!(batch, vec![a_s.clone(), b_s.clone(), c_s.clone()]);
+        // 任一项无效拒绝整批（含目录、非白名单扩展名、缺失文件），不能把无效项转成 activate
+        for bad in [
+            vec![a_s.clone(), exe.to_string_lossy().into_owned()],
+            vec![a_s.clone(), folder.to_string_lossy().into_owned()],
+            vec![a_s.clone(), dir.join("missing.md").to_string_lossy().into_owned()],
+            vec![a_s.clone(), String::new()],
+            vec![a_s.clone(), r"\\.\pipe\evil.md".to_string()],
+            Vec::new(),
+        ] {
+            assert!(validate_incoming_paths(&bad).is_err(), "{bad:?}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_opened_files_state_machine() {
+        let mut inner = OpenedFilesInner::default();
+        assert!(!inner.closing);
+        assert_eq!(try_enqueue_incoming(&mut inner, &["a.md".into()], MAX_PENDING_BYTES), "accepted");
+        // 队列字节上限：超限返回 busy 且不入队
+        assert_eq!(try_enqueue_incoming(&mut inner, &["b.md".into()], 8), "busy");
+        assert_eq!(inner.pending, vec!["a.md".to_string()]);
+        // 尚有未取走文件时拒绝进入关闭态，并保持可接收
+        assert!(!windows_set_closing_state(&mut inner, true));
+        assert!(!inner.closing);
+        assert_eq!(try_enqueue_incoming(&mut inner, &["b.md".into()], MAX_PENDING_BYTES), "accepted");
+        // 一次性取走并按入队顺序返回
+        assert_eq!(windows_take_pending(&mut inner), vec!["a.md".to_string(), "b.md".to_string()]);
+        assert!(inner.pending.is_empty());
+        assert_eq!(windows_take_pending(&mut inner), Vec::<String>::new());
+        // 队列已空才允许进入关闭态；关闭后新文件明确回复 closing 且不入队
+        assert!(windows_set_closing_state(&mut inner, true));
+        assert!(inner.closing);
+        assert_eq!(try_enqueue_incoming(&mut inner, &["c.md".into()], MAX_PENDING_BYTES), "closing");
+        assert!(inner.pending.is_empty());
+        // closing=false 无条件恢复可接收
+        assert!(windows_set_closing_state(&mut inner, false));
+        assert!(!inner.closing);
+        assert_eq!(try_enqueue_incoming(&mut inner, &["c.md".into()], MAX_PENDING_BYTES), "accepted");
+        assert!(!windows_set_closing_state(&mut inner, true));
+        assert_eq!(windows_take_pending(&mut inner), vec!["c.md".to_string()]);
+        assert!(windows_set_closing_state(&mut inner, true));
     }
 }
