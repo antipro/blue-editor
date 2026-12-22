@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import {
@@ -12,6 +12,7 @@ import {
   stripOuterCodeFence,
   stripThinkTags,
 } from '../context';
+import * as aiClient from '../client';
 import { acceptGhostTextUndoable, applyMarkdownRangeUndoable } from '../applyEdit';
 import { attachGhostTextPlugin, ghostTextKey } from '../ghostText';
 import { mountAiSettingsTab } from '../settingsTab';
@@ -179,6 +180,37 @@ describe('AI atomic undoable edits', () => {
     } finally {
       ghost.destroy();
       cleanup();
+      Range.prototype.getClientRects = origGetClientRects;
+      Range.prototype.getBoundingClientRect = origGetBoundingClientRect;
+    }
+  });
+
+  it('triggers ghost text after Chinese IME compositionend', async () => {
+    vi.useFakeTimers();
+    const origGetClientRects = Range.prototype.getClientRects;
+    const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+    Range.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} } as DOMRectList);
+    Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+    const readySpy = vi.spyOn(aiClient, 'isAiReady').mockReturnValue(true);
+    const startSpy = vi.spyOn(aiClient, 'startAiStream').mockResolvedValue(undefined);
+    const { editor, cleanup } = makeEditor('<p>修改前</p>');
+    Object.defineProperty(editor.view, 'hasFocus', { value: () => true });
+    const ghost = attachGhostTextPlugin({ editor, isBlocked: () => false });
+    try {
+      const endPos = editor.state.doc.content.size - 1;
+      editor.commands.setTextSelection(endPos);
+      editor.view.dom.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      editor.view.dom.dispatchEvent(new Event('compositionend', { bubbles: true }));
+      // 等待 IME 收尾(10ms) + 默认防抖(250ms)
+      await vi.advanceTimersByTimeAsync(400);
+      expect(startSpy).toHaveBeenCalledTimes(1);
+      expect(startSpy.mock.calls[0][0].taskKind).toBe('ghost_complete');
+    } finally {
+      ghost.destroy();
+      cleanup();
+      readySpy.mockRestore();
+      startSpy.mockRestore();
+      vi.useRealTimers();
       Range.prototype.getClientRects = origGetClientRects;
       Range.prototype.getBoundingClientRect = origGetBoundingClientRect;
     }

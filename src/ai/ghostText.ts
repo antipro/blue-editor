@@ -209,8 +209,6 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
         update(view, prevState) {
           const docChanged = !view.state.doc.eq(prevState.doc);
           const selChanged = !view.state.selection.eq(prevState.selection);
-          const lastTrMeta = view.state.tr;
-          void lastTrMeta;
           if (!docChanged && !selChanged) return;
           if (activeRequestId) {
             const prevId = activeRequestId;
@@ -228,31 +226,26 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
     },
   });
 
-  // 使用 appendTransaction 识别非用户输入的程序性变更（如撤销、载入文档、采纳幽灵文本自身）
-  const guardKey = new PluginKey('aiGhostGuard');
-  let suppressNextSchedule = false;
-  const guardPlugin = new Plugin({
+  // 使用 state.apply 记录当前事务是否为程序性变更（撤销/载入/采纳自身），避免 sticky 标记吞掉下一次正常输入
+  const guardKey = new PluginKey<boolean>('aiGhostGuard');
+  const guardPlugin = new Plugin<boolean>({
     key: guardKey,
-    appendTransaction(transactions) {
-      for (const tr of transactions) {
-        if (tr.docChanged && (tr.getMeta('aiIgnoreGhost') || tr.getMeta('preventUpdate') || isHistoryTransaction(tr))) {
-          suppressNextSchedule = true;
-          clearTimer();
-        }
-      }
-      return null;
+    state: {
+      init: () => false,
+      apply(tr) {
+        if (!tr.docChanged) return false;
+        return Boolean(tr.getMeta('aiIgnoreGhost') || tr.getMeta('preventUpdate') || isHistoryTransaction(tr));
+      },
     },
   });
 
-  const origSchedule = scheduleTrigger;
-  const wrappedSchedule = () => {
-    if (suppressNextSchedule) {
-      suppressNextSchedule = false;
+  const wrappedSchedule = (view: Editor['view']) => {
+    if (guardKey.getState(view.state)) {
+      clearTimer();
       return;
     }
-    origSchedule();
+    scheduleTrigger();
   };
-  // 让 plugin view update 使用带 suppress 检查的调度
   const finalPlugin = new Plugin<GhostPluginState>({
     key: ghostTextKey,
     state: plugin.spec.state!,
@@ -270,10 +263,9 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
             void cancelAiStream(prevId);
           }
           if (docChanged) {
-            wrappedSchedule();
+            wrappedSchedule(view);
           } else {
             clearTimer();
-            suppressNextSchedule = false;
           }
         },
       };
@@ -350,28 +342,54 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
   };
 
   const onBlur = () => {
+    clearImeTimer();
     resetTabHeld();
     cancel();
   };
+  let imeResumeTimer: number | null = null;
+  const clearImeTimer = () => {
+    if (imeResumeTimer !== null) {
+      window.clearTimeout(imeResumeTimer);
+      imeResumeTimer = null;
+    }
+  };
+
   const onCompositionStart = () => {
+    clearImeTimer();
     resetTabHeld();
     cancel();
+  };
+
+  // 中文/日文/韩文输入法上屏时 docChanged 常早于 compositionend 清标，因此在组词结束后补调度一次
+  const onCompositionEnd = () => {
+    clearImeTimer();
+    imeResumeTimer = window.setTimeout(() => {
+      imeResumeTimer = null;
+      if (editor.isDestroyed || editor.view.composing || opts.isBlocked()) return;
+      scheduleTrigger();
+    }, 10);
   };
 
   editor.view.dom.addEventListener('keydown', onKeyDown, true);
   editor.view.dom.addEventListener('keyup', onKeyUp, true);
   editor.view.dom.addEventListener('blur', onBlur);
   editor.view.dom.addEventListener('compositionstart', onCompositionStart, true);
+  editor.view.dom.addEventListener('compositionend', onCompositionEnd, true);
 
   return {
-    cancel,
+    cancel() {
+      clearImeTimer();
+      cancel();
+    },
     destroy() {
+      clearImeTimer();
       resetTabHeld();
       cancel();
       editor.view.dom.removeEventListener('keydown', onKeyDown, true);
       editor.view.dom.removeEventListener('keyup', onKeyUp, true);
       editor.view.dom.removeEventListener('blur', onBlur);
       editor.view.dom.removeEventListener('compositionstart', onCompositionStart, true);
+      editor.view.dom.removeEventListener('compositionend', onCompositionEnd, true);
       editor.unregisterPlugin(ghostTextKey);
       editor.unregisterPlugin(guardKey);
     },

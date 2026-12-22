@@ -24,12 +24,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS (Apple Silicon + Intel)
-            os: macos-latest
-            platform: macos
-            targets: "aarch64-apple-darwin, x86_64-apple-darwin"
-            cache_key: macos-dual
-            artifact_name: blue-editor-macos
           - name: Windows x64
             os: windows-latest
             platform: windows
@@ -355,16 +349,23 @@ jobs:
               url: `${base}/${file}`
             };
           };
+          const platforms = {
+            'windows-x86_64': platform(`Blue-Editor_${ver}_x64-setup.exe`),
+            'windows-x86_64-nsis': platform(`Blue-Editor_${ver}_x64-setup.exe`)
+          };
+          for (const [key, file] of [
+            ['darwin-aarch64', `Blue-Editor_${ver}_aarch64.app.tar.gz`],
+            ['darwin-x86_64', `Blue-Editor_${ver}_x64.app.tar.gz`]
+          ]) {
+            if (fs.existsSync(path.join(dir, `${file}.sig`))) {
+              platforms[key] = platform(file);
+            }
+          }
           const latest = {
             version: ver,
             notes: notes || `Blue Editor v${ver}`,
             pub_date: new Date().toISOString(),
-            platforms: {
-              'darwin-aarch64': platform(`Blue-Editor_${ver}_aarch64.app.tar.gz`),
-              'darwin-x86_64': platform(`Blue-Editor_${ver}_x64.app.tar.gz`),
-              'windows-x86_64': platform(`Blue-Editor_${ver}_x64-setup.exe`),
-              'windows-x86_64-nsis': platform(`Blue-Editor_${ver}_x64-setup.exe`)
-            }
+            platforms
           };
           fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(latest, null, 2));
           console.log(`latest.json 已生成（版本 ${ver}）`);
