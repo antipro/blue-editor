@@ -6,7 +6,7 @@ import { isMac } from '../services/bridge';
 import { sanitizeSafeHtml } from '../services/htmlSanitizer';
 import { iconSvg } from '../utils/icons';
 import { applyMarkdownRangeUndoable, applyTextToSource, selectionToMarkdown } from './applyEdit';
-import { cancelAiStream, getCachedAiConfig, isAiReady, nextRequestId, onAiConfigChange, startAiStream } from './client';
+import { cancelAiStream, getCachedAiConfig, isAiReady, nextRequestId, onAiConfigChange, saveAiConfig, startAiStream } from './client';
 import { extractOutlineAndSection, extractSourceOutlineAndSection } from './context';
 import type { ChatMessage } from './types';
 
@@ -304,13 +304,32 @@ export function mountAiChatPanel(opts: ChatPanelOptions): ChatPanelController {
     if (!messages.length) {
       const empty = document.createElement('div');
       empty.className = 'ai-chat-empty';
-      const cfgReady = isAiReady(getCachedAiConfig(), 'sidebar_chat');
+      const cfg = getCachedAiConfig();
+      const cfgReady = isAiReady(cfg, 'sidebar_chat');
+      const hasModelButDisabled = !cfg.enabled && Boolean(cfg.baseUrl.trim() && cfg.chatModel.trim());
       const p = document.createElement('p');
       p.textContent = cfgReady
         ? '在这里直接提问，或用 @当前选中 / @全文大纲 挂载文档上下文。'
-        : '尚未接入大模型。完成配置后即可使用侧边栏对话、选区改写与幽灵文本补全。';
+        : hasModelButDisabled
+          ? `已配置模型「${cfg.chatModel.trim()}」，但尚未开启 AI 助手开关。`
+          : '尚未接入大模型。完成配置后即可使用侧边栏对话、选区改写与幽灵文本补全。';
       empty.appendChild(p);
-      if (!cfgReady) {
+      if (hasModelButDisabled) {
+        const enableBtn = document.createElement('button');
+        enableBtn.type = 'button';
+        enableBtn.className = 'primary-btn ai-btn-sm';
+        enableBtn.textContent = '立即启用 AI 助手';
+        enableBtn.addEventListener('click', () => {
+          enableBtn.disabled = true;
+          void saveAiConfig({ enabled: true })
+            .then(() => opts.showToast('已启用 AI 助手'))
+            .catch((err) => {
+              enableBtn.disabled = false;
+              opts.showToast(`启用失败：${err instanceof Error ? err.message : String(err)}`);
+            });
+        });
+        empty.appendChild(enableBtn);
+      } else if (!cfgReady) {
         const goBtn = document.createElement('button');
         goBtn.type = 'button';
         goBtn.className = 'primary-btn ai-btn-sm';

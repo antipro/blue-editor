@@ -160,11 +160,13 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
             activeRequestId = null;
           }
         } else if (ev.event === 'Error') {
-          // 幽灵文本主打零打扰：失败时安静收起，不弹窗轰炸
+          // 幽灵文本主打零打扰：不弹窗轰炸，但保留控制台警告方便排查
+          console.warn('[AI GhostText]', ev.data);
           cancel();
         }
       },
-    }).catch(() => {
+    }).catch((err) => {
+      console.warn('[AI GhostText]', err);
       if (reqId === activeRequestId) cancel();
     });
   };
@@ -282,9 +284,8 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.isComposing || event.keyCode === 229) {
-      resetTabHeld();
-      cancel();
+    const target = event.target as Node | null;
+    if (!editor.view.hasFocus() && !(target && editor.view.dom.contains(target))) {
       return;
     }
     if (isFloatingOverlayOpen()) {
@@ -293,25 +294,34 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
     }
     const st = ghostTextKey.getState(editor.state);
     const hasGhost = Boolean(st && st.text && st.pos !== null);
+    const isTabKey = event.key === 'Tab' || event.code === 'Tab';
+    const isRightKey = event.key === 'ArrowRight' || event.code === 'ArrowRight';
+    const plainMods = !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
 
-    // 仅在幽灵文本可见时拦截 Tab 作为组合键前缀（与 → 搭配采纳）；裸按 Tab 不触发采纳
-    if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      if (!hasGhost || editor.isActive('codeBlock')) return;
-      tabHeld = true;
-      event.preventDefault();
-      event.stopPropagation();
-      return;
+    // 优先处理 Tab+→：Windows WebView2 在中文输入法上屏后可能残留 keyCode===229，
+    // 只要不是真实组词中（isComposing / view.composing），就必须先拦截 Tab 避免焦点切走
+    if (hasGhost && plainMods && !event.isComposing && !editor.view.composing && !editor.isActive('codeBlock')) {
+      if (isTabKey) {
+        tabHeld = true;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (tabHeld && isRightKey) {
+        resetTabHeld();
+        event.preventDefault();
+        event.stopPropagation();
+        const accepted = st!.text;
+        const pos = st!.pos!;
+        cancel();
+        acceptGhostTextUndoable(editor, accepted, pos);
+        return;
+      }
     }
 
-    if (tabHeld && event.key === 'ArrowRight' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (event.isComposing || editor.view.composing || event.keyCode === 229) {
       resetTabHeld();
-      if (!hasGhost || editor.isActive('codeBlock')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const accepted = st!.text;
-      const pos = st!.pos!;
       cancel();
-      acceptGhostTextUndoable(editor, accepted, pos);
       return;
     }
 
@@ -325,7 +335,7 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
 
     // 任意普通按键或导航键立即打断当前请求与预览
     if (
-      !event.ctrlKey && !event.metaKey && !event.altKey &&
+      plainMods &&
       (event.key.length === 1 || ['Backspace', 'Delete', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key))
     ) {
       resetTabHeld();
@@ -336,7 +346,7 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
   };
 
   const onKeyUp = (event: KeyboardEvent) => {
-    if (event.key === 'Tab') {
+    if (event.key === 'Tab' || event.code === 'Tab') {
       resetTabHeld();
     }
   };
@@ -370,8 +380,8 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
     }, 10);
   };
 
-  editor.view.dom.addEventListener('keydown', onKeyDown, true);
-  editor.view.dom.addEventListener('keyup', onKeyUp, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('keyup', onKeyUp, true);
   editor.view.dom.addEventListener('blur', onBlur);
   editor.view.dom.addEventListener('compositionstart', onCompositionStart, true);
   editor.view.dom.addEventListener('compositionend', onCompositionEnd, true);
@@ -385,8 +395,8 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
       clearImeTimer();
       resetTabHeld();
       cancel();
-      editor.view.dom.removeEventListener('keydown', onKeyDown, true);
-      editor.view.dom.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
       editor.view.dom.removeEventListener('blur', onBlur);
       editor.view.dom.removeEventListener('compositionstart', onCompositionStart, true);
       editor.view.dom.removeEventListener('compositionend', onCompositionEnd, true);

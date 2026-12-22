@@ -151,8 +151,7 @@ export function mountAiSettingsTab(opts: AiSettingsTabOptions): AiSettingsTabHan
     </div>
 
     <div class="ai-save-bar">
-      <span id="ai-save-status" class="muted-tip" role="status" aria-live="polite"></span>
-      <button id="ai-btn-save" type="button" class="primary-btn">保存 AI 设置</button>
+      <span id="ai-save-status" class="muted-tip" role="status" aria-live="polite">设置即时自动保存</span>
     </div>
   `;
 
@@ -206,23 +205,28 @@ export function mountAiSettingsTab(opts: AiSettingsTabOptions): AiSettingsTabHan
   const testCompStatus = $p<HTMLElement>('ai-test-comp-status');
 
   const showReasoningInput = $p<HTMLInputElement>('ai-set-show-reasoning');
-  const saveBtn = $p<HTMLButtonElement>('ai-btn-save');
   const saveStatus = $p<HTMLElement>('ai-save-status');
+  const settingsDlg = document.getElementById('settings-dialog') as HTMLDialogElement | null;
 
-  let clearApiKeyPending = false;
-  let clearCompKeyPending = false;
+  let textSaveTimer: number | null = null;
+  let dirty = false;
+  let saveQueue: Promise<void> = Promise.resolve();
+
+  const updateKeyHints = (cfg: AiPublicConfig) => {
+    clearKeyBtn.classList.toggle('hidden', !cfg.hasApiKey);
+    keyHintEl.textContent = cfg.hasApiKey ? `已保存密钥：${cfg.apiKeyHint}（留空则保持不变）` : '尚未保存密钥（本地模型可留空）';
+    clearCompKeyBtn.classList.toggle('hidden', !cfg.completionHasApiKey);
+    compKeyHintEl.textContent = cfg.completionHasApiKey
+      ? `已保存独立密钥：${cfg.completionApiKeyHint}（留空则保持不变）`
+      : '若补全地址留空，将沿用上方主密钥';
+  };
 
   const populateForm = (cfg: AiPublicConfig) => {
     corruptBanner.classList.toggle('hidden', !cfg.corrupted);
-    saveBtn.disabled = cfg.corrupted;
     enabledInput.checked = cfg.enabled;
     baseUrlInput.value = cfg.baseUrl;
     chatModelInput.value = cfg.chatModel;
     apiKeyInput.value = '';
-    clearApiKeyPending = false;
-    clearKeyBtn.classList.toggle('hidden', !cfg.hasApiKey);
-    keyHintEl.textContent = cfg.hasApiKey ? `已保存密钥：${cfg.apiKeyHint}（留空则保持不变）` : '尚未保存密钥（本地模型可留空）';
-
     ghostEnabledInput.checked = cfg.ghostEnabled;
     ghostDelayInput.value = String(cfg.ghostDelayMs);
     ghostDelayVal.textContent = `${cfg.ghostDelayMs} ms`;
@@ -231,12 +235,60 @@ export function mountAiSettingsTab(opts: AiSettingsTabOptions): AiSettingsTabHan
     compUrlInput.value = cfg.completionBaseUrl;
     compModelInput.value = cfg.completionModel;
     compKeyInput.value = '';
-    clearCompKeyPending = false;
-    clearCompKeyBtn.classList.toggle('hidden', !cfg.completionHasApiKey);
-    compKeyHintEl.textContent = cfg.completionHasApiKey
-      ? `已保存独立密钥：${cfg.completionApiKeyHint}（留空则保持不变）`
-      : '若补全地址留空，将沿用上方主密钥';
     showReasoningInput.checked = cfg.showReasoning;
+    updateKeyHints(cfg);
+    dirty = false;
+  };
+
+  const clearTextTimer = () => {
+    if (textSaveTimer !== null) {
+      window.clearTimeout(textSaveTimer);
+      textSaveTimer = null;
+    }
+  };
+
+  const persistNow = (extra: { clearApiKey?: boolean; clearCompletionApiKey?: boolean } = {}) => {
+    clearTextTimer();
+    if (getCachedAiConfig().corrupted) return;
+    const rawKey = apiKeyInput.value.trim();
+    const rawCompKey = compKeyInput.value.trim();
+    const patch = {
+      enabled: enabledInput.checked,
+      baseUrl: baseUrlInput.value,
+      apiKey: rawKey || undefined,
+      clearApiKey: extra.clearApiKey,
+      chatModel: chatModelInput.value,
+      ghostEnabled: ghostEnabledInput.checked,
+      ghostDelayMs: Number(ghostDelayInput.value),
+      completionSeparate: compSeparateInput.checked,
+      completionBaseUrl: compUrlInput.value,
+      completionModel: compModelInput.value,
+      completionApiKey: rawCompKey || undefined,
+      clearCompletionApiKey: extra.clearCompletionApiKey,
+      showReasoning: showReasoningInput.checked,
+    };
+    dirty = false;
+    saveQueue = saveQueue.then(async () => {
+      saveStatus.textContent = '正在保存…';
+      try {
+        const updated = await saveAiConfig(patch);
+        if (rawKey && apiKeyInput.value.trim() === rawKey) apiKeyInput.value = '';
+        if (rawCompKey && compKeyInput.value.trim() === rawCompKey) compKeyInput.value = '';
+        corruptBanner.classList.toggle('hidden', !updated.corrupted);
+        updateKeyHints(updated);
+        saveStatus.textContent = '已自动保存';
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        saveStatus.textContent = `保存失败：${msg}`;
+        opts.showToast(`保存 AI 设置失败：${msg}`);
+      }
+    });
+  };
+
+  const scheduleTextSave = () => {
+    dirty = true;
+    clearTextTimer();
+    textSaveTimer = window.setTimeout(() => persistNow(), 450);
   };
 
   const fillDatalist = (dl: HTMLDataListElement, ids: string[]) => {
@@ -261,30 +313,52 @@ export function mountAiSettingsTab(opts: AiSettingsTabOptions): AiSettingsTabHan
       if (!preset) return;
       baseUrlInput.value = preset.baseUrl;
       if (!chatModelInput.value.trim()) chatModelInput.value = preset.exampleModel;
-      saveStatus.textContent = `已填入 ${preset.label} 预设，填写密钥或核对模型后点击保存`;
+      persistNow();
+      saveStatus.textContent = `已填入并保存 ${preset.label} 预设`;
     });
   });
 
+  for (const toggle of [enabledInput, ghostEnabledInput, showReasoningInput]) {
+    toggle.addEventListener('change', () => persistNow());
+  }
+
+  for (const field of [baseUrlInput, chatModelInput, compUrlInput, compModelInput]) {
+    field.addEventListener('input', scheduleTextSave);
+    field.addEventListener('change', () => persistNow());
+    field.addEventListener('blur', () => {
+      if (dirty) persistNow();
+    });
+  }
+
+  for (const keyField of [apiKeyInput, compKeyInput]) {
+    keyField.addEventListener('input', () => { dirty = true; });
+    keyField.addEventListener('change', () => persistNow());
+    keyField.addEventListener('blur', () => {
+      if (keyField.value.trim()) persistNow();
+    });
+  }
+
   ghostDelayInput.addEventListener('input', () => {
     ghostDelayVal.textContent = `${ghostDelayInput.value} ms`;
+    scheduleTextSave();
   });
+  ghostDelayInput.addEventListener('change', () => persistNow());
 
   compSeparateInput.addEventListener('change', () => {
     compFields.classList.toggle('hidden', !compSeparateInput.checked);
+    persistNow();
   });
 
   clearKeyBtn.addEventListener('click', () => {
-    clearApiKeyPending = true;
     apiKeyInput.value = '';
-    keyHintEl.textContent = '将在点击「保存 AI 设置」后清除已保存密钥';
-    clearKeyBtn.classList.add('hidden');
+    persistNow({ clearApiKey: true });
+    opts.showToast('已清除 API 密钥');
   });
 
   clearCompKeyBtn.addEventListener('click', () => {
-    clearCompKeyPending = true;
     compKeyInput.value = '';
-    compKeyHintEl.textContent = '将在点击「保存 AI 设置」后清除补全独立密钥';
-    clearCompKeyBtn.classList.add('hidden');
+    persistNow({ clearCompletionApiKey: true });
+    opts.showToast('已清除补全独立密钥');
   });
 
   fetchModelsBtn.addEventListener('click', async () => {
@@ -361,36 +435,12 @@ export function mountAiSettingsTab(opts: AiSettingsTabOptions): AiSettingsTabHan
     }
   });
 
-  saveBtn.addEventListener('click', async () => {
-    saveBtn.disabled = true;
-    saveStatus.textContent = '正在保存…';
-    try {
-      const updated = await saveAiConfig({
-        enabled: enabledInput.checked,
-        baseUrl: baseUrlInput.value,
-        apiKey: apiKeyInput.value || undefined,
-        clearApiKey: clearApiKeyPending,
-        chatModel: chatModelInput.value,
-        ghostEnabled: ghostEnabledInput.checked,
-        ghostDelayMs: Number(ghostDelayInput.value),
-        completionSeparate: compSeparateInput.checked,
-        completionBaseUrl: compUrlInput.value,
-        completionModel: compModelInput.value,
-        completionApiKey: compKeyInput.value || undefined,
-        clearCompletionApiKey: clearCompKeyPending,
-        showReasoning: showReasoningInput.checked,
-      });
-      populateForm(updated);
-      saveStatus.textContent = '已保存 AI 设置';
-      opts.showToast('AI 大模型设置已保存');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      saveStatus.textContent = `保存失败：${msg}`;
-      opts.showToast(`保存 AI 设置失败：${msg}`);
-    } finally {
-      saveBtn.disabled = getCachedAiConfig().corrupted;
+  const onDialogClose = () => {
+    if (dirty || textSaveTimer !== null || apiKeyInput.value.trim() || compKeyInput.value.trim()) {
+      persistNow();
     }
-  });
+  };
+  settingsDlg?.addEventListener('close', onDialogClose);
 
   const offConfig = onAiConfigChange((cfg) => {
     // 若用户当前未正在编辑 AI 页，保持数据最新
@@ -407,6 +457,8 @@ export function mountAiSettingsTab(opts: AiSettingsTabOptions): AiSettingsTabHan
       void loadAiConfig().then(populateForm);
     },
     destroy() {
+      clearTextTimer();
+      settingsDlg?.removeEventListener('close', onDialogClose);
       offConfig();
       tabBtn.remove();
       pane.remove();

@@ -161,8 +161,8 @@ describe('AI atomic undoable edits', () => {
         })
       );
 
-      // 裸按 Tab 不应直接采纳幽灵文本
-      const tabDown = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+      // 裸按 Tab 不应直接采纳幽灵文本（模拟 Windows WebView2 IME 残留 keyCode=229）
+      const tabDown = new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', keyCode: 229, bubbles: true, cancelable: true });
       editor.view.dom.dispatchEvent(tabDown);
       expect(tabDown.defaultPrevented).toBe(true);
       expect(editor.getText()).toBe('开头');
