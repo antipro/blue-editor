@@ -284,8 +284,7 @@ export function attachGhostTextPlugin(opts: GhostTextOptions): GhostTextControll
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    const target = event.target as Node | null;
-    if (!editor.view.hasFocus() && !(target && editor.view.dom.contains(target))) {
+    if (!editor.view.hasFocus() && !(event.target instanceof Node && editor.view.dom.contains(event.target))) {
       return;
     }
     if (isFloatingOverlayOpen()) {
