@@ -288,33 +288,64 @@ function formatPlatformHost(
   // 一稿多发任务清单内联美化：去圆点、用 ☑ / ☐ 替代原生 checkbox（兼容公众号/知乎/掘金）
   upgradeTaskLists(host);
   const taskAccent = themeKey === 'tech' ? '#0f766e' : themeKey === 'simple' ? '#111827' : '#2563eb';
+  const doneStyle = 'color:#64748b;text-decoration:line-through';
+  const TASK_BLOCKS = new Set([
+    'UL', 'OL', 'P', 'DIV', 'PRE', 'BLOCKQUOTE', 'TABLE', 'HR', 'SECTION', 'FIGURE', 'DETAILS',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  ]);
   host.querySelectorAll<HTMLElement>('ul[data-type="taskList"]').forEach((ul) => {
     ul.style.cssText += ';list-style:none;padding-left:4px';
     ul.removeAttribute('data-type');
   });
   host.querySelectorAll<HTMLElement>('li[data-type="taskItem"]').forEach((li) => {
     const checked = li.getAttribute('data-checked') === 'true';
+    const doc = host.ownerDocument;
     li.style.cssText += ';list-style:none;margin:6px 0';
-    const icon = host.ownerDocument.createElement('span');
+    const icon = doc.createElement('span');
     icon.textContent = checked ? '☑' : '☐';
     icon.setAttribute(
       'style',
-      `display:inline-block;margin-right:7px;font-size:1.05em;line-height:1;color:${checked ? taskAccent : '#94a3b8'}`,
+      `display:inline-block;margin-right:7px;font-size:1.05em;line-height:1;color:${checked ? taskAccent : '#64748b'}`,
     );
-    if (checked) {
-      const body = host.ownerDocument.createElement('span');
-      body.setAttribute('style', 'color:#94a3b8;text-decoration:line-through');
-      const moveNodes: Node[] = [];
-      for (const child of li.childNodes) {
-        if (child.nodeType === 1 && ['UL', 'OL'].includes((child as Element).tagName)) continue;
-        moveNodes.push(child);
+    // 只给一段行内内容包一层行内 span，绝不把块级元素塞进 span，也不改变任何节点顺序。
+    const wrapInline = (nodes: Node[], style: string) => {
+      const wrap = doc.createElement('span');
+      if (style) wrap.setAttribute('style', style);
+      for (const n of nodes) wrap.append(n);
+      return wrap;
+    };
+    const children = [...li.childNodes];
+    const isBlank = (n: Node) => n.nodeType === 3 && !n.nodeValue?.trim();
+    const firstMeaningful = children.find((n) => !isBlank(n));
+    const firstBlockIndex = children.findIndex(
+      (n) => n.nodeType === 1 && TASK_BLOCKS.has((n as Element).tagName),
+    );
+    if (firstMeaningful?.nodeType === 1 && (firstMeaningful as Element).tagName === 'P') {
+      // 松散列表：复选符号放进首段最前面，完成态样式只加在正文行内包装上。
+      const firstP = firstMeaningful as HTMLElement;
+      firstP.prepend(icon);
+      if (checked) {
+        const pChildren = [...firstP.childNodes].filter((n) => n !== icon);
+        firstP.append(wrapInline(pChildren, doneStyle));
       }
-      if (moveNodes.length) {
-        li.insertBefore(body, moveNodes[0]);
-        for (const n of moveNodes) body.append(n);
+      // 同一任务项里后续独立的段落也各自只给正文加完成态样式，子列表保持原样。
+      for (const child of children) {
+        if (child === firstP || child.nodeType !== 1 || (child as Element).tagName !== 'P') continue;
+        if (!checked) continue;
+        const p = child as HTMLElement;
+        const pChildren = [...p.childNodes];
+        p.append(wrapInline(pChildren, doneStyle));
       }
+    } else {
+      // 紧凑列表：复选符号放最前，只包裹开头连续的行内节点，遇到块级元素就停。
+      const end = firstBlockIndex === -1 ? children.length : firstBlockIndex;
+      const leading = children.slice(0, end);
+      const rest = children.slice(end);
+      li.append(icon);
+      if (leading.some((n) => !isBlank(n))) li.append(wrapInline(leading, checked ? doneStyle : ''));
+      else for (const n of leading) li.append(n);
+      for (const n of rest) li.append(n);
     }
-    li.prepend(icon);
     li.removeAttribute('data-type');
     li.removeAttribute('data-checked');
   });
@@ -1014,13 +1045,15 @@ const taskListCss = `
   ul[data-type="taskList"] { list-style: none; padding-left: 0.2em; }
   ul[data-type="taskList"] > li { display: flex; align-items: flex-start; gap: 8px; margin: 0.3em 0; }
   ul[data-type="taskList"] > li > label { height: 1lh; flex-shrink: 0; display: inline-flex; align-items: center; }
-  ul[data-type="taskList"] > li > label input[type="checkbox"] { appearance: none; -webkit-appearance: none; display: inline-grid; place-content: center; width: 15px; height: 15px; margin: 0; border: 1.5px solid #cbd5e1; border-radius: 4px; background: #fff; opacity: 1; }
+  ul[data-type="taskList"] > li > label input[type="checkbox"] { appearance: none; -webkit-appearance: none; display: inline-grid; place-content: center; width: 15px; height: 15px; margin: 0; border: 1.5px solid #64748b; border-radius: 4px; background: #fff; opacity: 1; }
   ul[data-type="taskList"] > li > label input[type="checkbox"]::before { content: ''; width: 9px; height: 9px; background-color: #fff; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E") no-repeat center / contain; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E") no-repeat center / contain; transform: scale(0); }
   ul[data-type="taskList"] > li > label input[type="checkbox"]:checked { background-color: #2563eb; border-color: #2563eb; }
   ul[data-type="taskList"] > li > label input[type="checkbox"]:checked::before { transform: scale(1); }
   ul[data-type="taskList"] > li > div { flex: 1; min-width: 0; }
   ul[data-type="taskList"] > li > div > p { margin: 0; }
-  ul[data-type="taskList"] > li[data-checked="true"] > div { text-decoration: line-through; color: #64748b; }`;
+  ul[data-type="taskList"] > li > div > .task-body > p { margin: 0; }
+  ul[data-type="taskList"] > li > div > .task-body { display: block; }
+  ul[data-type="taskList"] > li[data-checked="true"] > div > .task-body { text-decoration: line-through; color: #64748b; }`;
 
 const lightHljsCss = `
   /* 浅色语法高亮 */

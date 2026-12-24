@@ -1154,7 +1154,13 @@ function inlineBadgeRows(root: ParentNode): void {
   });
 }
 
-// 为只读预览与静态导出封装与 TipTap TaskItem 一致的复选框结构，确保勾选状态随 innerHTML 保留
+// 任务项里这些块级容器保持独立，不并入 .task-body：已完成任务的划线只落在本任务正文上，
+// 引用块（含其中未完成的子任务）、代码块、表格等不会被祖先删除线波及，节点顺序保持不变。
+const TASK_BODY_EXCLUDED_BLOCKS = new Set(['UL', 'OL', 'BLOCKQUOTE', 'PRE', 'TABLE', 'HR', 'DETAILS', 'FIGURE']);
+
+// 为只读预览与静态导出封装与 TipTap TaskItem 一致的复选框结构，确保勾选状态随 innerHTML 保留。
+// 当前任务自己的正文（文本、段落等）按原顺序装进 .task-body，嵌套子列表与引用块、代码块等
+// 块级容器留在 .task-body 外面，这样已完成划线只作用在本任务正文上，不会把未完成的子任务一起划掉。
 function decorateTaskLists(root: ParentNode): void {
   upgradeTaskLists(root);
   const doc = root.ownerDocument!;
@@ -1168,9 +1174,32 @@ function decorateTaskLists(root: ParentNode): void {
     input.checked = checked;
     if (checked) input.setAttribute('checked', 'checked');
     label.append(input);
-    const body = doc.createElement('div');
-    while (li.firstChild) body.append(li.firstChild);
-    li.append(label, body);
+    const content = doc.createElement('div');
+    content.className = 'task-content';
+    let run: Node[] = [];
+    const flushRun = () => {
+      if (!run.length) return;
+      const meaningful = run.some((n) => n.nodeType !== Node.TEXT_NODE || Boolean(n.nodeValue?.trim()));
+      if (meaningful) {
+        const body = doc.createElement('div');
+        body.className = 'task-body';
+        for (const n of run) body.append(n);
+        content.append(body);
+      } else {
+        for (const n of run) content.append(n);
+      }
+      run = [];
+    };
+    for (const child of [...li.childNodes]) {
+      if (child.nodeType === Node.ELEMENT_NODE && TASK_BODY_EXCLUDED_BLOCKS.has((child as Element).tagName)) {
+        flushRun();
+        content.append(child);
+      } else {
+        run.push(child);
+      }
+    }
+    flushRun();
+    li.append(label, content);
   });
 }
 

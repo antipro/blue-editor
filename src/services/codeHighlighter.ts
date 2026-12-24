@@ -5,6 +5,9 @@ export const lowlight = createLowlight(common);
 lowlight.registerAlias('plaintext', 'mermaid');
 
 const MAX_HIGHLIGHT_CHARS = 50_000;
+// 单次渲染累计预算：超大文档里代码块很多时，超出预算的块保留转义纯文本，避免刷新卡顿。
+const MAX_HIGHLIGHT_BLOCKS = 80;
+const MAX_HIGHLIGHT_TOTAL_CHARS = 80_000;
 const PLAIN_TEXT_LANGUAGES = new Set(['', 'text', 'txt', 'plain', 'plaintext', 'log', 'mermaid']);
 const LANGUAGE_ALIASES: Record<string, string> = { py3: 'python', htm: 'xml' };
 
@@ -114,6 +117,8 @@ export interface HighlightCodeOptions {
 export function highlightCodeBlocks(root: ParentNode, opts: HighlightCodeOptions = {}): void {
   const doc = root.ownerDocument;
   if (!doc) return;
+  let highlightedBlocks = 0;
+  let highlightedChars = 0;
   root.querySelectorAll('pre > code').forEach((code) => {
     const pre = code.parentElement as HTMLPreElement | null;
     if (!pre || opts.skip?.(pre)) return;
@@ -122,6 +127,9 @@ export function highlightCodeBlocks(root: ParentNode, opts: HighlightCodeOptions
     if (!lang) return;
     const text = code.textContent ?? '';
     if (!text || text.length > MAX_HIGHLIGHT_CHARS) return;
+    if (highlightedBlocks >= MAX_HIGHLIGHT_BLOCKS || highlightedChars + text.length > MAX_HIGHLIGHT_TOTAL_CHARS) return;
+    highlightedBlocks++;
+    highlightedChars += text.length;
     try {
       const tree = lowlight.highlight(lang, text);
       code.replaceChildren(buildFragment(doc, tree.children, opts.inlinePalette));

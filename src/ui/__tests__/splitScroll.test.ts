@@ -63,6 +63,24 @@ describe('分屏原文坐标', () => {
     const { anchors } = renderSplitPreview('    code\n\n<script>void 0</script>\n\n正文');
     expect(anchors.map(a => [a.line, a.element.tagName])).toEqual([[0, 'PRE'], [4, 'P']]);
   });
+  it('包含嵌套任务与代码的文档装饰后，滚动锚点仍指向实际 DOM', () => {
+    const md = ['# 标题', '', '- [x] 父任务', '  - [ ] 子任务', '    - 更深一层', '', '```js', 'const a = 1;', '```', '', '结尾段落'].join('\n');
+    const { fragment, anchors } = renderSplitPreview(md, undefined, true);
+    const box = document.createElement('div');
+    box.append(fragment);
+    expect(anchors.map(a => [a.line, a.element.tagName])).toEqual([[0, 'H1'], [2, 'UL'], [6, 'PRE'], [10, 'P']]);
+    for (const anchor of anchors) {
+      // 每个锚点都真实挂在渲染结果里，且文本/内容对得上源码
+      expect(box.contains(anchor.element)).toBe(true);
+      expect(anchor.element.textContent || '').not.toBe('');
+    }
+    expect(anchors[1].element.tagName).toBe('UL');
+    expect(anchors[1].element.textContent).toContain('父任务');
+    expect(anchors[1].element.textContent).toContain('子任务');
+    expect(anchors[1].element.textContent).toContain('更深一层');
+    expect(anchors[2].element.querySelector('code .hljs-keyword')?.textContent).toBe('const');
+    expect(anchors[3].element.textContent).toBe('结尾段落');
+  });
   it('序列化时计算空段、分隔行和图片占用的行数', () => {
     const doc = { content: [paragraph('甲'), paragraph('标题', 'heading'), paragraph('a\nb', 'codeBlock'), paragraph(''), { type: 'image', attrs: { src: 'a' } }, paragraph('乙')] };
     const { markdown, blockLines } = serializeWithLines(doc);

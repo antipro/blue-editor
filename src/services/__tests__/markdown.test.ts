@@ -1247,6 +1247,110 @@ describe('任务列表完成状态', () => {
     expect(fragment.querySelector('pre > code .hljs-keyword')?.textContent).toBe('const');
     expect(fragment.querySelector('pre > code .hljs-string')?.textContent).toBe("'hi'");
   });
+  it('已完成父任务含未完成子任务时，带完成态正文容器的节点不包含子列表', () => {
+    const nestedMd = ['- [x] 父任务', '  - [ ] 子任务', '- [x] 另一项'].join('\n');
+    const { fragment } = renderSplitPreview(nestedMd, undefined, true);
+    const rootList = fragment.querySelector('ul[data-type="taskList"]')!;
+    const parent = rootList.querySelector(':scope > li[data-checked="true"]')!;
+    const body = parent.querySelector(':scope > div > .task-body');
+    expect(body).not.toBeNull();
+    expect(body?.textContent).toContain('父任务');
+    expect(body?.textContent).not.toContain('子任务');
+    expect(body?.querySelector('ul, ol')).toBeNull();
+    // 子列表在 .task-body 外面、li 的直接内容容器里，且保持未完成
+    const nestedList = parent.querySelector(':scope > div > ul[data-type="taskList"]');
+    expect(nestedList).not.toBeNull();
+    const child = nestedList!.querySelector(':scope > li')!;
+    expect(child.getAttribute('data-checked')).toBe('false');
+    expect(child.querySelector(':scope > div > .task-body')?.textContent?.trim()).toBe('子任务');
+    expect(child.querySelector(':scope > label > input')?.hasAttribute('checked')).toBe(false);
+    // 正文顺序与原文一致
+    const text = (parent.textContent || '').replace(/\s+/g, '');
+    expect(text.indexOf('父任务')).toBeLessThan(text.indexOf('子任务'));
+  });
+
+  it('已完成任务内嵌引用块（含未完成子任务）与代码块时，.task-body 只包本任务段落且保持节点顺序', () => {
+    const richMd = [
+      '- [x] 首段',
+      '',
+      '  > 引用说明',
+      '  >',
+      '  > - [ ] 引用里的子任务',
+      '',
+      '  ```js',
+      '  const a = 1;',
+      '  ```',
+      '',
+      '  后续段落',
+    ].join('\n');
+    // 分屏预览与单文件 HTML 导出共用 decorateTaskLists，两条路径都核对
+    const { fragment } = renderSplitPreview(richMd, undefined, true);
+    const exported = parseFragment(markdownToCleanHtml(richMd, { decorateTasks: true }));
+    for (const root of [fragment, exported]) {
+      const parent = root.querySelector('ul[data-type="taskList"] > li[data-checked="true"]')!;
+      const content = parent.querySelector(':scope > div')!;
+      const bodies = [...content.querySelectorAll(':scope > .task-body')];
+      expect(bodies).toHaveLength(2);
+      expect(bodies[0].textContent?.trim()).toBe('首段');
+      expect(bodies[1].textContent?.trim()).toBe('后续段落');
+      // .task-body 绝不包裹引用块、代码块或列表
+      for (const body of bodies) {
+        expect(body.querySelector('blockquote, pre, ul, ol, table')).toBeNull();
+      }
+      // 引用块与代码块原样留在 .task-body 外面
+      const quote = content.querySelector(':scope > blockquote')!;
+      const pre = content.querySelector(':scope > pre')!;
+      expect(quote).not.toBeNull();
+      expect(pre).not.toBeNull();
+      expect(quote.closest('.task-body')).toBeNull();
+      expect(pre.closest('.task-body')).toBeNull();
+      expect(pre.textContent).toContain('const a = 1;');
+      // 引用块里的未完成子任务保持未完成，且没有 .task-body 祖先（不会被祖先删除线划掉）
+      const child = quote.querySelector('ul[data-type="taskList"] > li[data-checked="false"]')!;
+      expect(child).not.toBeNull();
+      expect(child.closest('.task-body')).toBeNull();
+      const childBody = child.querySelector(':scope > div > .task-body')!;
+      expect(childBody.textContent?.trim()).toBe('引用里的子任务');
+      expect(childBody.parentElement?.closest('.task-body')).toBeNull();
+      expect(child.querySelector(':scope > label > input')?.hasAttribute('checked')).toBe(false);
+      // 节点顺序与原文一致
+      const order = [...content.children].map((el) => (el.matches('.task-body') ? `body:${el.textContent?.trim()}` : el.tagName));
+      expect(order).toEqual(['body:首段', 'BLOCKQUOTE', 'PRE', 'body:后续段落']);
+    }
+  });
+
+  it('代码高亮前后文本完全一致：未知语言、空块、超长块、累计预算、Mermaid 与跨行字符串', () => {
+    const unknown = '```not-a-real-lang\nconst a = 1;\n```';
+    const empty = '```js\n```';
+    const tooLong = '```js\n' + 'const x = "长字符串";\n'.repeat(3000) + '```';
+    const chunk = '```js\n' + 'const y = 2;\n'.repeat(3000) + '```';
+    const mermaid = '```mermaid\ngraph TD\n  A["标题"] --> B["另一节点"]\n```';
+    const multi = '```js\nconst s = `第一行\n  第二行`;\n```';
+    const md = [unknown, empty, tooLong, chunk, chunk, chunk, mermaid, multi].join('\n\n');
+    const plainRoot = parseFragment(markdownToCleanHtml(md, { renderMath: true }));
+    const highlightedRoot = parseFragment(markdownToCleanHtml(md, { renderMath: true, highlightCode: true }));
+    const plainCodes = [...plainRoot.querySelectorAll('pre > code')].map((el) => el.textContent);
+    const highlightedCodes = [...highlightedRoot.querySelectorAll('pre > code')].map((el) => el.textContent);
+    expect(plainCodes).toHaveLength(8);
+    expect(highlightedCodes).toEqual(plainCodes);
+    expect(highlightedCodes[0]).toBe('const a = 1;\n');
+    expect(highlightedCodes[1]).toBe('');
+    expect(highlightedCodes[2]?.length).toBeGreaterThan(50_000);
+    expect(highlightedCodes[6]).toContain('A["标题"]');
+    expect(highlightedCodes[7]).toBe('const s = `第一行\n  第二行`;\n');
+    // 未知语言、超长块、Mermaid 不产生高亮；跨行字符串高亮后文本不变
+    const first = highlightedRoot.querySelectorAll('pre > code')[0];
+    expect(first.querySelector('.hljs-keyword, .hljs-string')).toBeNull();
+    expect(highlightedRoot.querySelectorAll('pre > code')[2].querySelector('.hljs-keyword')).toBeNull();
+    expect(highlightedRoot.querySelectorAll('pre > code')[6].querySelector('.hljs-keyword')).toBeNull();
+    const multiCode = highlightedRoot.querySelectorAll('pre > code')[7];
+    expect(multiCode.querySelector('.hljs-string')?.textContent).toBe('`第一行\n  第二行`');
+    // 累计预算：两个 3 万字符块之后预算见底，第三块保留转义纯文本
+    const chunkCodes = [...highlightedRoot.querySelectorAll('pre > code')].slice(3, 6);
+    expect(chunkCodes[0].querySelector('.hljs-keyword')).not.toBeNull();
+    expect(chunkCodes[1].querySelector('.hljs-keyword')).not.toBeNull();
+    expect(chunkCodes[2].querySelector('.hljs-keyword')).toBeNull();
+  });
 });
 
 describe('data:image base64 快速通道与图片校验作用域', () => {

@@ -191,6 +191,102 @@ describe('buildPlatformHtml', () => {
     expect(darkHtml).not.toContain('class=');
   });
 
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：松散任务列表含嵌套子列表和后续段落，顺序不变且不生成 span > p', (platform) => {
+    const md = '- [x] **开始**\n  - [ ] 子项\n\n  后续段落';
+    const { html } = buildPlatformHtml(md, platform, 'blue');
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const li = body.querySelector('li')!;
+    // 节点顺序严格保持：首段 → 子列表 → 后续段落
+    expect([...li.children].map((el) => el.tagName)).toEqual(['P', 'UL', 'P']);
+    const text = (li.textContent || '').replace(/\s+/g, '');
+    expect(text.indexOf('开始')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('开始')).toBeLessThan(text.indexOf('子项'));
+    expect(text.indexOf('子项')).toBeLessThan(text.indexOf('后续段落'));
+    // 绝不能把块级元素塞进 span
+    expect(body.querySelector('span > p, span > div, span > pre')).toBeNull();
+    // 复选符号位于首段内与正文同行，且本身不带删除线
+    const firstP = li.querySelector('p')!;
+    const icon = [...firstP.querySelectorAll('span')].find((el) => el.textContent === '☑')!;
+    expect(icon).toBeTruthy();
+    expect(firstP.textContent).toContain('开始');
+    expect(icon.getAttribute('style') || '').not.toContain('line-through');
+    // 首段正文带完成态颜色与删除线，且与复选符号同在首段内部
+    const struck = [...firstP.querySelectorAll('span')].find((el) => (el.getAttribute('style') || '').includes('line-through'));
+    expect(struck?.textContent).toContain('开始');
+    expect(struck?.querySelector('p, div, pre')).toBeNull();
+    // 后续独立段落只在其正文上带完成态，不包裹子列表
+    const later = li.children[2] as HTMLElement;
+    const laterStruck = [...later.querySelectorAll('span')].find((el) => (el.getAttribute('style') || '').includes('line-through'));
+    expect(laterStruck?.textContent).toContain('后续段落');
+    expect(laterStruck?.querySelector('ul, ol')).toBeNull();
+    // 子项仍是未完成态
+    const sub = body.querySelector('li li')!;
+    expect(sub.textContent).toContain('☐');
+    expect(sub.textContent).toContain('子项');
+  });
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：已完成父任务含未完成子任务，划线元素不包含子列表或子任务文本', (platform) => {
+    const md = '- [x] 父任务\n  - [ ] 子任务';
+    const { html } = buildPlatformHtml(md, platform, 'blue');
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const struck = [...body.querySelectorAll<HTMLElement>('*')].filter((el) => (el.getAttribute('style') || '').includes('line-through'));
+    expect(struck.some((el) => el.textContent?.includes('父任务'))).toBe(true);
+    for (const el of struck) {
+      expect(el.textContent).not.toContain('子任务');
+      expect(el.textContent).not.toContain('☐');
+      expect(el.querySelector('ul, ol')).toBeNull();
+    }
+    expect(body.querySelector('span > ul, span > li, span > p')).toBeNull();
+    const text = (body.textContent || '').replace(/\s+/g, '');
+    expect(text.indexOf('父任务')).toBeLessThan(text.indexOf('子任务'));
+  });
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：任务项内含链接、粗斜体与行内代码仍排版自然', (platform) => {
+    const md = '- [x] 查看 [文档](https://example.com) 和 **粗体** *斜体* `code`\n- [ ] 待办 **加粗** [链接](https://example.com/a)';
+    const { html } = buildPlatformHtml(md, platform, 'blue');
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    expect(body.querySelectorAll('li')).toHaveLength(2);
+    expect(body.querySelector('span > p, span > div, span > pre')).toBeNull();
+    const first = body.querySelector('li')!;
+    expect(first.textContent).toContain('☑');
+    expect(first.textContent).toContain('文档');
+    expect(first.textContent).toContain('粗体');
+    expect(first.textContent).toContain('斜体');
+    expect(first.querySelector('strong')?.textContent).toBe('粗体');
+    expect(first.querySelector('em')?.textContent).toBe('斜体');
+    expect(first.querySelector('code')?.textContent).toBe('code');
+    if (platform === 'wechat') {
+      expect(first.querySelector('a')).toBeNull();
+      expect(first.textContent).toContain('文档[1]');
+    } else {
+      expect(first.querySelector('a')?.getAttribute('href')).toBe('https://example.com');
+      expect(first.querySelector('a')?.textContent).toBe('文档');
+    }
+    const struck = [...first.querySelectorAll<HTMLElement>('*')].find((el) => (el.getAttribute('style') || '').includes('line-through'));
+    expect(struck?.textContent).toContain('粗体');
+    expect(struck?.textContent).toContain('斜体');
+    const second = body.querySelectorAll('li')[1];
+    expect(second.textContent).toContain('☐');
+    expect(second.querySelector('strong')?.textContent).toBe('加粗');
+    expect(second.querySelector('span[style*="line-through"]')).toBeNull();
+  });
+
+  it('公众号代码块缩进与多行字符串换行保留', () => {
+    const md = '```js\nconst s = `第一行\n  第二行`;\n  indented\n```';
+    const { html } = buildPlatformHtml(md, 'wechat', 'blue');
+    expect(html).toContain('<br>');
+    // 缩进保留为不换行空格
+    expect(html).toMatch(/&nbsp;| \u00a0/);
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const code = body.querySelector('pre > code')!;
+    // 把 <br> 还原成换行后，代码各行内容与原文逐行一致
+    const clone = code.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+    expect((clone.textContent || '').replace(/\u00a0/g, ' ').replace(/\n$/, '')).toBe('const s = `第一行\n  第二行`;\n  indented');
+    // 多行代码至少保留 2 个换行分隔
+    expect((html.match(/<br>/g) || []).length).toBeGreaterThanOrEqual(2);
+  });
+
   it('单文件 HTML 与源码模式打印稿渲染只读复选框并输出 .hljs-* 高亮与样式', async () => {
     const md = '- [ ] 待办事项\n- [x] 已完成事项\n\n```typescript\nconst answer = 42;\n```';
     for (const html of [await buildStandaloneHtml('文', md, null), await buildPrintHtml('文', md, null)]) {

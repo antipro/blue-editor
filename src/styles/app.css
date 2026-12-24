@@ -1276,11 +1276,6 @@ body.is-resizing-col {
   cursor: pointer;
 }
 
-.split-preview ul[data-type="taskList"] > li > label,
-.split-preview ul[data-type="taskList"] > li > label input[type="checkbox"] {
-  cursor: default;
-}
-
 :is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > label input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
@@ -1327,11 +1322,22 @@ body.is-resizing-col {
   min-width: 0;
 }
 
-:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > div > p {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > div > p,
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > div > .task-body > p {
   margin: 0;
 }
 
-:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li[data-checked="true"] > div {
+/* 分屏预览是只读视图，复选框与标签不显示手型光标（放在通用规则之后覆盖 pointer） */
+.split-preview ul[data-type="taskList"] > li > label,
+.split-preview ul[data-type="taskList"] > li > label input[type="checkbox"] {
+  cursor: default;
+}
+
+/* 完成态只划掉当前任务自己的正文：分屏用 .task-body，编辑区直接命中 div 下的段落等正文子节点，
+   嵌套的 ul/ol、引用块、代码块、表格等块级容器留在划线范围外，未完成的子任务和引用块内容不会被一起划线；
+   编辑区的代码块、表格、提示框等由 TipTap 节点视图包成 div，所以也一并排除 div */
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li[data-checked="true"] > div > .task-body,
+.ProseMirror ul[data-type="taskList"] > li[data-checked="true"] > div > :not(ul):not(ol):not(blockquote):not(pre):not(table):not(hr):not(details):not(figure):not(div) {
   text-decoration: line-through 1px color-mix(in srgb, currentColor 44%, transparent);
   color: var(--ui-muted);
 }
