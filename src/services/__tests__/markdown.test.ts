@@ -1181,22 +1181,71 @@ describe('行内本地路径与代码边界', () => {
 describe('任务列表完成状态', () => {
   const md = '- [x] 复核\n- [ ] 复核';
 
-  it('纯净 HTML 与分屏预览默认保留可见的 [x]/[ ]，仅显式开启时才转为任务节点', () => {
+  it('纯净 HTML 默认保留可见的 [x]/[ ]，upgradeTasks 保留裸任务节点供长图导出使用，decorateTasks 封装只读复选框', () => {
     const clean = markdownToCleanHtml(md);
     expect(clean).toContain('[x] 复核');
     expect(clean).toContain('[ ] 复核');
     expect(clean).not.toContain('data-type="taskList"');
     expect(clean).not.toContain('data-checked');
 
-    const { fragment } = renderSplitPreview(md);
-    expect(fragment.textContent).toContain('[x] 复核');
-    expect(fragment.textContent).toContain('[ ] 复核');
-    expect(fragment.querySelector('ul[data-type="taskList"]')).toBeNull();
-
     const upgraded = parseFragment(markdownToCleanHtml(md, { upgradeTasks: true }));
     expect(upgraded.querySelector('ul[data-type="taskList"]')).not.toBeNull();
+    expect(upgraded.querySelector('input[type="checkbox"]')).toBeNull();
     expect(upgraded.querySelector('li[data-checked="true"]')?.textContent).toBe('复核');
     expect(upgraded.querySelector('li[data-checked="false"]')?.textContent).toBe('复核');
+
+    const decorated = markdownToCleanHtml(md, { decorateTasks: true });
+    expect(decorated).toContain('data-type="taskList"');
+    expect(decorated).toContain('checked="checked"');
+    expect(decorated).not.toContain('[x] 复核');
+    expect(decorated).not.toContain('[ ] 复核');
+  });
+
+  it('renderSplitPreview 将待办项渲染为带只读复选框的 taskList 并剥离字面 [ ] / [x]', () => {
+    const nestedMd = ['- [ ] 试试敲 `/` 唤出菜单', '- [x] 纯前端极速架构', '  - [ ] 嵌套待办'].join('\n');
+    const { fragment } = renderSplitPreview(nestedMd, undefined, true);
+    const rootList = fragment.querySelector('ul[data-type="taskList"]')!;
+    expect(rootList).not.toBeNull();
+    const items = [...rootList.querySelectorAll('li[data-type="taskItem"]')];
+    expect(items).toHaveLength(3);
+
+    const first = items[0];
+    expect(first.getAttribute('data-checked')).toBe('false');
+    const firstInput = first.querySelector(':scope > label > input[type="checkbox"]') as HTMLInputElement;
+    expect(firstInput).not.toBeNull();
+    expect(firstInput.disabled).toBe(true);
+    expect(firstInput.checked).toBe(false);
+    expect(first.querySelector(':scope > div')?.textContent?.trim()).toBe('试试敲 / 唤出菜单');
+
+    const second = items[1];
+    expect(second.getAttribute('data-checked')).toBe('true');
+    const secondInput = second.querySelector(':scope > label > input[type="checkbox"]') as HTMLInputElement;
+    expect(secondInput.checked).toBe(true);
+    expect(secondInput.hasAttribute('checked')).toBe(true);
+    expect(second.querySelector(':scope > div')?.textContent).not.toContain('[x]');
+
+    const nested = items[2];
+    expect(nested.getAttribute('data-checked')).toBe('false');
+    expect(nested.querySelector(':scope > div')?.textContent?.trim()).toBe('嵌套待办');
+  });
+
+  it('renderSplitPreview 为代码块输出 .hljs-* 高亮，并为公式补充 math-block / math-inline 类', () => {
+    const sample = [
+      '行内 $E=mc^2$',
+      '',
+      '$$',
+      'x + y = 1',
+      '$$',
+      '',
+      '```typescript',
+      "const msg = 'hi';",
+      '```',
+    ].join('\n');
+    const { fragment } = renderSplitPreview(sample, undefined, true);
+    expect(fragment.querySelector('.math-inline')?.getAttribute('data-type')).toBe('math-inline');
+    expect(fragment.querySelector('.math-block')?.getAttribute('data-type')).toBe('math-block');
+    expect(fragment.querySelector('pre > code .hljs-keyword')?.textContent).toBe('const');
+    expect(fragment.querySelector('pre > code .hljs-string')?.textContent).toBe("'hi'");
   });
 });
 

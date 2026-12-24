@@ -7,6 +7,7 @@ import type { JSONContent } from '@tiptap/core';
 import { isAllowedImage as isSafeImage, isValidBase64ImageDataUrl, sanitizeSafeHtml, withImageValidationScope } from './htmlSanitizer';
 import { fileUrlToLocalPath } from '../ui/paths';
 import { pairAlignBlocks } from '../utils/htmlAlign';
+import { highlightCodeBlocks } from './codeHighlighter';
 
 // Markdown 图片保留文件 URL，只有显示时才按本地路径读取。原始 HTML 仍用原来的白名单。
 export function isAllowedImage(src: string): boolean {
@@ -1045,6 +1046,10 @@ interface CleanOptions {
   softLineBreaks?: boolean;
   /** 仅长图导出开启：把任务列表改成 data-checked 标记，由导出端补静态勾选框；默认保留可见的 [x]/[ ] */
   upgradeTasks?: boolean;
+  /** 分屏预览、单文件 HTML 与源码打印开启：封装与编辑区一致的只读复选框结构 */
+  decorateTasks?: boolean;
+  /** 分屏预览、单文件 HTML 与源码打印开启：为代码块注入 .hljs-* 语法高亮 */
+  highlightCode?: boolean;
 }
 
 /** 渲染纯净语义 HTML（供多平台发布/分屏预览/导出 HTML 共用） */
@@ -1054,7 +1059,13 @@ export function markdownToCleanHtml(markdown: string, opts: CleanOptions = {}): 
 
 export function renderSplitPreview(markdown: string, resolveImgSrc?: (src: string) => string, softLineBreaks?: boolean) {
   const anchors: PreviewAnchor[] = [];
-  const fragment = cleanTemplate(markdown, { renderMath: true, softLineBreaks }, anchors).content;
+  const fragment = cleanTemplate(markdown, { renderMath: true, softLineBreaks, decorateTasks: true, highlightCode: true }, anchors).content;
+  fragment.querySelectorAll('[data-type="math-block"]').forEach(el => {
+    el.classList.add('math-block');
+  });
+  fragment.querySelectorAll('[data-type="math-inline"]').forEach(el => {
+    el.classList.add('math-inline');
+  });
   fragment.querySelectorAll('img[src]').forEach(img => {
     const src = img.getAttribute('src')!;
     if (!isAllowedImage(src)) img.remove();
@@ -1137,8 +1148,29 @@ function inlineBadgeRows(root: ParentNode): void {
     });
     if (!onlyBadges) return;
     p.querySelectorAll('br[data-blue-soft-break]').forEach((br) => br.remove());
+    p.classList.add('blue-img-row');
     const imgs = [...p.children].filter((c) => c.tagName === 'IMG');
     imgs.forEach((img, i) => { if (i) img.before(root.ownerDocument!.createTextNode(' ')); });
+  });
+}
+
+// 为只读预览与静态导出封装与 TipTap TaskItem 一致的复选框结构，确保勾选状态随 innerHTML 保留
+function decorateTaskLists(root: ParentNode): void {
+  upgradeTaskLists(root);
+  const doc = root.ownerDocument!;
+  root.querySelectorAll<HTMLLIElement>('li[data-type="taskItem"]').forEach((li) => {
+    if (li.querySelector(':scope > label > input[type="checkbox"]')) return;
+    const checked = li.getAttribute('data-checked') === 'true';
+    const label = doc.createElement('label');
+    const input = doc.createElement('input');
+    input.type = 'checkbox';
+    input.disabled = true;
+    input.checked = checked;
+    if (checked) input.setAttribute('checked', 'checked');
+    label.append(input);
+    const body = doc.createElement('div');
+    while (li.firstChild) body.append(li.firstChild);
+    li.append(label, body);
   });
 }
 
@@ -1147,7 +1179,8 @@ function cleanTemplate(markdown: string, opts: CleanOptions, anchors?: PreviewAn
   const html = renderMarkdownCore(markdown, !!opts.renderMath, !!anchors, mode);
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
-  if (opts.upgradeTasks) upgradeTaskLists(tpl.content);
+  if (opts.decorateTasks) decorateTaskLists(tpl.content);
+  else if (opts.upgradeTasks) upgradeTaskLists(tpl.content);
   if (mode !== 'legacy') upgradeCallouts(tpl.content, false);
   applyAlignRegions(tpl.content);
   const byElement = new Map<Element, PreviewAnchor>();
@@ -1189,6 +1222,7 @@ function cleanTemplate(markdown: string, opts: CleanOptions, anchors?: PreviewAn
       if (anchor) anchor.element = wrap;
     });
   }
+  if (opts.highlightCode) highlightCodeBlocks(tpl.content);
   inlineBadgeRows(tpl.content);
   // 临时软换行标记只服务于横排判定，输出前彻底清除，确保导出、复制和分屏 HTML 不含残留属性。
   tpl.content.querySelectorAll('br[data-blue-soft-break]').forEach((br) => br.removeAttribute('data-blue-soft-break'));
