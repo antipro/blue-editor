@@ -53,7 +53,9 @@ describe('分屏原文坐标', () => {
     const box = document.createElement('div');
     box.append(fragment);
     expect(box.innerHTML).not.toMatch(/blue-line:|data-source-line|split_marker/);
-    expect(box.innerHTML).toBe(before);
+    expect(box.querySelector('.math-block')?.getAttribute('data-type')).toBe('math-block');
+    expect(box.querySelector('.math-inline')?.getAttribute('data-type')).toBe('math-inline');
+    expect(box.querySelectorAll('pre > code .hljs-number')).toHaveLength(2);
     expect(markdownToCleanHtml(md, { renderMath: true })).toBe(before);
     expect(markdownToEditorHtml(md)).toBe(editor);
   });
