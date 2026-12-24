@@ -72,7 +72,8 @@ pub fn run() {
                 .unwrap_or_default();
             app.manage(session);
             app.manage(snapshots::DraftState::new(app.handle()));
-            // macOS 原生菜单栏：让输入框的 Cmd+C/V/X/A/Z 与窗口操作走系统标准菜单
+            // macOS 原生菜单栏：系统标准项（编辑、窗口、服务）走系统菜单，业务动作统一以
+            // menu:action 转发前端 runMenuAction 分发，动作函数与 Windows 前端快捷键共用
             #[cfg(target_os = "macos")]
             {
                 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -82,8 +83,15 @@ pub fn run() {
                 let quit = MenuItemBuilder::with_id("app-quit", "退出 Blue Editor")
                     .accelerator("CmdOrCtrl+Q")
                     .build(app)?;
+                let check_updates = MenuItemBuilder::with_id("check-updates", "检查更新…").build(app)?;
+                let settings = MenuItemBuilder::with_id("settings", "设置…")
+                    .accelerator("CmdOrCtrl+,")
+                    .build(app)?;
                 let app_menu = SubmenuBuilder::new(app, "Blue Editor")
                     .item(&about)
+                    .separator()
+                    .item(&check_updates)
+                    .item(&settings)
                     .separator()
                     .services()
                     .separator()
@@ -93,12 +101,82 @@ pub fn run() {
                     .separator()
                     .item(&quit)
                     .build()?;
-                let file_print = MenuItemBuilder::with_id("file-print", "打印…")
+
+                let new_tab = MenuItemBuilder::with_id("new-tab", "新建标签")
+                    .accelerator("CmdOrCtrl+N")
+                    .build(app)?;
+                let open_file = MenuItemBuilder::with_id("open-file", "打开…")
+                    .accelerator("CmdOrCtrl+O")
+                    .build(app)?;
+                let open_folder = MenuItemBuilder::with_id("open-folder", "打开文件夹…").build(app)?;
+                let quick_open = MenuItemBuilder::with_id("quick-open", "快速打开…")
+                    .accelerator("CmdOrCtrl+K")
+                    .build(app)?;
+                let reveal_finder =
+                    MenuItemBuilder::with_id("reveal-finder", "在访达中显示").build(app)?;
+                let save = MenuItemBuilder::with_id("save", "保存")
+                    .accelerator("CmdOrCtrl+S")
+                    .build(app)?;
+                let save_as = MenuItemBuilder::with_id("save-as", "另存为…")
+                    .accelerator("Shift+CmdOrCtrl+S")
+                    .build(app)?;
+                let publish_wechat =
+                    MenuItemBuilder::with_id("publish-wechat", "一稿多发（公众号 / 知乎 / 掘金）")
+                        .accelerator("Shift+CmdOrCtrl+C")
+                        .build(app)?;
+                let publish_card =
+                    MenuItemBuilder::with_id("publish-card", "金句分享卡片").build(app)?;
+                let export_doc =
+                    MenuItemBuilder::with_id("export-doc", "导出 Word / PDF / HTML / 长图…")
+                        .build(app)?;
+                let publish_menu = SubmenuBuilder::new(app, "发布与导出")
+                    .item(&publish_wechat)
+                    .item(&publish_card)
+                    .separator()
+                    .item(&export_doc)
+                    .build()?;
+                let file_print = MenuItemBuilder::with_id("print", "打印…")
                     .accelerator("CmdOrCtrl+P")
                     .build(app)?;
+                let close_tab = MenuItemBuilder::with_id("close-tab", "关闭标签")
+                    .accelerator("CmdOrCtrl+W")
+                    .build(app)?;
+                let close_folder =
+                    MenuItemBuilder::with_id("close-folder", "关闭当前文件夹").build(app)?;
                 let file_menu = SubmenuBuilder::new(app, "文件")
+                    .item(&new_tab)
+                    .separator()
+                    .item(&open_file)
+                    .item(&open_folder)
+                    .item(&quick_open)
+                    .separator()
+                    .item(&reveal_finder)
+                    .separator()
+                    .item(&save)
+                    .item(&save_as)
+                    .separator()
+                    .item(&publish_menu)
                     .item(&file_print)
+                    .separator()
+                    .item(&close_tab)
+                    .item(&close_folder)
                     .build()?;
+
+                let edit_find = MenuItemBuilder::with_id("find", "查找")
+                    .accelerator("CmdOrCtrl+F")
+                    .build(app)?;
+                let edit_search = MenuItemBuilder::with_id("workspace-search", "工作区搜索")
+                    .accelerator("Shift+CmdOrCtrl+F")
+                    .build(app)?;
+                let edit_outline = MenuItemBuilder::with_id("outline", "大纲目录")
+                    .accelerator("CmdOrCtrl+J")
+                    .build(app)?;
+                let copy_md = MenuItemBuilder::with_id("copy-md", "复制为 Markdown")
+                    .accelerator("Alt+CmdOrCtrl+C")
+                    .build(app)?;
+                let cn_typography = MenuItemBuilder::with_id("cn-typography", "中文排版优化")
+                    .accelerator("Shift+CmdOrCtrl+T")
+                    .build(app)?;
                 let edit_menu = SubmenuBuilder::new(app, "编辑")
                     .undo()
                     .redo()
@@ -107,13 +185,72 @@ pub fn run() {
                     .copy()
                     .paste()
                     .select_all()
+                    .separator()
+                    .item(&edit_find)
+                    .item(&edit_search)
+                    .item(&edit_outline)
+                    .separator()
+                    .item(&copy_md)
+                    .item(&cn_typography)
                     .build()?;
+
+                let view_source = MenuItemBuilder::with_id("source-mode", "源码模式")
+                    .accelerator("CmdOrCtrl+/")
+                    .build(app)?;
+                let view_split = MenuItemBuilder::with_id("split", "分屏对照")
+                    .accelerator("CmdOrCtrl+\\")
+                    .build(app)?;
+                let view_skin = MenuItemBuilder::with_id("skin", "明暗外观")
+                    .accelerator("Shift+CmdOrCtrl+D")
+                    .build(app)?;
+                let zoom_in = MenuItemBuilder::with_id("zoom-in", "放大")
+                    .accelerator("CmdOrCtrl+=")
+                    .build(app)?;
+                let zoom_out = MenuItemBuilder::with_id("zoom-out", "缩小")
+                    .accelerator("CmdOrCtrl+-")
+                    .build(app)?;
+                let zoom_reset = MenuItemBuilder::with_id("zoom-reset", "实际大小")
+                    .accelerator("CmdOrCtrl+0")
+                    .build(app)?;
+                let view_immersive = MenuItemBuilder::with_id("immersive", "沉浸模式")
+                    .accelerator("F11")
+                    .build(app)?;
+                let view_menu = SubmenuBuilder::new(app, "视图")
+                    .item(&view_source)
+                    .item(&view_split)
+                    .item(&view_skin)
+                    .separator()
+                    .item(&zoom_in)
+                    .item(&zoom_out)
+                    .item(&zoom_reset)
+                    .separator()
+                    .item(&view_immersive)
+                    .build()?;
+
+                let help_dialog = MenuItemBuilder::with_id("help", "帮助与快捷键")
+                    .accelerator("F1")
+                    .build(app)?;
+                let help_repo =
+                    MenuItemBuilder::with_id("repo", "打开 GitHub 仓库").build(app)?;
+                let help_menu = SubmenuBuilder::new(app, "帮助")
+                    .item(&help_dialog)
+                    .separator()
+                    .item(&help_repo)
+                    .build()?;
+
                 let window_menu = SubmenuBuilder::new(app, "窗口")
                     .minimize()
                     .maximize()
                     .build()?;
                 let menu = MenuBuilder::new(app)
-                    .items(&[&app_menu, &file_menu, &edit_menu, &window_menu])
+                    .items(&[
+                        &app_menu,
+                        &file_menu,
+                        &edit_menu,
+                        &view_menu,
+                        &window_menu,
+                        &help_menu,
+                    ])
                     .build()?;
                 // 仅 macOS 挂载，Windows 保持无传统菜单栏的极简界面
                 app.set_menu(menu)?;
@@ -127,11 +264,10 @@ pub fn run() {
                             app.exit(0);
                         }
                     }
-                    "file-print" => {
-                        // 交给前端统一打印入口，与 Ctrl/⌘+P 共用排版快照和系统打印窗口
-                        let _ = app.emit("menu:print", ());
+                    // 其余菜单项统一转发前端分发，弹窗打开等守卫由前端按既有快捷键语义处理
+                    id => {
+                        let _ = app.emit("menu:action", id);
                     }
-                    _ => {}
                 });
             }
 

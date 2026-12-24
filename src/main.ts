@@ -3751,6 +3751,106 @@ function bindEvents(): void {
   });
 }
 
+/** macOS 原生菜单动作统一分发：动作函数与全局快捷键完全共用，弹窗打开时一律忽略（与 deferToDialog 语义一致） */
+function runMenuAction(action: string): void {
+  if (isClosingWindow || document.querySelector('dialog[open]')) return;
+  switch (action) {
+    case 'print':
+      void printCurrentDocument();
+      break;
+    case 'check-updates':
+      void openUpdateDialog(true);
+      break;
+    case 'settings':
+      void openSettingsDialog();
+      break;
+    case 'new-tab':
+      createUserTab({ title: '未命名.md', content: '' });
+      break;
+    case 'open-file':
+      void pickAndOpenFile();
+      break;
+    case 'open-folder':
+      void pickAndOpenFolder();
+      break;
+    case 'quick-open':
+      openCmdPalette();
+      break;
+    case 'reveal-finder': {
+      const path = getActiveTab()?.path;
+      if (path) void bridge.revealItemInDir(path);
+      else showToast('当前文档尚未保存到磁盘，无处定位');
+      break;
+    }
+    case 'save':
+      void saveActiveTab(false);
+      break;
+    case 'save-as':
+      void saveActiveTab(true);
+      break;
+    case 'publish-wechat':
+      openPublishDialog('wechat');
+      break;
+    case 'publish-card':
+      openPublishDialog('card');
+      break;
+    case 'export-doc':
+      openPublishDialog('export');
+      break;
+    case 'close-tab':
+      void closeTab(activeTabId);
+      break;
+    case 'close-folder':
+      closeCurrentFolder();
+      break;
+    case 'find':
+      immersivePeek.closeQuickMenu();
+      openFindBar();
+      break;
+    case 'workspace-search':
+      toggleSidebar(true, false);
+      switchSidebarPane('search', { persist: false, autoFocus: true, byUser: true });
+      break;
+    case 'outline':
+      // 与 ⌘J 快捷键守卫一致：查找条聚焦或输入法组合中时不抢焦点
+      if (!isFindBarFocused() && !blueEd.editor.view.composing) togglePeek();
+      break;
+    case 'copy-md':
+      void copySelectionAsMarkdown();
+      break;
+    case 'cn-typography':
+      runCnTypography();
+      break;
+    case 'source-mode':
+      toggleSourceMode();
+      break;
+    case 'split':
+      toggleSplitPane();
+      break;
+    case 'skin':
+      toggleLightDarkSkin();
+      break;
+    case 'zoom-in':
+      stepEditorFontSize(1);
+      break;
+    case 'zoom-out':
+      stepEditorFontSize(-1);
+      break;
+    case 'zoom-reset':
+      resetEditorFontSize();
+      break;
+    case 'immersive':
+      toggleImmersive();
+      break;
+    case 'help':
+      openHelpDialog();
+      break;
+    case 'repo':
+      void bridge.openExternal('https://github.com/betterblueblue/blue-editor');
+      break;
+  }
+}
+
 function showRestoreNotes(results: ReadResult<unknown>[]): void {
   const skipped = results.filter(r => r.status === 'not_found' || r.status === 'timeout_or_error').length;
   const tooLarge = results.filter(r => r.status === 'too_large').length;
@@ -4359,10 +4459,7 @@ async function bootstrap(): Promise<void> {
     pendingExternalFiles.push(...paths);
     if (bootReady) wakePendingExternalFiles();
   });
-  await bridge.onMenuPrint(() => {
-    if (isClosingWindow || document.querySelector('dialog[open]')) return;
-    void printCurrentDocument();
-  });
+  await bridge.onMenuAction(runMenuAction);
   applyPlatformClasses();
   bindEvents();
   // 弹窗关闭（close 不冒泡，用捕获阶段）后接力被暂缓的外部打开队列

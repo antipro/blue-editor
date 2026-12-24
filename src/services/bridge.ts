@@ -664,11 +664,11 @@ export const bridge = {
     return listen<string[]>('app:open-files', (ev) => cb(ev.payload));
   },
 
-  /** 监听 macOS 原生「文件 → 打印…」菜单事件（浏览器/非 Tauri 环境返回空清理函数） */
-  async onMenuPrint(cb: () => void): Promise<() => void> {
+  /** 监听 macOS 原生菜单动作（menu:action，payload 为动作名；非 Tauri 环境返回空清理函数） */
+  async onMenuAction(cb: (action: string) => void): Promise<() => void> {
     if (!isTauri()) return () => {};
     try {
-      return await listen('menu:print', () => cb());
+      return await listen<string>('menu:action', (ev) => cb(ev.payload));
     } catch {
       return () => {};
     }

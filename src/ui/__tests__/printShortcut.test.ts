@@ -64,9 +64,9 @@ async function boot(settings: AppSettings = {}) {
   vi.spyOn(bridge, 'draftSave').mockResolvedValue(undefined);
   vi.spyOn(bridge, 'draftClear').mockResolvedValue(undefined);
   vi.spyOn(bridge, 'themesList').mockResolvedValue([]);
-  let menuPrint: (() => void) | undefined;
-  const onMenuPrint = vi.spyOn(bridge, 'onMenuPrint').mockImplementation(async cb => {
-    menuPrint = cb;
+  let menuAction: ((action: string) => void) | undefined;
+  const onMenuAction = vi.spyOn(bridge, 'onMenuAction').mockImplementation(async cb => {
+    menuAction = cb;
     return () => {};
   });
   const win = window as unknown as { __blueV1?: { editor: ReturnType<typeof createBlueEditor> } };
@@ -80,10 +80,10 @@ async function boot(settings: AppSettings = {}) {
   return {
     runtime,
     bridge,
-    onMenuPrint,
-    emitMenuPrint: () => {
-      expect(menuPrint).toBeTruthy();
-      menuPrint!();
+    onMenuAction,
+    emitMenuAction: (action: string) => {
+      expect(menuAction).toBeTruthy();
+      menuAction!(action);
     },
   };
 }
@@ -178,25 +178,35 @@ describe('全局打印快捷键 Ctrl+P / ⌘+P', () => {
   });
 });
 
-describe('macOS 原生「文件 → 打印…」菜单转发', () => {
-  it('无弹窗时调用打印，有弹窗时忽略', async () => {
-    const { emitMenuPrint } = await boot();
+describe('macOS 原生菜单转发 menu:action', () => {
+  it('print：无弹窗时调用打印，有弹窗时忽略', async () => {
+    const { emitMenuAction } = await boot();
     const print = vi.spyOn(window, 'print').mockImplementation(() => {});
-    emitMenuPrint();
+    emitMenuAction('print');
     await tick();
     expect(print).toHaveBeenCalledOnce();
     window.dispatchEvent(new Event('afterprint'));
     await tick(400);
     $<HTMLDialogElement>('settings-dialog').showModal();
-    emitMenuPrint();
+    emitMenuAction('print');
     await tick();
     expect(print).toHaveBeenCalledOnce();
     expect($('publish-print')).toBeNull();
   });
 
-  it('非 Tauri 环境 onMenuPrint 返回空清理函数', async () => {
+  it('settings：打开设置弹窗，重复动作不叠加', async () => {
+    const { emitMenuAction } = await boot();
+    emitMenuAction('settings');
+    await tick();
+    expect($<HTMLDialogElement>('settings-dialog').open).toBe(true);
+    emitMenuAction('settings');
+    await tick();
+    expect($<HTMLDialogElement>('settings-dialog').open).toBe(true);
+  });
+
+  it('非 Tauri 环境 onMenuAction 返回空清理函数', async () => {
     const { bridge } = await import('../../services/bridge');
-    const off = await bridge.onMenuPrint(() => {});
+    const off = await bridge.onMenuAction(() => {});
     expect(typeof off).toBe('function');
     expect(() => off()).not.toThrow();
   });
