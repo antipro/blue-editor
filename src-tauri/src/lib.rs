@@ -117,9 +117,8 @@ pub fn run() {
                 let save = MenuItemBuilder::with_id("save", "保存")
                     .accelerator("CmdOrCtrl+S")
                     .build(app)?;
-                let save_as = MenuItemBuilder::with_id("save-as", "另存为…")
-                    .accelerator("Shift+CmdOrCtrl+S")
-                    .build(app)?;
+                // 另存为不绑原生快捷键，避免抢走富文本删除线的 Mod-Shift-s；菜单项仍可点击
+                let save_as = MenuItemBuilder::with_id("save-as", "另存为…").build(app)?;
                 let publish_wechat =
                     MenuItemBuilder::with_id("publish-wechat", "一稿多发（公众号 / 知乎 / 掘金）")
                         .accelerator("Shift+CmdOrCtrl+C")
@@ -171,9 +170,8 @@ pub fn run() {
                 let edit_outline = MenuItemBuilder::with_id("outline", "大纲目录")
                     .accelerator("CmdOrCtrl+J")
                     .build(app)?;
-                let copy_md = MenuItemBuilder::with_id("copy-md", "复制为 Markdown")
-                    .accelerator("Alt+CmdOrCtrl+C")
-                    .build(app)?;
+                // 复制为 Markdown 不绑原生快捷键，避免抢走代码块切换的 Mod-Alt-c；菜单项仍可点击
+                let copy_md = MenuItemBuilder::with_id("copy-md", "复制为 Markdown").build(app)?;
                 let cn_typography = MenuItemBuilder::with_id("cn-typography", "中文排版优化")
                     .accelerator("Shift+CmdOrCtrl+T")
                     .build(app)?;

@@ -669,7 +669,8 @@ export const bridge = {
     if (!isTauri()) return () => {};
     try {
       return await listen<string>('menu:action', (ev) => cb(ev.payload));
-    } catch {
+    } catch (err) {
+      console.error('监听原生菜单动作失败：', err);
       return () => {};
     }
   },

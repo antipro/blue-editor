@@ -120,10 +120,10 @@ import {
   openUpdateDialog,
 } from './ui/updateDialog';
 import { initNativeFileDrop } from './ui/nativeFileDrop';
-import { presentToast } from './ui/projectShare';
+import { openProjectRepo, presentToast } from './ui/projectShare';
 import { basename, isSamePath, isSameWindowsExternalPath, resolveLocalPath } from './ui/paths';
 import type { DocTab as BaseTab } from './ui/types';
-import { deferToDialog, sourcePlainText, sourceSelectionText, syncTabSnapshot } from './ui/tabSafety';
+import { deferToDialog, sourcePlainText, syncTabSnapshot } from './ui/tabSafety';
 import { WELCOME_MD } from './ui/welcome';
 import {
   chooseActiveTab, createSessionSaver, isMissingFileError, normalizeSession, readSessionFiles, readWithTimeout,
@@ -552,6 +552,19 @@ let lastSource: HTMLTextAreaElement | null = null;
 function currentSource() {
   return usesSource() ? primarySource : usesSplit() && lastSource === splitSource ? splitSource : null;
 }
+/**
+ * 取当前应该读取选区的源码框：
+ * - 纯源码 / 左源码右预览：主源码框；
+ * - 左富文本右源码：焦点在右源码框，或右源码框仍留有选区时取右源码框；
+ * - 其余情况（包括左富文本正在编辑/选中）交给左侧富文本选区，避免分屏时读错另一侧。
+ */
+function selectionSource(): HTMLTextAreaElement | null {
+  if (usesSource()) return primarySource;
+  if (!usesSplit()) return null;
+  if (document.activeElement === splitSource) return splitSource;
+  const src = currentSource();
+  return src === splitSource && src.selectionStart !== src.selectionEnd ? src : null;
+}
 function capturePlace() {
   const src = currentSource();
   const { doc, selection } = blueEd.editor.state;
@@ -775,7 +788,8 @@ initPublishDialog({
   getMarkdown: committedMarkdown,
   getActiveTab: () => getActiveTab() ?? { title: '未命名.md', path: null },
   getSelectionText: () => {
-    if (usesSource()) return sourceSelectionText();
+    const src = selectionSource();
+    if (src) return src.value.slice(src.selectionStart, src.selectionEnd);
     const { from, to, empty } = blueEd.editor.state.selection;
     return empty ? '' : blueEd.editor.state.doc.textBetween(from, to, '\n');
   },
@@ -3231,6 +3245,10 @@ function renderOutline(): void {
 
 // ---------- 其他高频动作 ----------
 function runCnTypography(): void {
+  if (isComposing()) {
+    showToast('请先完成输入');
+    return;
+  }
   if (isLargeFile()) return showToast(singleSourceTip);
   if (usesSource()) {
     showToast('请切回所见即所得模式执行可撤销排版修正');
@@ -3240,22 +3258,33 @@ function runCnTypography(): void {
   showToast(count ? `中文排版修正完成：${count} 处（可按 Ctrl+Z 撤销）` : '当前排版已很规范，无需修正');
 }
 
-async function copySelectionAsMarkdown(): Promise<void> {
-  if (usesSource()) {
-    const selected = sourceSelectionText();
-    if (!selected) return;
-    await navigator.clipboard.writeText(selected);
+/** 写入剪贴板并给出结果提示，失败时不再静默吞掉 */
+async function copyTextToClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
     showToast('已复制选区为 Markdown 源码');
+  } catch (err) {
+    console.error('写入剪贴板失败：', err);
+    showToast('复制失败，请检查剪贴板权限后重试');
+  }
+}
+
+async function copySelectionAsMarkdown(): Promise<void> {
+  const src = selectionSource();
+  if (src) {
+    const selected = src.value.slice(src.selectionStart, src.selectionEnd);
+    if (!selected) return;
+    await copyTextToClipboard(selected);
     return;
   }
   const { from, to, empty } = blueEd.editor.state.selection;
   if (empty) return;
   const slice = blueEd.editor.state.doc.slice(from, to);
-  const md = editorJsonToMarkdown({ type: 'doc', content: slice.content.toJSON() as never });
-  if (md.trim()) {
-    await navigator.clipboard.writeText(md.trimEnd());
-    showToast('已复制选区为 Markdown 源码');
-  }
+  const nodes = slice.content.toJSON() as unknown[];
+  // 选区落在单个段落内部时 slice 里只有行内节点，补一层段落才能被 Markdown 序列化器识别
+  const content = slice.content.firstChild?.isInline ? [{ type: 'paragraph', content: nodes }] : nodes;
+  const md = editorJsonToMarkdown({ type: 'doc', content: content as never });
+  if (md.trim()) await copyTextToClipboard(md.trimEnd());
 }
 
 async function pickAndOpenFile(): Promise<void> {
@@ -3647,7 +3676,13 @@ function bindEvents(): void {
   window.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229 || composing || e.defaultPrevented || deferToDialog(e) || isClosingWindow) return;
     const mod = e.ctrlKey || e.metaKey;
-    if ($('math-popover').classList.contains('hidden') && $('slash-menu').classList.contains('hidden')) {
+    const documentBlocked = !bootReady || isMathPopoverOpen() || isSlashMenuOpen();
+    // 启动恢复完成前或公式浮层/斜杠菜单打开期间，拦下依赖文档的快捷键，与原生菜单动作的保护保持一致
+    if (documentBlocked && isDocumentShortcut(e, mod)) {
+      e.preventDefault();
+      return;
+    }
+    if (bootReady && !isMathPopoverOpen() && !isSlashMenuOpen()) {
       if (mod && e.key.toLowerCase() === 'j' && (isFindBarFocused() || blueEd.editor.view.composing)) return;
       if (!isLargeFile() && immersivePeek.handleKeyDown(e)) return;
       if (e.key === 'F11' && !mod && !e.altKey && !e.shiftKey) {
@@ -3751,9 +3786,68 @@ function bindEvents(): void {
   });
 }
 
-/** macOS 原生菜单动作统一分发：动作函数与全局快捷键完全共用，弹窗打开时一律忽略（与 deferToDialog 语义一致） */
+/** 依赖当前文档或标签页的原生菜单动作：启动恢复结束前先忽略，避免刚操作就被会话恢复覆盖 */
+const DOCUMENT_MENU_ACTIONS = new Set([
+  'print', 'new-tab', 'open-file', 'open-folder', 'close-tab', 'close-folder',
+  'save', 'save-as', 'reveal-finder', 'publish-wechat', 'publish-card', 'export-doc',
+  'quick-open', 'find', 'workspace-search', 'outline', 'copy-md', 'cn-typography',
+  'source-mode', 'split', 'immersive',
+]);
+/** HTML 源码框编辑期间仍允许的菜单动作：与 richScroll 捕获阶段放行的快捷键保持一致，另保留打印 */
+const RAW_HTML_MENU_ACTIONS = new Set(['save', 'save-as', 'close-tab', 'source-mode', 'print']);
+
+/** 是否有原生模态弹窗打开（与 deferToDialog 口径一致） */
+function hasOpenDialog(): boolean {
+  return !!document.querySelector('dialog[open]');
+}
+/** 公式浮层是否打开：#math-popover 用 hidden 类控制显隐，避免误伤同样带 role="dialog" 的普通浮层 */
+function isMathPopoverOpen(): boolean {
+  const pop = document.getElementById('math-popover');
+  return !!pop && !pop.classList.contains('hidden');
+}
+/** 斜杠菜单是否打开 */
+function isSlashMenuOpen(): boolean {
+  const menu = document.getElementById('slash-menu');
+  return !!menu && !menu.classList.contains('hidden');
+}
+/**
+ * 会离开当前文档、关闭标签或改动文档的全局快捷键：与下方快捷键分支及原生菜单里的文档类动作一一对应，
+ * 供启动恢复未完成或公式浮层/斜杠菜单打开时统一跳过，不误伤浮层自身按键与窗口级安全按键。
+ */
+function isDocumentShortcut(e: KeyboardEvent, mod: boolean): boolean {
+  if (!mod) return false;
+  if (e.key === '\\' || e.key === '/') return true;
+  const key = e.key.toLowerCase();
+  if (key === 's' && e.shiftKey) return true;
+  if (key === 'f' && e.shiftKey) return true;
+  if (key === 't' && e.shiftKey) return true;
+  if (key === 'c' && (e.shiftKey || e.altKey)) return true;
+  if (['o', 'n', 'w', 'f'].includes(key) && !e.shiftKey) return true;
+  if ((key === 'k' || key === 's') && !e.shiftKey && !e.altKey) return true;
+  return false;
+}
+/** 当前焦点所在的专用编辑框：会拦截冒泡的 HTML 源码框 / 代码语言搜索框 */
+function focusedSpecialField(): 'raw-html' | 'code-lang' | null {
+  const active = document.activeElement;
+  if (!(active instanceof Element)) return null;
+  if (active.closest('.raw-html-source')) return 'raw-html';
+  if (active.closest('.code-lang-search')) return 'code-lang';
+  return null;
+}
+
+/** macOS 原生菜单动作统一分发：动作函数与全局快捷键共用状态检查，弹窗打开时一律忽略（与 deferToDialog 语义一致） */
 function runMenuAction(action: string): void {
-  if (isClosingWindow || document.querySelector('dialog[open]')) return;
+  if (isClosingWindow || hasOpenDialog() || isComposing()) return;
+  const documentAction = DOCUMENT_MENU_ACTIONS.has(action);
+  if (!bootReady && documentAction) return;
+  if (documentAction) {
+    // 专用编辑框会拦下快捷键：HTML 源码框只放行保存/关闭/切模式与打印，语言搜索框只放行打印
+    const field = focusedSpecialField();
+    if (field === 'raw-html' && !RAW_HTML_MENU_ACTIONS.has(action)) return;
+    if (field === 'code-lang' && action !== 'print') return;
+    // 公式浮层与斜杠菜单打开时，除打印外的文档动作都可能离开当前编辑现场
+    if (action !== 'print' && (isMathPopoverOpen() || isSlashMenuOpen())) return;
+  }
   switch (action) {
     case 'print':
       void printCurrentDocument();
@@ -3778,8 +3872,12 @@ function runMenuAction(action: string): void {
       break;
     case 'reveal-finder': {
       const path = getActiveTab()?.path;
-      if (path) void bridge.revealItemInDir(path);
-      else showToast('当前文档尚未保存到磁盘，无处定位');
+      if (path) {
+        void bridge.revealItemInDir(path).catch((err) => {
+          console.error('在访达中显示失败：', err);
+          showToast(`在访达中显示失败: ${err}`);
+        });
+      } else showToast('当前文档尚未保存到磁盘，无处定位');
       break;
     }
     case 'save':
@@ -3846,7 +3944,10 @@ function runMenuAction(action: string): void {
       openHelpDialog();
       break;
     case 'repo':
-      void bridge.openExternal('https://github.com/betterblueblue/blue-editor');
+      void openProjectRepo().catch((err) => {
+        console.error('打开仓库链接失败：', err);
+        showToast('打开仓库链接失败，请检查默认浏览器后重试');
+      });
       break;
   }
 }
@@ -4492,7 +4593,11 @@ async function bootstrap(): Promise<void> {
   bindStage();
   updateSplitControls();
   isSessionOwner = await bridge.sessionIsOwner().catch(() => false);
-  let startupFiles = await bridge.consumeStartupFiles();
+  // 启动文件读取失败时降级为空列表，保证后续恢复流程和界面放行照常进行
+  let startupFiles = await bridge.consumeStartupFiles().catch((err) => {
+    console.error('读取启动待打开文件失败：', err);
+    return [] as string[];
+  });
   if (isWindowsDesktop()) {
     // 启动取件完成后再主动补取一次，弥补热打开提醒丢失；取回的文件归入启动外部文件优先打开
     await takeWindowsOpenFiles();
@@ -4599,4 +4704,6 @@ void bootstrap().catch((err) => {
   // 启动异常兜底：撤下首帧防闪标记，避免顶栏、底栏或侧边栏被永久隐藏。
   clearBootClasses();
   console.error('启动失败：', err);
+  // 启动失败也不能把启动标记永久卡在 false，否则菜单动作、快捷键与正常关窗会被一直拦住。
+  bootReady = true;
 });

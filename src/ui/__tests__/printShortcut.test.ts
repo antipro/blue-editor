@@ -51,39 +51,88 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function boot(settings: AppSettings = {}) {
+type DebugApp = {
+  editor: ReturnType<typeof createBlueEditor>;
+  getMarkdown(): string;
+  runCnTypography(): void;
+};
+
+type SetupOptions = {
+  consumeStartupFiles?: () => Promise<string[]>;
+};
+
+async function setupApp(settingsGet: () => Promise<AppSettings>, options: SetupOptions = {}) {
   const media = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal('matchMedia', () => media);
   const runtime = await import('../../services/bridge');
   const { bridge } = runtime;
-  const prefs = { autoSave: false, autoCheckUpdate: false, ...settings };
-  vi.spyOn(bridge, 'settingsGet').mockResolvedValue(prefs);
+  vi.spyOn(bridge, 'settingsGet').mockImplementation(settingsGet);
   vi.spyOn(bridge, 'settingsSet').mockResolvedValue(undefined);
-  vi.spyOn(bridge, 'consumeStartupFiles').mockResolvedValue([]);
+  vi.spyOn(bridge, 'consumeStartupFiles').mockImplementation(options.consumeStartupFiles ?? (async () => []));
   vi.spyOn(bridge, 'draftList').mockResolvedValue([]);
   vi.spyOn(bridge, 'draftSave').mockResolvedValue(undefined);
   vi.spyOn(bridge, 'draftClear').mockResolvedValue(undefined);
   vi.spyOn(bridge, 'themesList').mockResolvedValue([]);
+  let closeRequest: ((ev: { preventDefault: () => void }) => void | Promise<void>) | undefined;
+  vi.spyOn(bridge, 'onWindowCloseRequested').mockImplementation(async cb => {
+    closeRequest = cb;
+    return () => {};
+  });
+  const windowDestroy = vi.spyOn(bridge, 'windowDestroy').mockResolvedValue(undefined);
   let menuAction: ((action: string) => void) | undefined;
   const onMenuAction = vi.spyOn(bridge, 'onMenuAction').mockImplementation(async cb => {
     menuAction = cb;
     return () => {};
   });
-  const win = window as unknown as { __blueV1?: { editor: ReturnType<typeof createBlueEditor> } };
+  const win = window as unknown as { __blueV1?: DebugApp };
   delete win.__blueV1;
-  await import('../../main');
-  await vi.waitFor(() => expect(win.__blueV1).toBeTruthy());
-  const editor = win.__blueV1!.editor;
-  editor.editor.view.setProps({ handleScrollToSelection: () => true });
-  cleanup.push(() => editor.destroy());
-  vi.useFakeTimers();
   return {
     runtime,
     bridge,
     onMenuAction,
+    win,
+    windowDestroy,
+    menuCaptured: () => !!menuAction,
+    requestClose: async () => {
+      await closeRequest?.({ preventDefault() {} });
+    },
     emitMenuAction: (action: string) => {
       expect(menuAction).toBeTruthy();
       menuAction!(action);
+    },
+  };
+}
+
+async function finishBoot(win: { __blueV1?: DebugApp }): Promise<DebugApp> {
+  await vi.waitFor(() => expect(win.__blueV1).toBeTruthy());
+  const app = win.__blueV1!;
+  app.editor.editor.view.setProps({ handleScrollToSelection: () => true });
+  cleanup.push(() => app.editor.destroy());
+  vi.useFakeTimers();
+  return app;
+}
+
+async function boot(settings: AppSettings = {}) {
+  const prefs = { autoSave: false, autoCheckUpdate: false, ...settings };
+  const app = await setupApp(() => Promise.resolve(prefs));
+  await import('../../main');
+  const ready = await finishBoot(app.win);
+  return { ...app, editor: ready.editor };
+}
+
+/** 启动卡在读取设置之前：此时菜单监听已注册，但设置与会话恢复尚未完成 */
+async function bootBeforeReady() {
+  let release!: (prefs: AppSettings) => void;
+  const gate = new Promise<AppSettings>(resolve => { release = resolve; });
+  const app = await setupApp(() => gate);
+  await import('../../main');
+  // 等设置读取开始后再返回：此时菜单监听与全局快捷键监听都已注册，启动流程正好卡在放行之前
+  await vi.waitFor(() => expect(app.bridge.settingsGet).toHaveBeenCalled());
+  return {
+    ...app,
+    async finish() {
+      release({ autoSave: false, autoCheckUpdate: false });
+      return finishBoot(app.win);
     },
   };
 }
@@ -209,6 +258,286 @@ describe('macOS 原生菜单转发 menu:action', () => {
     const off = await bridge.onMenuAction(() => {});
     expect(typeof off).toBe('function');
     expect(() => off()).not.toThrow();
+  });
+});
+
+describe('菜单动作与快捷键共用状态保护', () => {
+  const tabCount = () => document.querySelectorAll('#tabbar .tab-item').length;
+
+  it('公式浮层打开时拦住新建/打开/关闭标签/中文排版，打印与普通浮层不受影响', async () => {
+    const { emitMenuAction, bridge, editor } = await boot();
+    const pickOpenFile = vi.spyOn(bridge, 'pickOpenFile').mockResolvedValue(null);
+    const app = (window as unknown as { __blueV1: DebugApp }).__blueV1;
+    editor.editor.commands.setContent('<p>我用github写Python</p>');
+    const before = app.getMarkdown();
+    const pop = $('math-popover');
+    expect(pop.getAttribute('role')).toBe('dialog');
+    pop.classList.remove('hidden');
+    $<HTMLTextAreaElement>('math-input').value = 'E=mc^2';
+
+    emitMenuAction('new-tab');
+    expect(tabCount()).toBe(1);
+    emitMenuAction('open-file');
+    expect(pickOpenFile).not.toHaveBeenCalled();
+    emitMenuAction('close-tab');
+    expect(tabCount()).toBe(1);
+    emitMenuAction('cn-typography');
+    expect(app.getMarkdown()).toBe(before);
+
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+    emitMenuAction('print');
+    await tick();
+    expect(print).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event('afterprint'));
+
+    // 同样是 role="dialog" 的写作偏好浮层不能误伤
+    pop.classList.add('hidden');
+    $('width-popover').classList.remove('hidden');
+    emitMenuAction('new-tab');
+    expect(tabCount()).toBe(2);
+  });
+
+  it('输入法组词期间中文排版不改写正文，组词结束后恢复', async () => {
+    const { emitMenuAction, editor } = await boot();
+    const app = (window as unknown as { __blueV1: DebugApp }).__blueV1;
+    editor.editor.commands.setContent('<p>我用github写Python</p>');
+    const before = app.getMarkdown();
+    const scroll = $('wysiwyg-scroll');
+    scroll.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    try {
+      emitMenuAction('cn-typography');
+      expect(app.getMarkdown()).toBe(before);
+      app.runCnTypography();
+      expect(app.getMarkdown()).toBe(before);
+    } finally {
+      scroll.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    }
+    await tick();
+    emitMenuAction('cn-typography');
+    expect(app.getMarkdown()).toContain('我用 GitHub 写 Python');
+  });
+
+  it('斜杠菜单打开时，大纲目录、新建标签与沉浸模式不执行', async () => {
+    const { emitMenuAction } = await boot();
+    $('slash-menu').classList.remove('hidden');
+    emitMenuAction('outline');
+    expect(document.querySelector<HTMLElement>('#immersive-peek-host .peek-menu')?.hidden).toBe(true);
+    emitMenuAction('new-tab');
+    expect(tabCount()).toBe(1);
+    emitMenuAction('immersive');
+    expect(document.body.classList.contains('immersive-mode')).toBe(false);
+  });
+
+  it('查找框聚焦时，大纲目录菜单不抢焦点', async () => {
+    const { emitMenuAction } = await boot();
+    emitMenuAction('find');
+    expect($('findbar').classList.contains('hidden')).toBe(false);
+    expect(document.activeElement?.id).toBe('find-input');
+    emitMenuAction('outline');
+    expect(document.querySelector<HTMLElement>('#immersive-peek-host .peek-menu')?.hidden).toBe(true);
+  });
+
+  it('原生 <dialog open> 弹窗打开时，新建/关闭标签等动作被忽略', async () => {
+    const { emitMenuAction } = await boot();
+    $<HTMLDialogElement>('settings-dialog').showModal();
+    emitMenuAction('new-tab');
+    emitMenuAction('close-tab');
+    expect(tabCount()).toBe(1);
+  });
+
+  it('代码语言搜索框与 HTML 源码框内按快捷键规则拦截或放行菜单动作', async () => {
+    const { emitMenuAction } = await boot();
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+    const langInput = document.createElement('input');
+    langInput.className = 'code-lang-search';
+    document.body.append(langInput);
+    langInput.focus();
+    try {
+      emitMenuAction('new-tab');
+      expect(tabCount()).toBe(1);
+      emitMenuAction('print');
+      await tick();
+      expect(print).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event('afterprint'));
+      await tick(400);
+    } finally {
+      langInput.remove();
+    }
+
+    const rawHtml = document.createElement('textarea');
+    rawHtml.className = 'raw-html-source';
+    document.body.append(rawHtml);
+    rawHtml.focus();
+    try {
+      emitMenuAction('new-tab');
+      expect(tabCount()).toBe(1);
+      emitMenuAction('source-mode');
+      expect($('source-editor').classList.contains('hidden')).toBe(false);
+    } finally {
+      rawHtml.remove();
+    }
+  });
+
+  it('启动设置与会话恢复完成前忽略依赖文档的菜单动作，完成后恢复', async () => {
+    const app = await bootBeforeReady();
+    const pickOpenFile = vi.spyOn(app.bridge, 'pickOpenFile').mockResolvedValue(null);
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+    app.emitMenuAction('new-tab');
+    app.emitMenuAction('open-file');
+    app.emitMenuAction('print');
+    expect(tabCount()).toBe(0);
+    expect(pickOpenFile).not.toHaveBeenCalled();
+    expect(print).not.toHaveBeenCalled();
+    await app.finish();
+    expect(tabCount()).toBe(1);
+    app.emitMenuAction('new-tab');
+    expect(tabCount()).toBe(2);
+  });
+
+  it('consumeStartupFiles 失败时仍能完成启动，菜单动作和正常退出不被永久拦住', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = await setupApp(() => Promise.resolve({ autoSave: false, autoCheckUpdate: false }), {
+      consumeStartupFiles: () => Promise.reject(new Error('读取启动文件失败')),
+    });
+    await import('../../main');
+    await finishBoot(app.win);
+    expect(error).toHaveBeenCalledWith('读取启动待打开文件失败：', expect.any(Error));
+    expect(tabCount()).toBe(1);
+    app.emitMenuAction('new-tab');
+    expect(tabCount()).toBe(2);
+    await app.requestClose();
+    expect(app.windowDestroy).toHaveBeenCalledOnce();
+  });
+
+  it('启动流程中途抛错时同样放行启动标记，菜单动作和正常退出不被永久拦住', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = await setupApp(() => Promise.reject(new Error('读取设置失败')));
+    await import('../../main');
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith('启动失败：', expect.any(Error)));
+    expect(tabCount()).toBe(0);
+    app.emitMenuAction('new-tab');
+    expect(tabCount()).toBe(1);
+    await app.requestClose();
+    expect(app.windowDestroy).toHaveBeenCalledOnce();
+  });
+
+  it('斜杠菜单打开时，按 Ctrl/⌘+N 或 Ctrl+W 不会新增或关闭标签，菜单自身按键不受影响', async () => {
+    const { bridge } = await boot();
+    const pickOpenFile = vi.spyOn(bridge, 'pickOpenFile').mockResolvedValue(null);
+    $('slash-menu').classList.remove('hidden');
+    const ctrlN = press({ key: 'n', ctrlKey: true });
+    const metaN = press({ key: 'n', metaKey: true });
+    const ctrlO = press({ key: 'o', ctrlKey: true });
+    const ctrlW = press({ key: 'w', ctrlKey: true });
+    expect(tabCount()).toBe(1);
+    expect(pickOpenFile).not.toHaveBeenCalled();
+    expect([ctrlN.defaultPrevented, metaN.defaultPrevented, ctrlO.defaultPrevented, ctrlW.defaultPrevented])
+      .toEqual([true, true, true, true]);
+    // 菜单自己的方向键、确认键与取消键不归文档快捷键管，不能被误拦
+    for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape']) {
+      expect(press({ key }).defaultPrevented).toBe(false);
+    }
+    $('slash-menu').classList.add('hidden');
+    press({ key: 'n', ctrlKey: true });
+    expect(tabCount()).toBe(2);
+  });
+
+  it('公式浮层打开时，按 Ctrl/⌘+N 不会新增标签，确认与取消按键不被误拦', async () => {
+    await boot();
+    const pop = $('math-popover');
+    pop.classList.remove('hidden');
+    press({ key: 'n', ctrlKey: true });
+    press({ key: 'n', metaKey: true });
+    press({ key: 'w', ctrlKey: true });
+    expect(tabCount()).toBe(1);
+    expect(press({ key: 'Escape' }).defaultPrevented).toBe(false);
+    expect(press({ key: 'Enter', ctrlKey: true }).defaultPrevented).toBe(false);
+    pop.classList.add('hidden');
+    press({ key: 'n', ctrlKey: true });
+    expect(tabCount()).toBe(2);
+  });
+
+  it('启动恢复完成前，按 Ctrl/⌘+N 不会新增标签，完成后恢复', async () => {
+    const app = await bootBeforeReady();
+    expect(tabCount()).toBe(0);
+    const ctrlN = press({ key: 'n', ctrlKey: true });
+    const metaN = press({ key: 'n', metaKey: true });
+    expect(ctrlN.defaultPrevented).toBe(true);
+    expect(metaN.defaultPrevented).toBe(true);
+    expect(tabCount()).toBe(0);
+    expect(press({ key: 'Escape' }).defaultPrevented).toBe(false);
+    await app.finish();
+    expect(tabCount()).toBe(1);
+    press({ key: 'n', ctrlKey: true });
+    expect(tabCount()).toBe(2);
+  });
+});
+
+describe('分屏选区分流', () => {
+  function stubRangeRects() {
+    // jsdom 没有实现 Range 的布局矩形方法，补上最小桩避免选区变化时气泡条定位报错
+    const rect = { top: 0, bottom: 10, left: 0, right: 10, width: 10, height: 10 };
+    for (const method of ['getClientRects', 'getBoundingClientRect'] as const) {
+      const original = Object.getOwnPropertyDescriptor(Range.prototype, method);
+      Object.defineProperty(Range.prototype, method, {
+        configurable: true,
+        value: () => (method === 'getClientRects' ? [rect] : rect),
+      });
+      cleanup.push(() => {
+        if (original) Object.defineProperty(Range.prototype, method, original);
+        else Reflect.deleteProperty(Range.prototype, method);
+      });
+    }
+  }
+
+  async function bootSplit() {
+    const app = await boot();
+    $('btn-split').click();
+    const right = $<HTMLTextAreaElement>('split-source');
+    input('split-source', '甲段落 **加粗** 乙段落');
+    await tick();
+    return { ...app, right };
+  }
+
+  it('左富文本右源码时，复制为 Markdown 与金句卡读取右侧源码选区', async () => {
+    stubRangeRects();
+    const { emitMenuAction, editor, right } = await bootSplit();
+    const start = right.value.indexOf('**加粗**');
+    expect(start).toBeGreaterThanOrEqual(0);
+    right.focus();
+    right.setSelectionRange(start, start + '**加粗**'.length);
+    expect(document.activeElement).toBe(right);
+    // 左侧富文本同时保留另一处选区，不能误读左侧
+    editor.editor.commands.setTextSelection({ from: 1, to: 3 });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    emitMenuAction('copy-md');
+    await tick();
+    expect(writeText).toHaveBeenCalledWith('**加粗**');
+    emitMenuAction('publish-card');
+    await tick();
+    expect($<HTMLTextAreaElement>('card-text').value).toBe('**加粗**');
+  });
+
+  it('右侧源码未选中而左侧富文本有选区时，仍读取左侧富文本选区', async () => {
+    stubRangeRects();
+    const { emitMenuAction, editor, right } = await bootSplit();
+    right.focus();
+    right.setSelectionRange(0, 0);
+    right.blur();
+    editor.editor.view.focus();
+    editor.editor.commands.setTextSelection({ from: 1, to: 3 });
+    expect(document.activeElement).not.toBe(right);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    emitMenuAction('copy-md');
+    await tick();
+    expect(writeText).toHaveBeenCalledWith('甲段');
+    emitMenuAction('publish-card');
+    await tick();
+    expect($<HTMLTextAreaElement>('card-text').value).toBe('甲段');
   });
 });
 
