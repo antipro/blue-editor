@@ -664,6 +664,17 @@ export const bridge = {
     return listen<string[]>('app:open-files', (ev) => cb(ev.payload));
   },
 
+  /** 监听 macOS 原生菜单动作（menu:action，payload 为动作名；非 Tauri 环境返回空清理函数） */
+  async onMenuAction(cb: (action: string) => void): Promise<() => void> {
+    if (!isTauri()) return () => {};
+    try {
+      return await listen<string>('menu:action', (ev) => cb(ev.payload));
+    } catch (err) {
+      console.error('监听原生菜单动作失败：', err);
+      return () => {};
+    }
+  },
+
   /** 桌面端读取原生版本，浏览器预览使用前端包版本。 */
   async getAppVersion(): Promise<string> {
     if (!isTauri()) return version;

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
   <title>Blue Editor · 轻快的本地 Markdown 编辑器</title>
-  <meta name="description" content="双击 .md 秒开，所见即所得。Blue Editor 支持本地写作、一键中文排版和公众号预览。原生支持 9 种常用 Mermaid 图表，用到时才加载，配色自动适配 6 套皮肤。可导出高清图、PDF、独立 HTML 和 Word。适用于 Windows 与 macOS。">
+  <meta name="description" content="双击 .md 秒开，所见即所得。Blue Editor 支持本地写作、一键中文排版和公众号预览。原生支持 9 种常用 Mermaid 图表，用到时才加载，配色自动适配 6 套皮肤，支持适宽缩放、拖拽平移、大图弹窗与导出 SVG/PNG。可导出高清长图、PDF、独立 HTML 和 Word，超长文章导长图会自动降倍。适用于 Windows 与 macOS。">
   <link rel="icon" href="./assets/app-icon.svg">
   <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./styles.css">
@@ -58,7 +58,7 @@
         <a href="#download">全部下载方式 <span aria-hidden="true">↓</span></a>
       <div class="install-shortcuts"><button data-copy="scoop" aria-label="复制 Scoop 安装命令"><svg><use href="#copy"/></svg>Scoop</button><button data-copy="brew" aria-label="复制 Homebrew 安装命令"><svg><use href="#copy"/></svg>Homebrew</button></div>
       </div>
-      <div class="facts"><span><b data-size="windows">3.33 MB</b> 安装包</span><span>纯本地免登录</span><span>Windows &amp; macOS</span><span>MIT 开源</span></div>
+      <div class="facts"><span><b data-size="windows">3.44 MB</b> 安装包</span><span>纯本地免登录</span><span>Windows &amp; macOS</span><span>MIT 开源</span></div>
     </section>
     <section id="try" class="workbench" data-mode="daily" aria-label="在线试写">
       <div class="toolbar">
@@ -89,15 +89,15 @@
     <section id="features" class="section">
       <h2>写作、绘图、排版与导出</h2>
       <div class="features">
-        <article><h3>分屏查资料，沉浸写作</h3><p>在工作台边查边写。按 F11 收起工具，按 Ctrl+J 从大纲跳回前文。</p>
+        <article><h3>分屏查资料，沉浸写作</h3><p>在工作台边查边写。按 F11 收起工具，按 Ctrl+J 从大纲跳回前文，按 Ctrl+P 按排版样式打印；在标题开头按退格键，标题会逐级退回正文。</p>
           <div class="sample layouts" aria-hidden="true"><i></i><kbd>F11</kbd><i></i></div>
         </article>
         <article><h3>自动保存，随时找回旧稿</h3><p>首次保存后，停笔 2 秒就会自动保存。最多保留 100 个本地版本，恢复前可以逐行对比。</p>
           <div class="sample diff"><del>−　雨后，山里很静。</del><ins>＋　雨停了，竹叶还在滴水。</ins></div>
         </article>
-        <article><h3>原生支持 9 种常用 Mermaid 图表</h3><p>直接在文中画流程图、时序图、状态图、类图、ER 图、甘特图、思维导图、Git 分支图和饼图。</p></article>
-        <article><h3>图表跟着皮肤换色</h3><p>用到图表时才加载绘图功能，普通文档照样秒开。图表配色自动适配 6 套皮肤，可导出高清图，也能随正文导出为 PDF、独立 HTML 或 Word。</p></article>
-        <article><h3>多平台发布与文档导出</h3><p>排好版就能复制到公众号、知乎或掘金。直接导出高清长图、Word、HTML、PDF，无需安装 Office 或 Pandoc。</p>
+        <article><h3>原生支持 9 种常用 Mermaid 图表</h3><p>直接在文中画流程图、时序图、状态图、类图、ER 图、甘特图、思维导图、Git 分支图和饼图。宽图默认适宽缩放，放大后可以拖拽平移，也能打开独立弹窗预览大图。</p></article>
+        <article><h3>图表跟着皮肤换色</h3><p>用到图表时才加载绘图功能，普通文档照样秒开。图表配色自动适配 6 套皮肤，单张图表可以带上当前主题底色导出为 SVG 或 PNG；整篇文档也能导出高清图、PDF、独立 HTML 或 Word。</p></article>
+        <article><h3>多平台发布与文档导出</h3><p>排好版就能复制到公众号、知乎或掘金，纯 Markdown 写的徽章会自动横排居中。直接导出高清长图、Word、HTML、PDF，无需安装 Office 或 Pandoc；超长文章导长图会在 1×～2× 之间自动降倍。</p>
           <div class="sample publish" aria-hidden="true"><svg><use href="#page"/></svg>山中来信.md <b>→</b> 长图　Word　HTML　PDF</div>
         </article>
         <article><h3>六套写作皮肤</h3><p>点击下方色卡，试试不同的纸张、字体和配色。</p><div id="swatches" role="group" aria-label="试用皮肤"></div></article>
@@ -106,7 +106,7 @@
     <section class="section" id="speed">
       <div><h2>安装包更小，长文打开更快</h2>
         <div class="chart" aria-label="Blue Editor 与旧版对比">
-          <strong>Windows 安装包</strong><span><meter value="3.33" max="111"></meter>3.33 MB</span><span><meter value="111" max="111"></meter>111 MB</span>
+          <strong>Windows 安装包</strong><span><meter value="3.44" max="111"></meter>3.44 MB</span><span><meter value="111" max="111"></meter>111 MB</span>
           <strong>载入 175 KB 长文</strong><span><meter value="0.3" max="5"></meter>约 0.3 秒</span><span><meter value="5" max="5"></meter>约 5 秒</span>
         </div>
         <small class="legend">Blue Editor <span>旧版 v0.5.6（Electron）</span>单键响应约 4 ms</small>
@@ -138,7 +138,7 @@
     <section class="section" id="roadmap">
       <h2>后续计划与需求征集</h2>
       <div class="roadmap-card">
-        <p>近期高频迭代已把主力 AI 编程工具的每周 token 限额用得差不多了，<strong>v1.9.7 之后的新功能计划在 12 月 27 日起</strong>按反馈热度陆续更新。这几天依然持续收集大家的使用反馈与新想法，影响正常使用的问题也会及时排查处理。</p>
+        <p>近期高频迭代已把主力 AI 编程工具的每周 token 限额用得差不多了，<strong>v1.9.8 – v1.10.0 已把近期社区贡献与用户反馈集中做完，其余新功能计划在 2026 年 12 月 27 日额度刷新后继续推进</strong>，按反馈热度陆续更新。这几天依然持续收集大家的使用反馈与新想法，影响正常使用的问题也会及时排查处理。</p>
         <ul class="roadmap-list">
           <li><strong>外部文件与左侧目录树自动刷新</strong>：切回窗口静默同步，配合 AI 工具改稿更顺手</li>
           <li><strong>调用本机 PicGo 等图床服务</strong>：默认保持纯本地，按需启用自动上传图片</li>
@@ -151,23 +151,35 @@
       </div>
     </section>
     <section class="section" id="download">
-      <div class="release"><h2>下载 Blue Editor</h2><a href="https://github.com/betterblueblue/blue-editor/releases/latest"><span id="version">v1.9.3</span> · <time>2026-12-21</time> 发布 ↗</a></div>
+      <div class="release"><h2>下载 Blue Editor</h2><a href="https://github.com/betterblueblue/blue-editor/releases/latest"><span id="version">v1.10.0</span> · <time>2026-12-25</time> 发布 ↗</a></div>
       <div class="packages">
         <article><h3><svg><use href="#win"/></svg>Windows</h3>
-          <a id="windows" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.3/Blue-Editor_1.9.3_x64-setup.exe">NSIS 安装包 · x64 <span data-size="windows">3.33 MB</span><svg><use href="#down"/></svg></a>
-          <a id="portable" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.3/Blue-Editor-1.9.3-portable.exe">免安装绿色版 · x64 <span data-size="portable">6.77 MB</span><svg><use href="#down"/></svg></a>
+          <a id="windows" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.10.0/Blue-Editor_1.10.0_x64-setup.exe">NSIS 安装包 · x64 <span data-size="windows">3.44 MB</span><svg><use href="#down"/></svg></a>
+          <a id="portable" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.10.0/Blue-Editor-1.10.0-portable.exe">免安装绿色版 · x64 <span data-size="portable">6.98 MB</span><svg><use href="#down"/></svg></a>
           <button data-copy="scoop"><svg><use href="#copy"/></svg>复制 Scoop 安装命令</button>
         </article>
         <article><h3><svg><use href="#apple"/></svg>macOS</h3>
-          <a id="silicon" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.3/Blue-Editor_1.9.3_aarch64.dmg">Apple Silicon · .dmg <span data-size="silicon">5.5 MB</span><svg><use href="#down"/></svg></a>
-          <a id="intel" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.9.3/Blue-Editor_1.9.3_x64.dmg">Intel · .dmg <span data-size="intel">5.7 MB</span><svg><use href="#down"/></svg></a>
+          <a id="silicon" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.10.0/Blue-Editor_1.10.0_aarch64.dmg">Apple Silicon · .dmg <span data-size="silicon">5.60 MB</span><svg><use href="#down"/></svg></a>
+          <a id="intel" class="package" href="https://github.com/betterblueblue/blue-editor/releases/download/v1.10.0/Blue-Editor_1.10.0_x64.dmg">Intel · .dmg <span data-size="intel">5.84 MB</span><svg><use href="#down"/></svg></a>
           <button data-copy="brew"><svg><use href="#copy"/></svg>复制 Homebrew 安装命令</button>
           <small>首次打开若提示无法验证开发者，请到「系统设置 → 隐私与安全性」点「仍要打开」。</small>
         </article>
       </div>
+      <article class="guide-card">
+        <div>
+          <h3>使用手册与常见问题</h3>
+          <p>跟着手册写完第一篇文章，也可以查找导出、备份和字体设置的方法。</p>
+          <div class="guide-links">
+            <a href="https://github.com/betterblueblue/blue-editor/blob/main/docs/USER_GUIDE.md#1-第一次打开写完并保存一篇文章">快速上手</a>
+            <a href="https://github.com/betterblueblue/blue-editor/blob/main/docs/USER_GUIDE.md#5-把文章发出去或者导出成文件">发布与导出</a>
+            <a href="https://github.com/betterblueblue/blue-editor/blob/main/docs/USER_GUIDE.md#8-常见问题">常见问题</a>
+          </div>
+        </div>
+        <a class="primary" href="https://github.com/betterblueblue/blue-editor/blob/main/docs/USER_GUIDE.md">打开完整手册 ↗</a>
+      </article>
     </section>
   </main>
-  <footer><span>Blue Editor　© betterblue</span><a href="https://github.com/betterblueblue/blue-editor/releases">更新日志 ↗</a><a href="https://github.com/betterblueblue/blue-editor/blob/main/ROADMAP.md">后续计划 ↗</a><a href="#top">回到顶部 ↑</a></footer>
+  <footer><span>Blue Editor　© betterblue</span><a href="https://github.com/betterblueblue/blue-editor/releases">更新日志 ↗</a><a href="https://github.com/betterblueblue/blue-editor/blob/main/docs/USER_GUIDE.md">使用手册与 FAQ ↗</a><a href="https://github.com/betterblueblue/blue-editor/blob/main/ROADMAP.md">后续计划 ↗</a><a href="#top">回到顶部 ↑</a></footer>
   <div id="notice" role="status"></div>
   <dialog><form method="dialog"><button>关闭</button></form><label>请手动复制安装命令<textarea readonly rows="5"></textarea></label></dialog>
 </body>

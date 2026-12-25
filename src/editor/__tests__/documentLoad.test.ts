@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AllSelection, EditorState, Selection } from '@tiptap/pm/state';
+import { AllSelection, EditorState, NodeSelection, Selection } from '@tiptap/pm/state';
 import { redoDepth, undoDepth } from '@tiptap/pm/history';
 import { createBlueEditor, type EditorHostOptions } from '../createEditor';
 import { lowlight } from '../extensions';
@@ -64,10 +65,38 @@ it.each([true, false])('加载结果与旧流程相同，软换行开关为 %s',
     expect(onChange).not.toHaveBeenCalled();
     expect(editor.getJSON()).toEqual(old.editor.getJSON());
     expect(host.getMarkdown()).toBe(old.host.getMarkdown());
-    expect(editor.state.selection.eq(Selection.atStart(editor.state.doc))).toBe(true);
+    // 光标优先放进第一个文本块：以原子块开头的文档不能再选中它（空块会渲染出细蓝框）。
+    // 纯表格等无文本块文档回退 atStart（此时没有任何可选中的原子块，仍是无害选区）。
+    const start = Selection.findFrom(editor.state.doc.resolve(0), 1, true) ?? Selection.atStart(editor.state.doc);
+    expect(editor.state.selection.eq(start)).toBe(true);
     expect([undoDepth(editor.state), redoDepth(editor.state)]).toEqual([0, 0]);
     if (source.startsWith('第一行')) expect(view.dom.querySelectorAll('.blue-soft-joined')).toHaveLength(soft ? 0 : 1);
   }
+});
+
+it('以原始 HTML 块开头的文档加载后光标在首个文本块，不选中空块', () => {
+  const { host, editor, view } = setup();
+  host.setMarkdown('<div align="center">\n\n# 标题\n\n</div>');
+  const { selection } = editor.state;
+  expect(selection instanceof NodeSelection).toBe(false);
+  expect(editor.state.doc.resolve(selection.from).parent.type.name).toBe('heading');
+  expect(view.dom.querySelector('.raw-html-block.ProseMirror-selectednode')).toBeNull();
+  expect(host.getMarkdown()).toBe('<div align="center">\n\n# 标题\n\n</div>\n');
+});
+
+it('纯 HTML 原子块文档没有文本块时，未聚焦状态下不绘制选中细蓝框', () => {
+  const { host, editor, view } = setup();
+  host.setMarkdown('<div align="center">\n\n</div>');
+  // 文档里没有任何文本块，选区只能回退选中第一个原子块；刚打开时编辑器未聚焦。
+  expect(editor.state.selection).toBeInstanceOf(NodeSelection);
+  expect(view.hasFocus()).toBe(false);
+  expect(view.dom.classList.contains('ProseMirror-focused')).toBe(false);
+  expect(view.dom.querySelector('.raw-html-block.ProseMirror-selectednode')).not.toBeNull();
+  expect(host.getMarkdown()).toBe('<div align="center">\n\n</div>\n');
+  // 细蓝框只在编辑器聚焦（用户主动点击或键盘选中）时绘制。
+  const css = readFileSync('src/styles/app.css', 'utf8');
+  expect(css).toMatch(/\.ProseMirror-focused\s+\.raw-html-block\.ProseMirror-selectednode\s*\{/);
+  expect(css).not.toMatch(/(^|\n)\s*\.raw-html-block\.ProseMirror-selectednode\s*\{/);
 });
 
 it('解析出的表格确实缺格时补齐，裸链接追加标记与旧流程一致', () => {

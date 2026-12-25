@@ -6,6 +6,8 @@ import katex from 'katex';
 import type { JSONContent } from '@tiptap/core';
 import { isAllowedImage as isSafeImage, isValidBase64ImageDataUrl, sanitizeSafeHtml, withImageValidationScope } from './htmlSanitizer';
 import { fileUrlToLocalPath } from '../ui/paths';
+import { pairAlignBlocks } from '../utils/htmlAlign';
+import { highlightCodeBlocks } from './codeHighlighter';
 
 // Markdown 图片保留文件 URL，只有显示时才按本地路径读取。原始 HTML 仍用原来的白名单。
 export function isAllowedImage(src: string): boolean {
@@ -94,7 +96,8 @@ mdHtmlParser.renderer.rules.softbreak = (tokens, idx, _options, env: RenderEnv) 
   const prev = tokens[idx - 1];
   if (tokens[idx].markup !== inlineLf && prev?.type === 'html_inline' && inlineBr.test(prev.content.trim())) return '';
   if (env.softBreakMode === 'preserve') return '<br data-blue-soft="1">';
-  return env.softBreakMode === 'break' ? '<br>' : ' ';
+  // break 模式用临时标记区分软换行与硬换行，供徽章横排判定；最终输出前会统一清除。
+  return env.softBreakMode === 'break' ? '<br data-blue-soft-break="1">' : ' ';
 };
 
 function escapeAttr(s: string): string {
@@ -472,11 +475,6 @@ function buildEditorHtml(markdown: string): string {
   // DOM 后处理：识别任务列表与 GitHub/Obsidian 风格 Callout
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
-
-  // 图片是块节点；单图外再套段落会在每次重载时多出一个空段。
-  tpl.content.querySelectorAll('p > img:only-child').forEach(img => {
-    if (img.parentElement?.childNodes.length === 1) img.parentElement.replaceWith(img);
-  });
 
   // 松散列表的正文包在段落里，前面可能有换行。只认本项开头的标记。
   upgradeTaskLists(tpl.content);
@@ -949,11 +947,20 @@ export function serializeWithLines(doc: JSONContent) {
 
 function takeAnchors(fragment: DocumentFragment): PreviewAnchor[] {
   const anchors: PreviewAnchor[] = [];
-  for (const node of [...fragment.childNodes]) {
-    if (node.nodeType !== Node.COMMENT_NODE || !node.nodeValue?.startsWith('blue-line:')) continue;
-    const element = (node as Comment).nextElementSibling;
-    if (element) anchors.push({ element, line: Number(node.nodeValue.slice(10)) });
-    node.remove();
+  // 居中容器会把行号注释与对应块一起搬进新容器，因此按文档顺序扫描所有层级。
+  // 用显式栈做先序遍历（逆序压入子节点），顺序与递归一致，避免极深嵌套 DOM 爆栈。
+  const stack: ChildNode[] = [];
+  for (let i = fragment.childNodes.length - 1; i >= 0; i--) stack.push(fragment.childNodes[i]);
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.nodeType === Node.COMMENT_NODE && node.nodeValue?.startsWith('blue-line:')) {
+      const element = (node as Comment).nextElementSibling;
+      if (element) anchors.push({ element, line: Number(node.nodeValue.slice(10)) });
+      node.remove();
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      const children = node.childNodes;
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
   }
   return anchors;
 }
@@ -1039,6 +1046,10 @@ interface CleanOptions {
   softLineBreaks?: boolean;
   /** 仅长图导出开启：把任务列表改成 data-checked 标记，由导出端补静态勾选框；默认保留可见的 [x]/[ ] */
   upgradeTasks?: boolean;
+  /** 分屏预览、单文件 HTML 与源码打印开启：封装与编辑区一致的只读复选框结构 */
+  decorateTasks?: boolean;
+  /** 分屏预览、单文件 HTML 与源码打印开启：为代码块注入 .hljs-* 语法高亮 */
+  highlightCode?: boolean;
 }
 
 /** 渲染纯净语义 HTML（供多平台发布/分屏预览/导出 HTML 共用） */
@@ -1048,7 +1059,13 @@ export function markdownToCleanHtml(markdown: string, opts: CleanOptions = {}): 
 
 export function renderSplitPreview(markdown: string, resolveImgSrc?: (src: string) => string, softLineBreaks?: boolean) {
   const anchors: PreviewAnchor[] = [];
-  const fragment = cleanTemplate(markdown, { renderMath: true, softLineBreaks }, anchors).content;
+  const fragment = cleanTemplate(markdown, { renderMath: true, softLineBreaks, decorateTasks: true, highlightCode: true }, anchors).content;
+  fragment.querySelectorAll('[data-type="math-block"]').forEach(el => {
+    el.classList.add('math-block');
+  });
+  fragment.querySelectorAll('[data-type="math-inline"]').forEach(el => {
+    el.classList.add('math-inline');
+  });
   fragment.querySelectorAll('img[src]').forEach(img => {
     const src = img.getAttribute('src')!;
     if (!isAllowedImage(src)) img.remove();
@@ -1057,13 +1074,144 @@ export function renderSplitPreview(markdown: string, resolveImgSrc?: (src: strin
   return { fragment, anchors: anchors.filter(a => fragment.contains(a.element)) };
 }
 
+// 被空行拆开的 <div align="center"> 与 </div>：与编辑器共用 pairAlignBlocks（按真实 HTML 词法
+// 扫描块内全部结构性标签并栈式配对），只收拢确认闭合的居中区间，并按完整兄弟节点范围
+// （含段落间文本、行号锚点注释）搬移，保留段落间换行与分屏锚点；原开始标签上的合法属性
+// 经现有白名单消毒器过滤后保留。连续结束标签共用同一块时，结束节点留到最外层区域最后移除。
+function applyAlignRegions(root: ParentNode): void {
+  const doc = root.ownerDocument!;
+  const nodes = [...root.childNodes];
+  const raws: (string | undefined)[] = nodes.map((node) => {
+    if (node.nodeType !== Node.ELEMENT_NODE) return undefined;
+    const el = node as Element;
+    if (!el.matches('div[data-type="raw-html-block"]')) return undefined;
+    const b64 = el.getAttribute('data-raw-b64');
+    return b64 ? decodeRawHtmlB64(b64) : el.getAttribute('data-raw') || '';
+  });
+  const regions = pairAlignBlocks(raws);
+  // 同一结束块可能关闭多个嵌套居中区域（如 </div>\n</div>），内层先处理时保留结束节点。
+  const pendingClose = new Map<number, number>();
+  for (const region of regions) pendingClose.set(region.close, (pendingClose.get(region.close) ?? 0) + 1);
+  // 从后往前处理（内层/靠后的区域优先），先处理的搬移不会让前面节点的下标与兄弟关系失效。
+  regions.sort((a, b) => b.open - a.open);
+  for (const { open, close } of regions) {
+    const openEl = nodes[open] as Element;
+    const closeEl = nodes[close] as Element;
+    const remainingClose = (pendingClose.get(close) ?? 1) - 1;
+    pendingClose.set(close, remainingClose);
+    const parent = openEl.parentNode;
+    if (!parent || closeEl.parentNode !== parent) continue;
+    const wrap = doc.createElement('div');
+    wrap.setAttribute('align', 'center');
+    // 复用现有白名单消毒器解析原开始标签属性：id/dir/lang/title 等合法属性保留，
+    // onclick、style、javascript: 等危险属性被过滤；align 统一写为 center。
+    const sanitized = doc.createElement('template');
+    sanitized.innerHTML = sanitizeSafeHtml(raws[open] || '');
+    const origin = sanitized.content.firstElementChild;
+    let inheritedStyle = '';
+    if (origin) {
+      for (const attr of [...origin.attributes]) {
+        const name = attr.name.toLowerCase();
+        if (name === 'align') continue;
+        if (name === 'style') {
+          inheritedStyle = attr.value.trim();
+          continue;
+        }
+        wrap.setAttribute(attr.name, attr.value);
+      }
+    }
+    wrap.setAttribute('style', inheritedStyle
+      ? `${inheritedStyle.replace(/;\s*$/, '')}; text-align:center`
+      : 'text-align:center');
+    // 完整搬移两个标签之间的全部兄弟节点（元素、文本、注释），保留段落间换行与行号锚点。
+    const children: Node[] = [];
+    for (let node = openEl.nextSibling; node && node !== closeEl; node = node.nextSibling) children.push(node);
+    parent.insertBefore(wrap, openEl);
+    for (const child of children) wrap.appendChild(child);
+    if (remainingClose === 0) closeEl.remove();
+    openEl.remove();
+  }
+}
+
+// 连续徽章/小图：段落只含两张以上图片、空白文本与带临时标记的软换行时，去掉软换行并补齐图片间空格，
+// 让徽章像 GitHub 一样横向排列；混入任意硬换行（双空格/反斜杠换行、显式 <br>、原始 HTML <br>）则整段保留。
+function inlineBadgeRows(root: ParentNode): void {
+  root.querySelectorAll('p').forEach((p) => {
+    const nodes = [...p.childNodes];
+    const images = nodes.filter((n) => n.nodeType === 1 && (n as Element).tagName === 'IMG');
+    if (images.length < 2) return;
+    const onlyBadges = nodes.every((n) => {
+      if (n.nodeType !== 1) return !n.nodeValue?.trim();
+      const el = n as Element;
+      if (el.tagName === 'IMG') return true;
+      return el.tagName === 'BR' && el.hasAttribute('data-blue-soft-break');
+    });
+    if (!onlyBadges) return;
+    p.querySelectorAll('br[data-blue-soft-break]').forEach((br) => br.remove());
+    p.classList.add('blue-img-row');
+    const imgs = [...p.children].filter((c) => c.tagName === 'IMG');
+    imgs.forEach((img, i) => { if (i) img.before(root.ownerDocument!.createTextNode(' ')); });
+  });
+}
+
+// 任务项里这些块级容器保持独立，不并入 .task-body：已完成任务的划线只落在本任务正文上，
+// 引用块（含其中未完成的子任务）、代码块、表格等不会被祖先删除线波及，节点顺序保持不变。
+const TASK_BODY_EXCLUDED_BLOCKS = new Set(['UL', 'OL', 'BLOCKQUOTE', 'PRE', 'TABLE', 'HR', 'DETAILS', 'FIGURE']);
+
+// 为只读预览与静态导出封装与 TipTap TaskItem 一致的复选框结构，确保勾选状态随 innerHTML 保留。
+// 当前任务自己的正文（文本、段落等）按原顺序装进 .task-body，嵌套子列表与引用块、代码块等
+// 块级容器留在 .task-body 外面，这样已完成划线只作用在本任务正文上，不会把未完成的子任务一起划掉。
+function decorateTaskLists(root: ParentNode): void {
+  upgradeTaskLists(root);
+  const doc = root.ownerDocument!;
+  root.querySelectorAll<HTMLLIElement>('li[data-type="taskItem"]').forEach((li) => {
+    if (li.querySelector(':scope > label > input[type="checkbox"]')) return;
+    const checked = li.getAttribute('data-checked') === 'true';
+    const label = doc.createElement('label');
+    const input = doc.createElement('input');
+    input.type = 'checkbox';
+    input.disabled = true;
+    input.checked = checked;
+    if (checked) input.setAttribute('checked', 'checked');
+    label.append(input);
+    const content = doc.createElement('div');
+    content.className = 'task-content';
+    let run: Node[] = [];
+    const flushRun = () => {
+      if (!run.length) return;
+      const meaningful = run.some((n) => n.nodeType !== Node.TEXT_NODE || Boolean(n.nodeValue?.trim()));
+      if (meaningful) {
+        const body = doc.createElement('div');
+        body.className = 'task-body';
+        for (const n of run) body.append(n);
+        content.append(body);
+      } else {
+        for (const n of run) content.append(n);
+      }
+      run = [];
+    };
+    for (const child of [...li.childNodes]) {
+      if (child.nodeType === Node.ELEMENT_NODE && TASK_BODY_EXCLUDED_BLOCKS.has((child as Element).tagName)) {
+        flushRun();
+        content.append(child);
+      } else {
+        run.push(child);
+      }
+    }
+    flushRun();
+    li.append(label, content);
+  });
+}
+
 function cleanTemplate(markdown: string, opts: CleanOptions, anchors?: PreviewAnchor[]) {
   const mode = opts.softLineBreaks === undefined ? 'legacy' : opts.softLineBreaks ? 'break' : 'join';
   const html = renderMarkdownCore(markdown, !!opts.renderMath, !!anchors, mode);
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
-  if (opts.upgradeTasks) upgradeTaskLists(tpl.content);
+  if (opts.decorateTasks) decorateTaskLists(tpl.content);
+  else if (opts.upgradeTasks) upgradeTaskLists(tpl.content);
   if (mode !== 'legacy') upgradeCallouts(tpl.content, false);
+  applyAlignRegions(tpl.content);
   const byElement = new Map<Element, PreviewAnchor>();
   if (anchors) for (const anchor of takeAnchors(tpl.content)) {
     anchors.push(anchor);
@@ -1103,5 +1251,9 @@ function cleanTemplate(markdown: string, opts: CleanOptions, anchors?: PreviewAn
       if (anchor) anchor.element = wrap;
     });
   }
+  if (opts.highlightCode) highlightCodeBlocks(tpl.content);
+  inlineBadgeRows(tpl.content);
+  // 临时软换行标记只服务于横排判定，输出前彻底清除，确保导出、复制和分屏 HTML 不含残留属性。
+  tpl.content.querySelectorAll('br[data-blue-soft-break]').forEach((br) => br.removeAttribute('data-blue-soft-break'));
   return tpl;
 }

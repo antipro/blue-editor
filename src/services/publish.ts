@@ -30,7 +30,8 @@ import HeaderExtension from '@tiptap/extension-table-header';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { MathInline, MathBlock, Callout, RawHtmlBlock, LineBreakDisplay } from '../editor/extensions';
-import { isAllowedImage, markdownToCleanHtml, markdownToEditorHtml, renderRawHtmlPreview } from './markdown';
+import { DARK_HLJS_STYLES, highlightCodeBlocks, LIGHT_HLJS_STYLES } from './codeHighlighter';
+import { isAllowedImage, markdownToCleanHtml, markdownToEditorHtml, renderRawHtmlPreview, upgradeTaskLists } from './markdown';
 import { isMermaidLanguage } from './mermaid';
 import { findMermaidBlocks } from './mermaidDom';
 import { createDiagramPngBatch, diagramPrintCss, embedDiagramSvgs, platformDiagramImages, type WordDiagram } from './mermaidExport';
@@ -249,9 +250,32 @@ function formatPlatformHost(
     br.replaceWith('\n');
   });
   const plain = plainCopy.textContent || '';
-  wechatCode.forEach(code => {
+
+  // 纯文本提取完成后再做内联代码高亮与任务清单美化，确保 plain 保留原始 [x]/[ ] 与代码文本
+  const codePalette = themeKey === 'tech' ? DARK_HLJS_STYLES : LIGHT_HLJS_STYLES;
+  highlightCodeBlocks(host, {
+    inlinePalette: codePalette,
+    skip: (pre) => Boolean(generated?.has(pre)),
+  });
+  wechatCode.forEach((code) => {
     if (generated?.has(code.parentElement as HTMLPreElement)) return;
-    code.innerHTML = code.innerHTML.replace(/\n/g, '<br>').replace(/ {2}/g, ' &nbsp;');
+    const doc = code.ownerDocument;
+    const walker = doc.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      textNodes.push(node as Text);
+    }
+    for (const textNode of textNodes) {
+      const value = textNode.nodeValue ?? '';
+      if (!value.includes('\n') && !value.includes('  ')) continue;
+      const lines = value.split('\n');
+      const frag = doc.createDocumentFragment();
+      lines.forEach((line, idx) => {
+        if (idx > 0) frag.append(doc.createElement('br'));
+        if (line) frag.append(doc.createTextNode(line.replace(/ {2}/g, ' \u00a0')));
+      });
+      textNode.replaceWith(frag);
+    }
   });
   generated?.forEach((img, pre) => pre.replaceWith(img));
   const theme = PUBLISH_THEMES[themeKey] || PUBLISH_THEMES.blue;
@@ -260,6 +284,79 @@ function formatPlatformHost(
       (el as HTMLElement).style.cssText += ' ' + rule.c;
     });
   }
+
+  // 一稿多发任务清单内联美化：去圆点、用 ☑ / ☐ 替代原生 checkbox（兼容公众号/知乎/掘金）
+  upgradeTaskLists(host);
+  const taskAccent = themeKey === 'tech' ? '#0f766e' : themeKey === 'simple' ? '#111827' : '#2563eb';
+  const doneStyle = 'color:#64748b;text-decoration:line-through';
+  const TASK_BLOCKS = new Set([
+    'UL', 'OL', 'P', 'DIV', 'PRE', 'BLOCKQUOTE', 'TABLE', 'HR', 'SECTION', 'FIGURE', 'DETAILS',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  ]);
+  host.querySelectorAll<HTMLElement>('ul[data-type="taskList"]').forEach((ul) => {
+    ul.style.cssText += ';list-style:none;padding-left:4px';
+    ul.removeAttribute('data-type');
+  });
+  host.querySelectorAll<HTMLElement>('li[data-type="taskItem"]').forEach((li) => {
+    const checked = li.getAttribute('data-checked') === 'true';
+    const doc = host.ownerDocument;
+    li.style.cssText += ';list-style:none;margin:6px 0';
+    const icon = doc.createElement('span');
+    icon.textContent = checked ? '☑' : '☐';
+    icon.setAttribute(
+      'style',
+      `display:inline-block;margin-right:7px;font-size:1.05em;line-height:1;color:${checked ? taskAccent : '#64748b'}`,
+    );
+    // 只给一段行内内容包一层行内 span，绝不把块级元素塞进 span，也不改变任何节点顺序。
+    const wrapInline = (nodes: Node[], style: string) => {
+      const wrap = doc.createElement('span');
+      if (style) wrap.setAttribute('style', style);
+      for (const n of nodes) wrap.append(n);
+      return wrap;
+    };
+    const children = [...li.childNodes];
+    const isBlank = (n: Node) => n.nodeType === 3 && !n.nodeValue?.trim();
+    const firstMeaningful = children.find((n) => !isBlank(n));
+    const firstBlockIndex = children.findIndex(
+      (n) => n.nodeType === 1 && TASK_BLOCKS.has((n as Element).tagName),
+    );
+    if (firstMeaningful?.nodeType === 1 && (firstMeaningful as Element).tagName === 'P') {
+      // 松散列表：复选符号放进首段最前面，完成态样式只加在正文行内包装上。
+      const firstP = firstMeaningful as HTMLElement;
+      firstP.prepend(icon);
+      if (checked) {
+        const pChildren = [...firstP.childNodes].filter((n) => n !== icon);
+        firstP.append(wrapInline(pChildren, doneStyle));
+      }
+      // 同一任务项里后续独立的段落也各自只给正文加完成态样式，子列表保持原样。
+      for (const child of children) {
+        if (child === firstP || child.nodeType !== 1 || (child as Element).tagName !== 'P') continue;
+        if (!checked) continue;
+        const p = child as HTMLElement;
+        const pChildren = [...p.childNodes];
+        p.append(wrapInline(pChildren, doneStyle));
+      }
+    } else {
+      // 紧凑列表：复选符号放最前，只包裹开头连续的行内节点，遇到块级元素就停。
+      const end = firstBlockIndex === -1 ? children.length : firstBlockIndex;
+      const leading = children.slice(0, end);
+      const rest = children.slice(end);
+      li.append(icon);
+      if (leading.some((n) => !isBlank(n))) li.append(wrapInline(leading, checked ? doneStyle : ''));
+      else for (const n of leading) li.append(n);
+      for (const n of rest) li.append(n);
+    }
+    li.removeAttribute('data-type');
+    li.removeAttribute('data-checked');
+  });
+
+  // 徽章横排行限高 28px：下面会统一清理类名，这里先把限高写成内联样式，只缩不放且只作用于徽章行内图片，独立大图不受影响。
+  // 直接拼写 style 属性文本，避免部分内核把 max-width 与 max-height 合并成简写时丢掉限高。
+  host.querySelectorAll<HTMLImageElement>('.blue-img-row img').forEach((img) => {
+    const base = (img.getAttribute('style') || '').trim().replace(/;+$/, '');
+    const limit = 'max-height: 28px; width: auto; height: auto;';
+    img.setAttribute('style', base ? `${base}; ${limit}` : limit);
+  });
 
   host.querySelectorAll('*').forEach((el) => {
     el.removeAttribute('class');
@@ -952,6 +1049,30 @@ const quoteCss = `
   blockquote > :first-child { margin-top: 0; }
   blockquote > :last-child { margin-bottom: 0; }`;
 
+const taskListCss = `
+  ul[data-type="taskList"] { list-style: none; padding-left: 0.2em; }
+  ul[data-type="taskList"] > li { display: flex; align-items: flex-start; gap: 8px; margin: 0.3em 0; }
+  ul[data-type="taskList"] > li > label { height: 1lh; flex-shrink: 0; display: inline-flex; align-items: center; }
+  ul[data-type="taskList"] > li > label input[type="checkbox"] { appearance: none; -webkit-appearance: none; display: inline-grid; place-content: center; width: 15px; height: 15px; margin: 0; border: 1.5px solid #64748b; border-radius: 4px; background: #fff; opacity: 1; }
+  ul[data-type="taskList"] > li > label input[type="checkbox"]::before { content: ''; width: 9px; height: 9px; background-color: #fff; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E") no-repeat center / contain; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E") no-repeat center / contain; transform: scale(0); }
+  ul[data-type="taskList"] > li > label input[type="checkbox"]:checked { background-color: #2563eb; border-color: #2563eb; }
+  ul[data-type="taskList"] > li > label input[type="checkbox"]:checked::before { transform: scale(1); }
+  ul[data-type="taskList"] > li > div { flex: 1; min-width: 0; }
+  ul[data-type="taskList"] > li > div > p { margin: 0; }
+  ul[data-type="taskList"] > li > div > .task-body > p { margin: 0; }
+  ul[data-type="taskList"] > li > div > .task-body { display: block; }
+  ul[data-type="taskList"] > li[data-checked="true"] > div > .task-body { text-decoration: line-through; color: #64748b; }`;
+
+const lightHljsCss = `
+  /* 浅色语法高亮 */
+  .hljs-comment, .hljs-quote { color: #6a737d; font-style: italic; }
+  .hljs-keyword, .hljs-selector-tag, .hljs-subst { color: #cf222e; font-weight: 500; }
+  .hljs-string, .hljs-doctag, .hljs-regexp { color: #0a3069; }
+  .hljs-title, .hljs-section { color: #8250df; }
+  .hljs-number, .hljs-literal, .hljs-variable, .hljs-attr { color: #0550ae; }
+  .hljs-built_in, .hljs-type { color: #953800; }
+  .hljs-meta { color: #6f42c1; }`;
+
 export async function buildStandaloneHtml(
   title: string,
   markdown: string,
@@ -959,7 +1080,7 @@ export async function buildStandaloneHtml(
   softLineBreaks?: boolean,
 ): Promise<string> {
   const host = document.createElement('div');
-  host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks });
+  host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks, decorateTasks: true, highlightCode: true });
   await embedDiagramSvgs(host, 'html', Date.now());
   const mathStyle = host.querySelector('.katex')
     ? `${await collectInlineKatexCss()}\n.katex { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }` : '';
@@ -1006,9 +1127,12 @@ export async function buildStandaloneHtml(
   table { border-collapse: collapse; width: 100%; margin: 16px 0; }
   th, td { border: 1px solid #dce2ec; padding: 8px 12px; text-align: left; }
   th { background: #f6f8fb; }
+  ${taskListCss}
   img { max-width: 100%; border-radius: 6px; }
+  p.blue-img-row img { display: inline-block; vertical-align: middle; width: auto; height: auto; max-height: 28px; margin: 0 3px 4px 0; }
   figure.blue-diagram { background: white; text-align: center; margin: 1em 0; max-width: 100%; overflow-x: auto; }
   figure.blue-diagram > svg { display: block; margin: auto; height: auto; }
+  ${lightHljsCss}
   ${diagramPrintCss}
 </style>
 </head>
@@ -1244,7 +1368,9 @@ export async function buildPrintHtml(
     });
     host.querySelectorAll('.ProseMirror-trailingBreak, .ProseMirror-separator').forEach(el => el.remove());
     host.querySelectorAll('br[data-blue-soft="1"],span[data-blue-soft="1"]').forEach(el => {
-      const show = softLineBreaks ?? (el.tagName === 'BR');
+      // 徽章行与编辑器保持一致：软换行只留一个空格，不插 <br> 把横排徽章挤成竖排。
+      const badgeRow = Boolean(el.closest('p.blue-img-row'));
+      const show = !badgeRow && (softLineBreaks ?? (el.tagName === 'BR'));
       el.replaceWith(show ? document.createElement('br') : ' ');
     });
     for (const shell of host.querySelectorAll('.code-block-wrap[data-blue-diagram="mermaid"]')) {
@@ -1264,7 +1390,7 @@ export async function buildPrintHtml(
     host.querySelectorAll('.code-block-head, .img-resize-handle, .raw-html-edit-btn, .raw-html-editor').forEach((el) => el.remove());
     host.querySelectorAll('[contenteditable]').forEach((el) => el.removeAttribute('contenteditable'));
   }
-  if (useMarkdown) host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks });
+  if (useMarkdown) host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks, decorateTasks: true, highlightCode: true });
   await embedDiagramSvgs(host, 'print', Date.now());
   host.querySelectorAll('table, col, th, td').forEach(el => {
     el.removeAttribute('width');
@@ -1358,19 +1484,19 @@ export async function buildPrintHtml(
   ul, ol { padding-left: 1.55em; margin: 0.5em 0; }
   li { margin: 0.22em 0; }
   li > p { margin: 0.15em 0; }
-  ul[data-type="taskList"] { list-style: none; padding-left: 0.2em; }
-  ul[data-type="taskList"] li { display: flex; align-items: flex-start; gap: 7px; }
-  ul[data-type="taskList"] li > div > p { margin: 0; }
+  ${taskListCss}
   hr { border: 0; border-top: 1px solid #d4dbe4; margin: 1.4em 0; }
   img { max-width: 100%; height: auto; border-radius: 6px; break-inside: avoid; }
+  /* 编辑器装饰类对应的打印样式：居中区域、图片包装与徽章横排 */
+  .blue-align-center { text-align: center; }
+  .resizable-img-wrap { display: inline-block; max-width: 100%; }
+  .raw-html-block-preview [align="center"] { text-align: center; }
+  p.blue-img-row img,
+  p.blue-img-row .resizable-img-wrap { display: inline-block; vertical-align: middle; margin: 0 3px 4px 0; }
+  /* 徽章行只缩不放：限高 28px，保持比例，标准 20px 小徽章保持原尺寸，正文大图不受影响 */
+  p.blue-img-row img { width: auto; height: auto; max-height: 28px; }
   .math-block { margin: 0.9em 0; padding: 10px 14px; background: #f8fafc; border-radius: 6px; text-align: center; break-inside: avoid; }
-  /* 浅色语法高亮 */
-  .hljs-comment, .hljs-quote { color: #6a737d; font-style: italic; }
-  .hljs-keyword, .hljs-selector-tag, .hljs-subst { color: #cf222e; font-weight: 500; }
-  .hljs-string, .hljs-doctag, .hljs-regexp { color: #0a3069; }
-  .hljs-title, .hljs-section { color: #8250df; }
-  .hljs-number, .hljs-literal, .hljs-variable, .hljs-attr { color: #0550ae; }
-  .hljs-built_in, .hljs-type { color: #953800; }
+  ${lightHljsCss}
   ${katexCss}
   ${diagramPrintCss}
 </style>

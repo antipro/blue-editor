@@ -11,11 +11,14 @@ import { insertMermaid, MERMAID_EXAMPLE } from '../mermaidInsert';
 import * as markdownService from '../../services/markdown';
 import * as engine from '../../services/mermaid';
 import * as colors from '../../services/mermaidTheme';
+import * as diagramExport from '../../services/diagramExport';
+import * as viewer from '../../ui/diagramViewer';
+import { clampDiagramZoom, diagramScale, stepDiagramZoom } from '../../services/mermaidZoom';
 
 const md = '```MeRmAiD\nflowchart LR\n A-->B\n```';
 const frame = { svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>测试帧</text></svg>', width: 20, height: 10, diagramType: 'flowchart' };
 let host: ReturnType<typeof createBlueEditor>;
-function setup(text = md) {
+function setup(text = md, withToast = true) {
   vi.useFakeTimers();
   let tab = '1';
   const onChange = vi.fn(), onToast = vi.fn();
@@ -27,7 +30,8 @@ function setup(text = md) {
   const element = document.body.appendChild(div());
   host = createBlueEditor({ element, scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
     getDocPath: () => null, getTabId: () => tab, isTypewriter: () => false, isFocusMode: () => false,
-    onChange, onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast });
+    onChange, onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(),
+    onToast: withToast ? onToast : undefined as unknown as (msg: string) => void });
   host.setMarkdown(text);
   const { editor } = host;
   // jsdom 没有文字布局，记录 ProseMirror 的滚动请求，实际位置在浏览器里验证。
@@ -37,7 +41,7 @@ function setup(text = md) {
   const pre = dom.querySelector('pre')!;
   const toggle = dom.querySelector<HTMLButtonElement>('.blue-diagram-toggle');
   return { dom, pre, toggle, editor, scrollToCaret, onChange, onToast, render, switchTab: () => { tab = '2'; },
-    changeTheme: () => subscribe.mock.calls[0][0]({ key: '深色', variables: {} }) };
+    changeTheme: (variables: Record<string, string> = {}) => subscribe.mock.calls[0][0]({ key: '深色', variables }) };
 }
 afterEach(() => {
   host?.destroy();
@@ -457,7 +461,8 @@ it('空段插入后即使光标坐标没有变化也展开源码，再滚到插�
     const pre = dom.querySelector('pre')!;
     expect(revealed).toContain(pre);
     expect(pre.hidden).toBe(false);
-    expect(dom.querySelector('.blue-diagram-toggle').textContent).toBe('完成');
+    // 图标化后状态语义在 aria-label 上（编辑中 = 完成）。
+    expect(dom.querySelector('.blue-diagram-toggle').getAttribute('aria-label')).toBe('完成');
     expect(editor.view.hasFocus()).toBe(true);
     expect(pre.querySelector('code')!.contains(window.getSelection()!.anchorNode)).toBe(true);
   } finally { HTMLElement.prototype.scrollIntoView = scroll; }
@@ -468,7 +473,7 @@ it.each(['```MeRmAiD', '~~~MERMAID'])('手写 %s 保留拼写并展开', fence =
   const pos = editor.state.selection.from;
   editor.view.someProp('handleTextInput', fn => fn(editor.view, pos, pos, ' ', () => editor.state.tr));
   expect(editor.state.doc.firstChild.attrs.language).toBe(fence.slice(3));
-  expect(dom.querySelector('.blue-diagram-toggle').textContent).toBe('完成');
+  expect(dom.querySelector('.blue-diagram-toggle').getAttribute('aria-label')).toBe('完成');
 });
 it('中文搜索不追加自定义语言，重复选择保持混写和原文', () => {
   const { dom, onChange } = setup();
@@ -491,7 +496,7 @@ it('普通语言互转保留正文，切回时移除所有图表控件', () => {
   const { editor, dom, pre } = setup(md.replace('MeRmAiD', 'text'));
   const text = pre.textContent;
   editor.commands.updateAttributes('codeBlock', { language: 'mermaid' });
-  expect(dom.querySelector('.blue-diagram-toggle')?.textContent).toBe('完成');
+  expect(dom.querySelector('.blue-diagram-toggle')?.getAttribute('aria-label')).toBe('完成');
   editor.commands.updateAttributes('codeBlock', { language: 'plaintext' });
   expect(dom.querySelector('[data-blue-diagram], .blue-diagram')).toBeNull();
   expect(pre.hidden).toBe(false);
@@ -516,4 +521,421 @@ it('出错保留同块旧图，换标签后清空，迟到的结果不覆盖新�
   expect(dom.querySelector('.blue-diagram svg')).toBeNull();
   expect(dom.querySelector('pre').hidden).toBe(false);
   expect(dom.querySelector('.blue-diagram-status').textContent).toContain('第 2 行');
+});
+
+it.each(['ctrlKey', 'metaKey'] as const)('图表预览上按 %s 滚轮只缩放图表，不拦截普通滚动也不改正文字号', async modifier => {
+  const { dom } = setup();
+  await vi.advanceTimersByTimeAsync(0);
+  const preview = dom.querySelector<HTMLElement>('.blue-diagram')!;
+  const zoomText = dom.querySelector('.blue-diagram-zoom-val')!;
+  const bubbled = vi.fn();
+  dom.addEventListener('wheel', bubbled);
+  const send = (init: WheelEventInit) => {
+    const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init });
+    const notCanceled = preview.dispatchEvent(event);
+    return { event, notCanceled };
+  };
+  expect(zoomText.textContent).toBe('100%');
+  const modify = modifier === 'ctrlKey' ? { ctrlKey: true } : { metaKey: true };
+  const zoomIn = send({ deltaY: -100, ...modify });
+  expect(zoomIn.notCanceled).toBe(false);
+  expect(zoomIn.event.defaultPrevented).toBe(true);
+  expect(bubbled).not.toHaveBeenCalled();
+  expect(zoomText.textContent).toBe('120%');
+  // deltaY 为 0 时仍拦住默认行为与冒泡，但不修改缩放比例。
+  const zero = send({ deltaY: 0, ...modify });
+  expect(zero.event.defaultPrevented).toBe(true);
+  expect(bubbled).not.toHaveBeenCalled();
+  expect(zoomText.textContent).toBe('120%');
+  // 未按 Ctrl/⌘ 的普通滚轮继续冒泡交给外层滚动。
+  const normal = send({ deltaY: 100 });
+  expect(normal.event.defaultPrevented).toBe(false);
+  expect(bubbled).toHaveBeenCalledTimes(1);
+  expect(zoomText.textContent).toBe('120%');
+});
+
+it('同一代码块反复切换 Mermaid 与普通语言不会累积布局监听器', () => {
+  const { editor, dom } = setup('```js\nconst a = 1\n```');
+  const wrap = dom.querySelector<HTMLElement>('.code-block-wrap')!;
+  const active = new Set<EventListenerOrEventListenerObject>();
+  const add = EventTarget.prototype.addEventListener.bind(wrap);
+  const remove = EventTarget.prototype.removeEventListener.bind(wrap);
+  wrap.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject | null, options?: AddEventListenerOptions | boolean) => {
+    if (type === 'blue-diagram-layout' && listener) active.add(listener);
+    add(type, listener, options);
+  }) as typeof wrap.addEventListener;
+  wrap.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject | null, options?: EventListenerOptions | boolean) => {
+    if (type === 'blue-diagram-layout' && listener) active.delete(listener);
+    remove(type, listener, options);
+  }) as typeof wrap.removeEventListener;
+  for (let round = 0; round < 3; round++) {
+    editor.commands.updateAttributes('codeBlock', { language: 'mermaid' });
+    expect(active.size).toBe(1);
+    editor.commands.updateAttributes('codeBlock', { language: 'plaintext' });
+    expect(active.size).toBe(0);
+  }
+});
+
+// jsdom 不计算布局，手动给定预览区可用宽度并去掉内边距，让适宽比例按真实容器计算。
+function sizePreview(dom: HTMLElement) {
+  const preview = dom.querySelector<HTMLElement>('.blue-diagram')!;
+  Object.defineProperties(preview, {
+    clientWidth: { value: 600, configurable: true },
+    clientHeight: { value: 100, configurable: true },
+  });
+  preview.style.padding = '0px';
+  return preview;
+}
+
+async function wideSetup(width = 12000) {
+  const ctx = setup();
+  ctx.render.mockResolvedValue({ ok: true, frame: { ...frame, width, height: 1000 } });
+  const preview = sizePreview(ctx.dom);
+  await vi.advanceTimersByTimeAsync(0);
+  const zoomValue = ctx.dom.querySelector('.blue-diagram-zoom-val')!;
+  const act = (name: 'fit' | 'in' | 'out') => {
+    [...ctx.dom.querySelectorAll<HTMLButtonElement>('.blue-diagram-zoom button')]
+      .find(button => button.dataset.act === name)!.click();
+  };
+  return { ...ctx, preview, zoomValue, act };
+}
+
+it('缩放计算支持传入更小的下限，默认下限仍为 20%', () => {
+  const box = document.createElement('div');
+  expect(clampDiagramZoom(0.05)).toBe(0.2);
+  expect(clampDiagramZoom(0.01, 0.05)).toBe(0.05);
+  expect(diagramScale(box, 100, 0.05)).toBe(0.2);
+  expect(diagramScale(box, 100, 0.05, 0.01)).toBe(0.05);
+  expect(stepDiagramZoom(0.05, -1)).toBe(0.2);
+  expect(stepDiagramZoom(0.05, -1, 0.05)).toBe(0.05);
+  expect(stepDiagramZoom(0.05, 1, 0.05)).toBeCloseTo(0.06);
+});
+
+it('超宽图适宽后点缩小保持比例不反向放大，点放大逐级递增，可一键回到适宽', async () => {
+  const { preview, zoomValue, act } = await wideSetup();
+  expect(zoomValue.textContent).toBe('5%');
+  expect(preview.querySelector('svg')!.style.width).toBe('600px');
+  act('out');
+  expect(zoomValue.textContent).toBe('5%');
+  act('in');
+  expect(zoomValue.textContent).toBe('6%');
+  act('in');
+  expect(zoomValue.textContent).toBe('7%');
+  act('out');
+  expect(zoomValue.textContent).toBe('6%');
+  act('fit');
+  expect(zoomValue.textContent).toBe('5%');
+});
+
+it('适宽不低于 20% 的普通图仍保持 20% 最小缩放', async () => {
+  const { zoomValue, act } = await wideSetup(1000);
+  expect(zoomValue.textContent).toBe('60%');
+  for (let i = 0; i < 12; i++) act('out');
+  expect(zoomValue.textContent).toBe('20%');
+  act('in');
+  expect(zoomValue.textContent).toBe('24%');
+});
+
+it('切换标签或整篇重置时缩放回到适宽，同一标签内改源码保留手动比例', async () => {
+  const { dom, switchTab } = await wideSetup();
+  const zoomText = () => dom.querySelector('.blue-diagram-zoom-val')!.textContent;
+  const act = (name: 'in' | 'out') => {
+    [...dom.querySelectorAll<HTMLButtonElement>('.blue-diagram-zoom button')]
+      .find(button => button.dataset.act === name)!.click();
+  };
+  expect(zoomText()).toBe('5%');
+  act('in');
+  expect(zoomText()).toBe('6%');
+  // 同一标签内只改图表源码：保留手动调好的比例。
+  host.setMarkdown(md.replace('A-->B', 'A-->C'));
+  sizePreview(dom);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(zoomText()).toBe('6%');
+  // 切换到别的标签再载入：回到适宽。
+  switchTab();
+  host.setMarkdown(md);
+  sizePreview(dom);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(zoomText()).toBe('5%');
+  // 同一标签内整篇重置：也回到适宽。
+  act('in');
+  expect(zoomText()).toBe('6%');
+  host.replaceMarkdownUndoable(md);
+  sizePreview(dom);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(zoomText()).toBe('5%');
+});
+
+// 准备可拖拽平移的预览区：在内部子元素上按下才视为拖图内容，并记录指针捕获调用。
+function panEnv() {
+  const ctx = setup();
+  const preview = ctx.dom.querySelector<HTMLElement>('.blue-diagram')!;
+  const target = document.createElement('span');
+  preview.appendChild(target);
+  const captured = new Set<number>();
+  const setPointerCapture = vi.fn((id: number) => { captured.add(id); });
+  const releasePointerCapture = vi.fn((id: number) => { captured.delete(id); });
+  const hasPointerCapture = vi.fn((id: number) => captured.has(id));
+  Object.assign(preview, { setPointerCapture, releasePointerCapture, hasPointerCapture });
+  const pointer = (type: string, on: Element, init: PointerEventInit = {}) => on.dispatchEvent(
+    new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, clientX: 100, clientY: 100, ...init }));
+  const click = (init: MouseEventInit = {}) => preview.dispatchEvent(
+    new MouseEvent('click', { bubbles: true, clientX: 100, clientY: 100, ...init }));
+  return { ...ctx, preview, target, captured, setPointerCapture, releasePointerCapture, hasPointerCapture, pointer, click };
+}
+
+it('拖拽超过 5px 松手后的 click 被吞掉不进入编辑，再次单击正常进入；不同 pointerId 的事件被忽略', () => {
+  const env = panEnv();
+  const { preview, target, pre, pointer, click } = env;
+  pointer('pointerdown', target, { pointerId: 7 });
+  // 其它指针的移动与松手不影响当前拖拽。
+  pointer('pointermove', preview, { pointerId: 8, clientX: 140 });
+  expect(env.setPointerCapture).not.toHaveBeenCalled();
+  pointer('pointermove', preview, { pointerId: 7, clientX: 140 });
+  expect(env.setPointerCapture).toHaveBeenCalledWith(7);
+  pointer('pointerup', preview, { pointerId: 8, clientX: 140 });
+  expect(env.releasePointerCapture).not.toHaveBeenCalled();
+  pointer('pointerup', preview, { pointerId: 7, clientX: 140 });
+  expect(env.releasePointerCapture).toHaveBeenCalledWith(7);
+  // 松手后补发的 lostpointercapture 不能清掉刚设置的 click 抑制。
+  pointer('lostpointercapture', preview, { pointerId: 7 });
+  click();
+  expect(pre.hidden).toBe(true);
+  // 新的一次普通单击仍正常进入源码编辑。
+  pointer('pointerdown', target, { pointerId: 7 });
+  click();
+  expect(pre.hidden).toBe(false);
+});
+
+it.each(['pointercancel', 'lostpointercapture'] as const)(
+  '拖拽中触发 %s 会结束拖拽并释放捕获，之后普通单击仍可进入源码编辑', async cancel => {
+    const env = panEnv();
+    const { preview, target, pre, pointer, click } = env;
+    pointer('pointerdown', target);
+    pointer('pointermove', preview, { clientX: 140 });
+    expect(env.setPointerCapture).toHaveBeenCalledWith(1);
+    pointer(cancel, preview);
+    expect(env.releasePointerCapture).toHaveBeenCalledWith(1);
+    click();
+    expect(pre.hidden).toBe(false);
+  });
+
+it('拖拽中窗口失焦会结束拖拽并释放捕获，不残留按下状态', () => {
+  const env = panEnv();
+  const { preview, target, pre, pointer, click } = env;
+  pointer('pointerdown', target);
+  pointer('pointermove', preview, { clientX: 140 });
+  expect(env.setPointerCapture).toHaveBeenCalledWith(1);
+  window.dispatchEvent(new Event('blur'));
+  expect(env.releasePointerCapture).toHaveBeenCalledWith(1);
+  // 失焦收尾不会触发 click 抑制，回到窗口后的普通单击直接进入编辑。
+  click();
+  expect(pre.hidden).toBe(false);
+  // 已结束的拖拽收不到后续 pointerup，也不会抛错或改变状态。
+  expect(() => pointer('pointerup', preview)).not.toThrow();
+});
+
+it('图表头部有查看大图与导出 PNG 按钮，不放进预览区，随渲染完成显隐', async () => {
+  const { dom, pre, editor, render } = setup();
+  let finish!: (result: engine.DiagramResult) => void;
+  render.mockImplementationOnce(() => new Promise(done => { finish = done; }));
+  const head = dom.querySelector('.code-block-head')!;
+  const actions = head.querySelector<HTMLElement>('.blue-diagram-actions')!;
+  expect(actions).toBeTruthy();
+  // 按钮在头部，不在预览区，也不复用缩放控件的 data-act。
+  expect(dom.querySelector('.blue-diagram')!.querySelector('.blue-diagram-actions')).toBeNull();
+  const buttons = [...actions.querySelectorAll<HTMLButtonElement>('button')];
+  expect(buttons).toHaveLength(2);
+  expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['查看大图', '导出 PNG']);
+  expect(buttons[0].title).toBe('查看大图（可导出 SVG / PNG）');
+  expect(buttons[1].title).toBe('导出 PNG');
+  expect(buttons[0].querySelector('svg')).toBeTruthy();
+  expect(buttons[1].querySelector('svg')).toBeTruthy();
+  expect(buttons.every(button => !button.dataset.act)).toBe(true);
+  expect(dom.querySelectorAll('.blue-diagram-zoom [data-act]')).toHaveLength(3);
+  // 按钮阻止 mousedown 抢焦点。
+  const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  buttons[0].dispatchEvent(down);
+  expect(down.defaultPrevented).toBe(true);
+  const downExport = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  buttons[1].dispatchEvent(downExport);
+  expect(downExport.defaultPrevented).toBe(true);
+  // 渲染尚未完成时与缩放控件一起隐藏。
+  expect(actions.classList.contains('hidden')).toBe(true);
+  expect(dom.querySelector('.blue-diagram-zoom')!.classList.contains('hidden')).toBe(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(actions.classList.contains('hidden')).toBe(true);
+  finish({ ok: true, frame });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(actions.classList.contains('hidden')).toBe(false);
+  expect(pre.hidden).toBe(true);
+  // 出错但保留旧图时按钮仍可用。
+  render.mockResolvedValueOnce({ ok: false, reason: 'syntax', message: '写法有误' });
+  editor.commands.insertContent('错');
+  await vi.advanceTimersByTimeAsync(260);
+  expect(actions.classList.contains('hidden')).toBe(false);
+});
+
+it('点查看大图用导出优先级重取干净帧并带主题底色打开弹窗，不进入编辑', async () => {
+  const { dom, pre, editor, render, changeTheme, onToast } = setup();
+  changeTheme({ background: '#182740' });
+  await vi.advanceTimersByTimeAsync(0);
+  const actions = dom.querySelector<HTMLElement>('.blue-diagram-actions')!;
+  const [viewButton] = [...actions.querySelectorAll<HTMLButtonElement>('button')];
+  render.mockClear();
+  const open = vi.spyOn(viewer, 'openDiagramViewer').mockReturnValue(true);
+  const docBefore = editor.state.doc;
+  const selectionBefore = editor.state.selection;
+  viewButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render).toHaveBeenCalledWith('flowchart LR\n A-->B\n', expect.objectContaining({
+    priority: 'export', theme: expect.objectContaining({ variables: { background: '#182740' } }),
+  }));
+  expect(open).toHaveBeenCalledTimes(1);
+  const arg = open.mock.calls[0][0];
+  expect(arg.frame).toBe(frame);
+  expect(arg.bgColor).toBe('#182740');
+  expect(arg.owner).toBeTruthy();
+  expect(pre.hidden).toBe(true);
+  expect(editor.state.doc).toBe(docBefore);
+  expect(editor.state.selection.eq(selectionBefore)).toBe(true);
+  // 取帧失败时给出提示且不打开弹窗。
+  open.mockClear();
+  render.mockResolvedValueOnce({ ok: false, reason: 'syntax', message: '写法有误' });
+  viewButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(open).not.toHaveBeenCalled();
+  expect(onToast).toHaveBeenLastCalledWith('图表暂时无法预览，请稍后重试');
+  expect(pre.hidden).toBe(true);
+});
+
+it('点导出 PNG 调用保存服务，通过 onToast 提示结果并防止连点', async () => {
+  const { dom, pre, render, changeTheme, onToast } = setup();
+  changeTheme({ background: '#182740' });
+  await vi.advanceTimersByTimeAsync(0);
+  const actions = dom.querySelector<HTMLElement>('.blue-diagram-actions')!;
+  const exportButton = actions.querySelectorAll<HTMLButtonElement>('button')[1];
+  let finish!: (value: 'saved' | 'cancelled') => void;
+  const save = vi.spyOn(diagramExport, 'saveDiagramFile').mockImplementation(
+    () => new Promise<'saved' | 'cancelled'>(done => { finish = done; }));
+  render.mockClear();
+  exportButton.click();
+  exportButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render).toHaveBeenCalledWith('flowchart LR\n A-->B\n', expect.objectContaining({ priority: 'export' }));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith('png', frame, '#182740');
+  expect(exportButton.disabled).toBe(true);
+  expect(pre.hidden).toBe(true);
+  finish('saved');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onToast).toHaveBeenLastCalledWith('PNG 图片已保存');
+  expect(exportButton.disabled).toBe(false);
+  expect(dom.querySelector<HTMLElement>('.blue-diagram-status')!.textContent).toBe('');
+  save.mockResolvedValueOnce('cancelled');
+  exportButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onToast).toHaveBeenLastCalledWith('已取消导出');
+  save.mockRejectedValueOnce(new Error('文件名需要以 .png 结尾，请加上扩展名后重试'));
+  exportButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onToast).toHaveBeenLastCalledWith('文件名需要以 .png 结尾，请加上扩展名后重试');
+  expect(exportButton.disabled).toBe(false);
+});
+
+it('导出 PNG 取帧期间切到其它标签或内容变化后放弃保存，绝不弹出旧图的保存框', async () => {
+  // 切换标签 / 重新载入文档后旧图表块被销毁或暂停，迟到的取帧结果不能再打开保存对话框。
+  {
+    const { dom, render, switchTab } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    const exportButton = dom.querySelector<HTMLElement>('.blue-diagram-actions')!
+      .querySelectorAll<HTMLButtonElement>('button')[1];
+    let finish!: (result: engine.DiagramResult) => void;
+    render.mockImplementationOnce(() => new Promise(done => { finish = done; }));
+    const save = vi.spyOn(diagramExport, 'saveDiagramFile').mockResolvedValue('saved');
+    exportButton.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).not.toHaveBeenCalled();
+    switchTab();
+    host.setMarkdown(md);
+    await vi.advanceTimersByTimeAsync(0);
+    finish({ ok: true, frame });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).not.toHaveBeenCalled();
+    expect(exportButton.disabled).toBe(false);
+    host.destroy();
+  }
+  // 同一标签内改动了图表源码：旧帧取回时源码已经变化，同样放弃保存。
+  {
+    const { dom, editor, render } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    const exportButton = dom.querySelector<HTMLElement>('.blue-diagram-actions')!
+      .querySelectorAll<HTMLButtonElement>('button')[1];
+    let finish!: (result: engine.DiagramResult) => void;
+    render.mockImplementationOnce(() => new Promise(done => { finish = done; }));
+    const save = vi.spyOn(diagramExport, 'saveDiagramFile').mockResolvedValue('saved');
+    exportButton.click();
+    await vi.advanceTimersByTimeAsync(0);
+    editor.commands.insertContent(' %% 新注释');
+    await vi.advanceTimersByTimeAsync(300);
+    finish({ ok: true, frame });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).not.toHaveBeenCalled();
+    expect(exportButton.disabled).toBe(false);
+  }
+});
+
+it('未接入 onToast 时在图表状态栏短暂显示导出结果，3 秒后清空', async () => {
+  const { dom, render } = setup(md, false);
+  await vi.advanceTimersByTimeAsync(0);
+  const actions = dom.querySelector<HTMLElement>('.blue-diagram-actions')!;
+  const exportButton = actions.querySelectorAll<HTMLButtonElement>('button')[1];
+  const status = dom.querySelector<HTMLElement>('.blue-diagram-status')!;
+  const save = vi.spyOn(diagramExport, 'saveDiagramFile').mockResolvedValueOnce('saved');
+  exportButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render).toHaveBeenCalled();
+  expect(save).toHaveBeenCalledWith('png', frame, undefined);
+  expect(status.textContent).toBe('PNG 图片已保存');
+  await vi.advanceTimersByTimeAsync(2999);
+  expect(status.textContent).toBe('PNG 图片已保存');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(status.textContent).toBe('');
+  save.mockResolvedValueOnce('cancelled');
+  exportButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(status.textContent).toBe('已取消导出');
+  save.mockRejectedValueOnce(new Error('文件名需要以 .png 结尾，请加上扩展名后重试'));
+  exportButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(status.textContent).toBe('文件名需要以 .png 结尾，请加上扩展名后重试');
+});
+
+it('暂停或销毁时关闭自己打开的大图弹窗，并清理新增按钮和事件', async () => {
+  const { dom, render } = setup();
+  await vi.advanceTimersByTimeAsync(0);
+  const actions = dom.querySelector<HTMLElement>('.blue-diagram-actions')!;
+  const viewButton = actions.querySelector<HTMLButtonElement>('button')!;
+  const open = vi.spyOn(viewer, 'openDiagramViewer').mockReturnValue(true);
+  const close = vi.spyOn(viewer, 'closeDiagramViewerIfOwner').mockImplementation(() => {});
+  viewButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(open).toHaveBeenCalledTimes(1);
+  const owner = open.mock.calls[0][0].owner;
+  expect(owner).toBeTruthy();
+  close.mockClear();
+  host.pauseDiagrams();
+  expect(close).toHaveBeenCalledWith(owner);
+  close.mockClear();
+  host.destroy();
+  expect(close).toHaveBeenCalledWith(owner);
+  expect(dom.querySelector('.blue-diagram-actions')).toBeNull();
+  expect(dom.querySelector('[data-blue-diagram]')).toBeNull();
+  expect(actions.onmousedown).toBeNull();
+  expect(viewButton.onclick).toBeNull();
+  render.mockClear();
+  viewButton.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledTimes(1);
 });

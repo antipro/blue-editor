@@ -182,7 +182,8 @@ describe('Typora 带空格本地图片路径兼容', () => {
       '',
       '![中文](./图片/我的 截图.png)',
     ].join('\n\n'));
-    expect([...view.dom.querySelectorAll('img')].map(img => img.getAttribute('src'))).toEqual([
+    // 行内图片的 DOM 里会带 ProseMirror-separator 占位 img，按 src 过滤掉。
+    expect([...view.dom.querySelectorAll('img[src]')].map(img => img.getAttribute('src'))).toEqual([
       '/Users/alice/Library/Application Support/a.png',
       'C:\\Users\\alice\\My Pictures\\a.png',
       '/Users/alice/Library/Application Support/typora-user-images/a.png',

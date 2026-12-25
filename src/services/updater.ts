@@ -35,7 +35,7 @@ export interface UpdateProgress {
   text: string;
 }
 
-const RELEASES_URL = 'https://github.com/antipro/blue-editor/releases';
+export const RELEASES_URL = 'https://github.com/antipro/blue-editor/releases';
 
 /** 原生版本读取失败时，与浏览器预览一样使用本次构建的版本。 */
 export function getUpdateVersion(): Promise<string> {

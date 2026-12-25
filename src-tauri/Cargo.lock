@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "blue-editor"
-version = "1.9.7"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "block2",

@@ -96,7 +96,11 @@ const images = ['![图](123)', '![001](001)', '![图](0)', '![图](false)', '![t
 it('R1 图片地址、说明和链接地址始终按字符串读取', () => {
   const editor = roundTrip([...images, '[数字](001) [布尔](false)'].join('\n\n'));
   const { doc } = editor.state;
-  expect(images.map((_, i) => [doc.child(i + 1).attrs.alt, doc.child(i + 1).attrs.src])).toEqual([
+  // 行内图片各自独占一个段落。
+  expect(images.map((_, i) => {
+    const image = doc.child(i + 1).firstChild!;
+    return [image.attrs.alt, image.attrs.src];
+  })).toEqual([
     ['图', '123'], ['001', '001'], ['图', '0'], ['图', 'false'], ['true', '1.5'], ['0', 'true'],
   ]);
   expect(doc.lastChild!.firstChild!.marks[0].attrs.href).toBe('001');

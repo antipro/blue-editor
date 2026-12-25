@@ -1,6 +1,6 @@
 // 在线更新弹窗：自动更新通道、手动下载兜底与启动静默检查
 
-import { openProjectRepo, PROJECT_REPO_URL } from './projectShare';
+import { openProjectRepo } from './projectShare';
 import { bridge, isTauri, type AppSettings } from '../services/bridge';
 import { markdownToCleanHtml } from '../services/markdown';
 import {
@@ -10,6 +10,7 @@ import {
   installAutoUpdate,
   onManualDownloadProgress,
   relaunchApp,
+  RELEASES_URL,
   formatAssetSize,
   formatUpdateNotesFallback,
   isPlaceholderReleaseNotes,
@@ -220,7 +221,7 @@ export async function openUpdateDialog(force = true): Promise<void> {
       releaseName: '',
       releaseNotes: '',
       publishedAt: '',
-      htmlUrl: `${PROJECT_REPO_URL}/releases`,
+      htmlUrl: RELEASES_URL,
     },
     true
   );
@@ -249,7 +250,7 @@ export async function openUpdateDialog(force = true): Promise<void> {
       releaseName: '',
       releaseNotes: '检查更新时出现问题，请稍后重试。',
       publishedAt: '',
-      htmlUrl: `${PROJECT_REPO_URL}/releases`,
+      htmlUrl: RELEASES_URL,
     });
   }
 }

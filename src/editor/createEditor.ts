@@ -19,6 +19,8 @@ import TaskItem from '@tiptap/extension-task-item';
 import {
   Callout,
   EnhancedCodeBlock,
+  EnhancedHeading,
+  HtmlAlignRegion,
   MathBlock,
   MathInline,
   LineBreakDisplay,
@@ -27,6 +29,7 @@ import {
   ResizableImage,
   refreshEditorImages,
   SmartClipboard,
+  codeBlockImageBlockedEvent,
 } from './extensions';
 import { inTableCell } from './mermaidInsert';
 import { isMermaidLanguage } from '../services/mermaid';
@@ -329,11 +332,14 @@ export function createBlueEditor(opts: EditorHostOptions) {
     extensions: [
       StarterKit.configure({
         codeBlock: false,
+        heading: false,
       }),
+      EnhancedHeading,
       EnhancedCodeBlock.configure({
         getTabId: opts.getTabId,
         getGeneration: () => documentGeneration,
         diagramsPaused: () => loading || paused,
+        onToast: opts.onToast,
         registerDiagram(dom, block, switched) {
           if (switched && !loading && !paused) diagramSwitched = true;
           diagramViews.set(dom, block);
@@ -416,13 +422,15 @@ export function createBlueEditor(opts: EditorHostOptions) {
           };
         },
       }).configure({
-        inline: false,
+        // 行内图片：连续徽章/小图能留在同一段落横排，正文大图仍独占一行并可拖拽调宽。
+        inline: true,
         allowBase64: true,
         getDocPath: opts.getDocPath,
       }),
       MathInline,
       MathBlock,
       LineBreakDisplay.configure({ getSoftLineBreaks: opts.getSoftLineBreaks }),
+      HtmlAlignRegion,
       RawHtmlBlock.configure({
         getSoftLineBreaks: opts.getSoftLineBreaks,
         getDocPath: opts.getDocPath,
@@ -437,6 +445,12 @@ export function createBlueEditor(opts: EditorHostOptions) {
     ],
     editorProps: {
       handleDOMEvents: {
+        keydown(_view, event) {
+          // 输入法组词期间的按键（部分浏览器只给出 keyCode 229）可能先于 view.composing 更新到达。
+          // 返回 true 只让 ProseMirror 跳过自己的键盘命令派发（不会自动 preventDefault），
+          // 避免 joinBackward 等键位把光标所在的非首段标题并入前文，同时保留输入法默认行为。
+          return event.isComposing || event.keyCode === 229;
+        },
         mousedown(_view, event) {
           // 中键或 Ctrl/Cmd 点击链接：只拦住浏览器默认动作，真正打开放在 click/auxclick，避免重复触发。
           if (event.button !== 1 && !((event.ctrlKey || event.metaKey) && event.button === 0)) return false;
@@ -486,7 +500,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
         },
       },
       handleKeyDown(_view, event) {
-        if (event.isComposing || event.keyCode === 229) return false;
+        // 输入法组词期间的按键已在 handleDOMEvents.keydown 中跳过整个 ProseMirror 按键派发。
         if (slashCtrl?.handleKeyDown(event)) return true;
         // 代码块内按 Tab 插入两个空格，不再切走焦点
         if (event.key === 'Tab' && editor.isActive('codeBlock')) {
@@ -601,6 +615,8 @@ export function createBlueEditor(opts: EditorHostOptions) {
   editor.view.dom.addEventListener('compositionend', compositionEnd, true);
   const onDiagramToast = () => opts.onToast('请把光标移到正文再插入');
   editor.view.dom.addEventListener('blue-diagram-insert-failed', onDiagramToast);
+  const onCodeBlockImageBlocked = () => opts.onToast('当前段落包含图片，不能直接转为代码块，请另起一段后再试');
+  editor.view.dom.addEventListener(codeBlockImageBlockedEvent, onCodeBlockImageBlocked);
   editor.registerPlugin(imageAnchors);
   editor.registerPlugin(new Plugin({
     filterTransaction(tr, state) {
@@ -667,8 +683,14 @@ export function createBlueEditor(opts: EditorHostOptions) {
   opts.scrollContainer.addEventListener('wheel', onScrollContainerWheel, { passive: true });
   opts.scrollContainer.addEventListener('pointerdown', cancelScroll);
 
+  // 文档可能以原子块（原始 HTML、图片等）开头，Selection.atStart 会变成选中它的 NodeSelection，
+  // 在空块上渲染出一条细蓝框。用 textOnly 查找把光标放进第一个文本块。
+  function startTextSelection(doc: PMNode): Selection {
+    return Selection.findFrom(doc.resolve(0), 1, true) ?? Selection.atStart(doc);
+  }
+
   function resetView(doc: PMNode) {
-    const fresh = EditorState.create({ doc, selection: Selection.atStart(doc), plugins: editor.state.plugins });
+    const fresh = EditorState.create({ doc, selection: startTextSelection(doc), plugins: editor.state.plugins });
     editor.view.updateState(fresh);
     // 失焦切稿时 ProseMirror 不会改写浏览器原生选区，主动清掉残留高亮避免带进新文档
     const domSel = !editor.view.hasFocus() ? window.getSelection() : null;
@@ -772,7 +794,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
         // 单独记录这一次整篇替换，不和前后紧挨着的输入合并。
         const tr = closeHistory(editor.state.tr).setTime(0);
         tr.replaceWith(0, tr.doc.content.size, doc.content);
-        tr.setSelection(Selection.atStart(tr.doc));
+        tr.setSelection(startTextSelection(tr.doc));
         editor.view.dispatch(tr);
       } finally {
         endDocumentLoad(true);
@@ -839,6 +861,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
       for (const name of inputEvents) editor.view.dom.removeEventListener(name, captureInput, true);
       editor.view.dom.removeEventListener('compositionend', compositionEnd, true);
       editor.view.dom.removeEventListener('blue-diagram-insert-failed', onDiagramToast);
+      editor.view.dom.removeEventListener(codeBlockImageBlockedEvent, onCodeBlockImageBlocked);
       editor.destroy();
     },
   };

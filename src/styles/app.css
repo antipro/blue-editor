@@ -1060,9 +1060,12 @@ body.is-resizing-col {
   overflow-y: auto;
   padding: 28px min(5%, 32px);
   overflow-wrap: anywhere;
+  background: var(--ui-sheet);
+  color: var(--ui-text);
   font-family: var(--font-editor, var(--font-body));
   font-size: var(--editor-font-size, 15.5px);
   line-height: var(--editor-line-height, 1.82);
+  letter-spacing: var(--body-tracking, normal);
 }
 
 .split-preview img {
@@ -1106,17 +1109,19 @@ body.is-resizing-col {
 
 .split-preview pre {
   max-width: 100%;
+  margin: 1.1em 0;
+  padding: 12px 16px;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-code-bg);
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: calc(var(--editor-font-size, 15.5px) * 0.87);
   line-height: 1.65;
 }
 
-.split-preview code {
-  font-size: 0.88em;
-}
-
 .split-preview pre code {
+  background: transparent;
+  padding: 0;
   font-size: inherit;
 }
 
@@ -1131,17 +1136,18 @@ body.is-resizing-col {
   letter-spacing: var(--body-tracking, normal);
 }
 
-.ProseMirror > p { margin-block: var(--paragraph-gap); }
+:is(.ProseMirror, .split-preview) > p { margin-block: var(--paragraph-gap); }
 
-.ProseMirror :where(h1, h2, h3, h4, h5, h6) {
+:is(.ProseMirror, .split-preview) :where(h1, h2, h3, h4, h5, h6) {
   color: var(--ui-heading, var(--ui-text));
+  font-weight: 700;
   line-height: 1.42;
   margin: 1.25em 0 0.45em;
   text-wrap: balance;
 }
 
-.ProseMirror :where(h1) { font-size: 1.92em; line-height: 1.3; letter-spacing: -0.02em; }
-.ProseMirror > h1:first-child {
+:is(.ProseMirror, .split-preview) :where(h1) { font-size: 1.92em; line-height: 1.3; letter-spacing: -0.02em; }
+:is(.ProseMirror, .split-preview) > h1:first-child {
   font-family: var(--font-title, inherit);
   font-size: var(--article-title);
   font-weight: var(--title-weight, 700);
@@ -1149,12 +1155,12 @@ body.is-resizing-col {
   margin-bottom: 0.62em;
   letter-spacing: var(--title-tracking, -.025em);
 }
-.ProseMirror :where(h2) { font-size: 1.53em; margin-top: 1.72em; letter-spacing: -0.01em; }
-.ProseMirror :where(h3) { font-size: 1.22em; margin-top: 1.38em; }
-.ProseMirror :where(h4) { font-size: 1.09em; }
-.ProseMirror :where(h5, h6) { font-size: 1em; }
-.ProseMirror > :first-child { margin-top: 0; }
-.ProseMirror > :is(h1, h2, h3, h4) + p { margin-top: 0; }
+:is(.ProseMirror, .split-preview) :where(h2) { font-size: 1.53em; margin-top: 1.72em; letter-spacing: -0.01em; }
+:is(.ProseMirror, .split-preview) :where(h3) { font-size: 1.22em; margin-top: 1.38em; }
+:is(.ProseMirror, .split-preview) :where(h4) { font-size: 1.09em; }
+:is(.ProseMirror, .split-preview) :where(h5, h6) { font-size: 1em; }
+:is(.ProseMirror, .split-preview) > :first-child { margin-top: 0; }
+:is(.ProseMirror, .split-preview) > :is(h1, h2, h3, h4) + p { margin-top: 0; }
 
 .ProseMirror p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
@@ -1164,13 +1170,13 @@ body.is-resizing-col {
   pointer-events: none;
 }
 
-.ProseMirror a {
+:is(.ProseMirror, .split-preview) :where(a) {
   color: var(--ui-accent);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
-.ProseMirror code {
+:is(.ProseMirror, .split-preview) :where(code) {
   font-family: var(--font-mono);
   font-size: 0.88em;
   background: var(--ui-code-bg);
@@ -1203,7 +1209,7 @@ body.is-resizing-col {
   :is(.ProseMirror, .split-preview) blockquote { border-left-color: CanvasText; }
 }
 
-.ProseMirror hr {
+:is(.ProseMirror, .split-preview) :where(hr) {
   border: 0;
   height: 8px;
   margin: 2em auto;
@@ -1212,33 +1218,56 @@ body.is-resizing-col {
     linear-gradient(90deg, transparent, var(--ui-border2) 44%, transparent 44% 56%, var(--ui-border2) 56%, transparent) center / 100% 1px no-repeat;
 }
 
-.ProseMirror ul,
-.ProseMirror ol {
+:is(.ProseMirror, .split-preview) :where(ul, ol) {
   padding-left: 1.55em;
 }
 
-.ProseMirror li {
+:is(.ProseMirror, .split-preview) :where(li) {
   margin: 0.25em 0;
 }
 
-.ProseMirror li > p {
+:is(.ProseMirror, .split-preview) :where(li > p) {
   margin: 0.2em 0;
 }
 
-/* 任务清单：自绘圆角复选框 */
-.ProseMirror ul[data-type="taskList"] {
+.split-preview :where(details) {
+  margin: 0.9em 0;
+  padding: 2px 13px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-panel);
+}
+
+.split-preview :where(summary) {
+  padding: 8px 0;
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+
+.split-preview :where(summary):hover {
+  color: var(--ui-accent);
+}
+
+.split-preview :where(details[open] > summary) {
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--ui-border);
+}
+
+/* 任务清单：自绘圆角复选框（编辑区与分屏预览共享） */
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] {
   list-style: none;
   padding-left: 0.2em;
 }
 
-.ProseMirror ul[data-type="taskList"] li {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li {
   display: flex;
   align-items: flex-start;
   gap: 9px;
   margin: 0.38em 0;
 }
 
-.ProseMirror ul[data-type="taskList"] li > label {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > label {
   height: 1lh;
   user-select: none;
   flex-shrink: 0;
@@ -1247,7 +1276,7 @@ body.is-resizing-col {
   cursor: pointer;
 }
 
-.ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"] {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > label input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
   position: relative;
@@ -1260,14 +1289,15 @@ body.is-resizing-col {
   border-radius: 4.5px;
   background: var(--ui-input-bg);
   cursor: pointer;
+  opacity: 1;
   transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]:hover {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > label input[type="checkbox"]:not(:disabled):hover {
   border-color: var(--ui-accent);
 }
 
-.ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]::before {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > label input[type="checkbox"]::before {
   content: '';
   width: 10px;
   height: 10px;
@@ -1278,24 +1308,36 @@ body.is-resizing-col {
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > label input[type="checkbox"]:checked {
   background-color: var(--ui-accent);
   border-color: var(--ui-accent);
 }
 
-.ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]:checked::before {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > label input[type="checkbox"]:checked::before {
   transform: scale(1);
 }
 
-.ProseMirror ul[data-type="taskList"] li > div {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > div {
   flex: 1;
+  min-width: 0;
 }
 
-.ProseMirror ul[data-type="taskList"] li > div > p {
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > div > p,
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li > div > .task-body > p {
   margin: 0;
 }
 
-.ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div {
+/* 分屏预览是只读视图，复选框与标签不显示手型光标（放在通用规则之后覆盖 pointer） */
+.split-preview ul[data-type="taskList"] > li > label,
+.split-preview ul[data-type="taskList"] > li > label input[type="checkbox"] {
+  cursor: default;
+}
+
+/* 完成态只划掉当前任务自己的正文：分屏用 .task-body，编辑区直接命中 div 下的段落等正文子节点，
+   嵌套的 ul/ol、引用块、代码块、表格等块级容器留在划线范围外，未完成的子任务和引用块内容不会被一起划线；
+   编辑区的代码块、表格、提示框等由 TipTap 节点视图包成 div，所以也一并排除 div */
+:is(.ProseMirror, .split-preview) ul[data-type="taskList"] > li[data-checked="true"] > div > .task-body,
+.ProseMirror ul[data-type="taskList"] > li[data-checked="true"] > div > :not(ul):not(ol):not(blockquote):not(pre):not(table):not(hr):not(details):not(figure):not(div) {
   text-decoration: line-through 1px color-mix(in srgb, currentColor 44%, transparent);
   color: var(--ui-muted);
 }
@@ -1438,6 +1480,12 @@ body.is-resizing-col {
     opacity: 0;
     translate: 0 2px;
   }
+
+  /* 图表块的复制与编辑并列常显，普通代码块维持悬停浮现 */
+  .code-block-wrap[data-blue-diagram] .code-copy-btn {
+    opacity: 1;
+    translate: none;
+  }
 }
 
 .code-copy-btn:hover {
@@ -1462,6 +1510,7 @@ body.is-resizing-col {
 
 /* 编辑器与分屏都按图的自然尺寸显示，宽图只在图内滚动。 */
 .blue-diagram {
+  position: relative;
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
@@ -1502,7 +1551,7 @@ body.is-resizing-col {
 .code-block-wrap > .blue-diagram:empty { min-height: 112px; }
 .code-block-wrap[data-blue-diagram] .code-lang-wrap { margin-right: auto; }
 .code-block-wrap[data-blue-diagram] .code-block-head { flex-wrap: wrap; gap: 6px; }
-.blue-diagram-toggle, .blue-diagram-status button {
+.blue-diagram-toggle, .blue-diagram-status button, .blue-diagram-zoom button {
   color: var(--ui-accent);
   background: transparent;
   border: 0;
@@ -1512,7 +1561,29 @@ body.is-resizing-col {
   font-size: 13px;
   cursor: pointer;
 }
-.blue-diagram-toggle:hover, .blue-diagram-status button:hover { background: var(--ui-hover); }
+.blue-diagram-toggle:hover, .blue-diagram-status button:hover, .blue-diagram-zoom button:hover { background: var(--ui-hover); }
+.blue-diagram-toggle, .blue-diagram-zoom button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 图表缩放控件：适宽 + 手动档位，手动档支持拖拽平移查看 */
+.blue-diagram-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.blue-diagram-zoom-val {
+  min-width: 38px;
+  padding: 0 2px;
+  text-align: center;
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.blue-diagram-zoom .blue-diagram-fit { color: var(--ui-muted); }
+.blue-diagram-zoom .blue-diagram-fit.is-fit { color: var(--ui-accent); }
 .code-block-wrap[data-blue-diagram] button:focus-visible,
 .blue-diagram:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .blue-diagram-status {
@@ -1522,6 +1593,234 @@ body.is-resizing-col {
   font-size: 13px;
   line-height: 1.6;
   user-select: none;
+}
+
+/* 图表块头部：查看大图与导出 PNG 紧凑图标组，与缩放控件同排 */
+.blue-diagram-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.blue-diagram-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: var(--ui-radius-xs);
+  background: transparent;
+  color: var(--ui-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.blue-diagram-actions button:hover:not(:disabled) { background: var(--ui-hover); }
+.blue-diagram-actions button:disabled { opacity: 0.45; cursor: default; }
+
+/* 分屏预览图表：右上角悬停或聚焦时浮现的查看大图按钮 */
+.blue-diagram-expand {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--ui-border2);
+  border-radius: var(--ui-radius-xs);
+  background: color-mix(in srgb, var(--ui-card) 92%, transparent);
+  color: var(--ui-text2);
+  box-shadow: var(--ui-shadow-sm);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms, color 140ms, border-color 140ms;
+}
+.blue-diagram-expand::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--expand-mask) center / contain no-repeat;
+  mask: var(--expand-mask) center / contain no-repeat;
+}
+.blue-diagram:hover .blue-diagram-expand,
+.blue-diagram:focus-within .blue-diagram-expand,
+.blue-diagram-expand:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.blue-diagram-expand:hover {
+  color: var(--ui-accent);
+  border-color: var(--ui-accent);
+}
+.blue-diagram-expand:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+@media (hover: none) {
+  .blue-diagram-expand { opacity: 0.85; pointer-events: auto; }
+}
+
+/* 分屏预览图表：给右上角悬停的查看大图按钮预留专属空位，矮图不裁切按钮、不压住节点、不出竖向滚动条 */
+.split-preview .blue-diagram {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 40px 8px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.split-preview .blue-diagram > svg { flex: none; }
+.split-preview .blue-diagram > :is(pre, small) { flex: 1 1 100%; min-width: 0; }
+.split-preview .blue-diagram-expand {
+  top: 8px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+}
+
+/* ---------- Mermaid 独立大图预览弹窗 ---------- */
+.diagram-viewer-dialog {
+  width: min(92vw, 1280px);
+  height: min(88vh, 860px);
+}
+.diagram-viewer-dialog:not([open]) { display: none; }
+.diagram-viewer-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--ui-border);
+  background: color-mix(in srgb, var(--ui-panel) 45%, var(--ui-card));
+}
+.diagram-viewer-title {
+  margin: 0 auto 0 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ui-heading, var(--ui-text));
+  white-space: nowrap;
+}
+.diagram-viewer-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+}
+.diagram-viewer-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--ui-border2);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-card);
+}
+.diagram-viewer-zoom button,
+.diagram-viewer-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-radius-xs);
+  background: transparent;
+  color: var(--ui-text2);
+  cursor: pointer;
+  transition: color 140ms, background 140ms, border-color 140ms;
+}
+.diagram-viewer-zoom button:hover,
+.diagram-viewer-close:hover {
+  color: var(--ui-accent);
+  background: var(--ui-hover);
+}
+.diagram-viewer-zoom button.is-fit { color: var(--ui-accent); }
+.diagram-viewer-zoom-val {
+  min-width: 44px;
+  padding: 0 2px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-muted);
+}
+.diagram-viewer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.diagram-viewer-export {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-border2);
+  border-radius: var(--ui-radius-xs);
+  background: var(--ui-card);
+  color: var(--ui-text);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  box-shadow: var(--ui-shadow-sm);
+  cursor: pointer;
+  transition: color 140ms, border-color 140ms, background 140ms;
+}
+.diagram-viewer-export:hover:not(:disabled) {
+  color: var(--ui-accent);
+  border-color: var(--ui-accent);
+  background: var(--ui-hover);
+}
+.diagram-viewer-export:disabled { opacity: 0.5; cursor: default; }
+.diagram-viewer-close {
+  flex: none;
+  border: 1px solid transparent;
+}
+.diagram-viewer-close:hover { border-color: var(--ui-border2); }
+.diagram-viewer-zoom button:focus-visible,
+.diagram-viewer-export:focus-visible,
+.diagram-viewer-close:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+.diagram-viewer-status {
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--ui-border);
+  background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-card));
+  color: var(--ui-text2);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.diagram-viewer-status:empty { display: none; }
+.diagram-viewer-status.is-error {
+  color: var(--ui-danger, #B42318);
+  background: color-mix(in srgb, var(--ui-danger, #B42318) 8%, var(--ui-card));
+}
+.diagram-viewer-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  padding: 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--ui-bg);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.diagram-viewer-stage.is-dragging { cursor: grabbing; }
+.diagram-viewer-stage:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
+.diagram-viewer-stage > svg {
+  display: block;
+  flex: none;
+  margin: auto;
+  max-width: none;
+  max-height: none;
+}
+@media (max-width: 820px) {
+  .diagram-viewer-head { padding: 8px 10px; }
+  .diagram-viewer-stage { padding: 14px; }
 }
 
 /* Callout 提示框：完全由 themes.css 的 --callout-* 驱动，适应所有内置与自定义皮肤 */
@@ -1597,6 +1896,18 @@ body.is-resizing-col {
 .math-inline *,
 .math-block * {
   pointer-events: none;
+}
+
+.split-preview :is(.math-inline, .math-block) {
+  cursor: default;
+}
+
+.split-preview .math-inline:hover {
+  background: transparent;
+}
+
+.split-preview .math-block:is(:hover, :focus-within) {
+  border-color: transparent;
 }
 
 /* 只在操作表格时提示列边界，避免行列尺寸跳动 */
@@ -1681,6 +1992,23 @@ body.is-resizing-col {
   opacity: 1;
 }
 
+/* 纯 Markdown 连续徽章/小图段落：忽略行内软换行，横向排成一行；徽章统一限高 28px、只缩不放，
+   标准 20px 小徽章保持原尺寸，正文独立大图（非 .blue-img-row 内）不受影响 */
+.ProseMirror p.blue-img-row [data-blue-soft="1"] { display: none; }
+.ProseMirror p.blue-img-row .resizable-img-wrap { margin: 0 4px; vertical-align: middle; }
+.ProseMirror p.blue-img-row .resizable-img-wrap img { width: auto; height: auto; max-height: 28px; }
+.split-preview p.blue-img-row img {
+  display: inline-block;
+  vertical-align: middle;
+  width: auto;
+  height: auto;
+  max-height: 28px;
+  margin: 0 4px 4px 0;
+}
+
+/* <div align="center"> … </div> 被空行拆开的居中区域 */
+.ProseMirror .blue-align-center { text-align: center; }
+
 /* ---------- 安全内嵌 HTML 块（README 居中徽章 / 表格 / details） ---------- */
 .raw-html-block {
   position: relative;
@@ -1688,7 +2016,9 @@ body.is-resizing-col {
   border-radius: var(--ui-radius-md);
 }
 
-.raw-html-block.ProseMirror-selectednode {
+/* 仅在编辑器聚焦时绘制选中细框：纯 HTML 原子块文档刚打开时没有文本块，
+   回退的 NodeSelection 在未聚焦状态下不该显现细蓝框。 */
+.ProseMirror-focused .raw-html-block.ProseMirror-selectednode {
   outline: 2px solid color-mix(in srgb, var(--ui-accent) 55%, transparent);
   outline-offset: 3px;
 }
@@ -3174,11 +3504,13 @@ dialog::backdrop {
   padding: 0 8px;
 }
 
-/* 预览工作台：在暗色皮肤下呈柔和深底包裹柔白纸张，清晰不刺眼 */
+/* 预览工作台：暗色皮肤下柔和深底包裹柔白纸张；原生滚动条隐藏，滚动时显示 overlay 指示条（overlayScrollbar.ts） */
 .pub-preview-stage {
   flex: 1;
+  position: relative;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: none;
   padding: 18px 20px;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-md);
@@ -3187,6 +3519,34 @@ dialog::backdrop {
   display: flex;
   justify-content: center;
   align-items: flex-start;
+}
+
+/* 隐藏原生滚动条：上面的 scrollbar-width: none 对 Firefox 同样生效，WebKit/Chromium 再隐藏 ::-webkit-scrollbar，
+   两处预览统一由 overlay 指示条显示滚动位置，左右留白保持对称 */
+@supports selector(::-webkit-scrollbar) {
+  .pub-preview-stage::-webkit-scrollbar, .aimg-stage::-webkit-scrollbar { display: none; }
+}
+
+/* overlay 指示条：挂在滚动容器的父元素上（绝对定位子元素会随内容滚走，见 overlayScrollbar.ts），
+   滚动、鼠标移入或拖动时淡入，静止 800ms 后淡出；只有可见时的滑块自身接收指针事件，不挡纸张正文 */
+.overlay-thumb-host { position: relative; }
+.overlay-thumb {
+  position: absolute;
+  width: 6px;
+  border-radius: 999px;
+  background: var(--scrollbar-thumb-hover, var(--scrollbar-thumb));
+  opacity: 0;
+  transition: opacity 240ms ease;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  z-index: 5;
+}
+.is-scrolling > .overlay-thumb { opacity: 1; pointer-events: auto; }
+
+/* 浅色皮肤的预览底色更亮，仅把预览悬浮指示条颜色略加深以提高对比度，不改动全局主题变量 */
+:where(html[data-skin="porcelain"], html[data-skin="nordic"], html[data-skin="paper"], html[data-skin="zen"], html[data-skin="editorial"], html[data-skin="swiss"]) .overlay-thumb {
+  background: color-mix(in srgb, var(--ui-text2) 72%, transparent);
 }
 
 .pub-preview {
@@ -3474,8 +3834,10 @@ dialog::backdrop {
 
 .aimg-stage {
   flex: 1;
+  position: relative;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: none;
   padding: 18px 20px 24px;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-md);
@@ -3991,12 +4353,18 @@ dialog::backdrop {
 }
 
 /* ---------- 使用说明速查弹窗 ---------- */
+/* 常见桌面屏默认 700px 高，一屏完整展示 9 张说明卡片；矮窗口按视口收缩，内部滚动、关闭按钮始终可见 */
+#help-dialog {
+  max-height: none;
+}
+
 .help-box {
-  max-height: 84vh;
+  height: min(700px, calc(100vh - 32px));
+  max-height: min(700px, calc(100vh - 32px));
 }
 
 .help-toolbar {
-  padding: 12px 16px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--ui-border);
 }
 
@@ -4048,7 +4416,7 @@ dialog::backdrop {
 }
 
 .help-body {
-  padding: 12px 16px;
+  padding: 10px 16px;
   overflow-y: auto;
   min-height: 0;
   flex: 1;
@@ -4061,17 +4429,17 @@ dialog::backdrop {
 .help-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .help-card {
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-md);
   background: var(--ui-panel);
-  padding: 11px 12px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .help-card-top {
@@ -4096,7 +4464,7 @@ dialog::backdrop {
 .help-card-desc {
   margin: 0;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--ui-text2);
   flex: 1;
 }
@@ -4140,7 +4508,7 @@ dialog::backdrop {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px;
+  padding: 8px 16px;
   border-top: 1px solid var(--ui-border);
   background: linear-gradient(var(--ui-accent-soft), var(--ui-accent-soft)), var(--ui-sheet);
   font-size: 12px;

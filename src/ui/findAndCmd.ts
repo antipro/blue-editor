@@ -5,7 +5,7 @@ import type { Editor } from '@tiptap/core';
 import { insertMermaid, MERMAID_EXAMPLE } from '../editor/mermaidInsert';
 import { LARGE_FILE_BYTES, utf8Bytes } from './largeFile';
 import { sourceMirror } from './sourceMirror';
-import { bridge, wasSettingsLoadFailed, type AppSettings } from '../services/bridge';
+import { bridge, isMac, wasSettingsLoadFailed, type AppSettings } from '../services/bridge';
 import { SKINS, getSkinMeta } from '../styles/skins';
 import { $ } from './dom';
 import { hitIndexForLine } from './tabSafety';
@@ -395,11 +395,41 @@ function captureInsertion() {
 }
 let insertAtOpening: () => void;
 
+/** 命令面板改标题级别：只在所见即所得视图生效，源码或分屏右栏源码中提示切回左侧正文 */
+function changeHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6): void {
+  if (d().isSourceMode() || activeSource()) {
+    d().showToast('请切回左侧正文后再修改标题级别');
+    return;
+  }
+  const { editor } = d().getEditorHost();
+  if (!editor || editor.isDestroyed || !editor.isEditable) return;
+  // 重复选择同一级标题保持该级别，不切换为取消标题；取消标题由单独的「转为正文段落」负责。
+  if (level === 0) editor.chain().focus().setParagraph().run();
+  else editor.chain().focus().setHeading({ level }).run();
+}
+
+/** 命令面板切换引用块：保护规则与标题命令一致，源码或分屏右栏源码中不误改左侧富文本正文 */
+function toggleBlockquoteFromPalette(): void {
+  if (d().isSourceMode() || activeSource()) {
+    d().showToast('请切回左侧正文后再切换引用块');
+    return;
+  }
+  const { editor } = d().getEditorHost();
+  if (!editor || editor.isDestroyed || !editor.isEditable) return;
+  // 与浮条一致：表格单元格内不允许切换引用块，避免保存重开后格式丢失。
+  if (editor.isActive('table')) {
+    d().showToast('表格内暂不支持切换引用块');
+    return;
+  }
+  editor.chain().focus().toggleBlockquote().run();
+}
+
 function collectCommands(): CmdEntry[] {
   const settings = d().getSettings();
   const host = d().getEditorHost();
   const editor = host.editor;
   const themeMode = getThemeMode();
+  const modKey = isMac() ? '⌘' : 'Ctrl';
   const base: CmdEntry[] = [
     { title: '一稿多发：公众号 / 知乎 / 掘金', sub: '全内联样式一键复制', kbd: 'Ctrl+Shift+C', run: () => openPublishDialog('wechat') },
     { title: '小红书 / 朋友圈金句卡片', sub: '2x 高清分享图生成器', run: () => openPublishDialog('card') },
@@ -425,6 +455,14 @@ function collectCommands(): CmdEntry[] {
     { title: '重置自定义 CSS（恢复默认外观）', sub: '清除外部主题与内联 CSS，防止写坏无法恢复', run: () => resetCustomAppearance() },
     { title: '插入 Mermaid 流程图', sub: '图表 · flowchart', run: insertAtOpening },
     { title: '中文排版一键修正', sub: '自动加空格/全角标点，支持 Ctrl+Z 撤回', kbd: 'Ctrl+Shift+T', run: () => d().runCnTypography() },
+    { title: '设为一级标题', sub: 'H1 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+1`, run: () => changeHeading(1) },
+    { title: '设为二级标题', sub: 'H2 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+2`, run: () => changeHeading(2) },
+    { title: '设为三级标题', sub: 'H3 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+3`, run: () => changeHeading(3) },
+    { title: '设为四级标题', sub: 'H4 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+4`, run: () => changeHeading(4) },
+    { title: '设为五级标题', sub: 'H5 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+5`, run: () => changeHeading(5) },
+    { title: '设为六级标题', sub: 'H6 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+6`, run: () => changeHeading(6) },
+    { title: '转为正文段落', sub: '取消标题级别，恢复普通正文样式', kbd: `${modKey}+Alt+0`, run: () => changeHeading(0) },
+    { title: '引用块', sub: '把当前段落或选中的几段话变成引用，再执行一次取消', kbd: `${modKey}+Shift+B`, run: () => toggleBlockquoteFromPalette() },
     { title: '搜索整个文件夹', sub: '在当前文件夹中查找文字', kbd: 'Ctrl+Shift+F', run: () => { d().toggleSidebar(true, false); d().switchSidebarPane('search', { persist: false, autoFocus: true, byUser: true }); } },
     {
       title: '关闭当前文件夹',
@@ -452,7 +490,7 @@ function collectCommands(): CmdEntry[] {
     { title: '重置侧栏与正文宽度', sub: '恢复默认侧栏和适中版心，退出全宽', run: () => d().resetSidebarAndEditorWidths() },
     { title: '检查在线更新', sub: '点击底部版本号也可随时检查', run: () => void openUpdateDialog(true) },
     { title: '使用说明与快捷键速查 (F1)', sub: '4 类核心功能大白话说明，关键词秒查', kbd: 'F1', run: () => openHelpDialog() },
-    { title: '复制选区为 Markdown', sub: '输出选区的精确 Markdown 源码', kbd: 'Ctrl+Alt+C', run: () => void d().copySelectionAsMarkdown() },
+    { title: '复制选区为 Markdown', sub: `输出选区的精确 Markdown 源码；仅源码模式下响应 ${modKey}+Alt+C，富文本正文里该键被代码块快捷键占用`, kbd: `源码 · ${modKey}+Alt+C`, run: () => void d().copySelectionAsMarkdown() },
     {
       title: '一键切换浅色 / 深色',
       sub: `当前偏好：${getSkinMeta(getLightSkin()).name} ↔ ${getSkinMeta(getDarkSkin()).name}`,

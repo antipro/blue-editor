@@ -931,6 +931,36 @@
     </div>
   </dialog>
 
+  <!-- 原生 <dialog>：Mermaid 图表独立大图预览与单张导出 -->
+  <dialog id="diagram-viewer-dialog" class="modal-box diagram-viewer-dialog" closedby="any" aria-label="图表预览">
+    <div class="diagram-viewer-head">
+      <h1 class="diagram-viewer-title">图表预览</h1>
+      <div class="diagram-viewer-tools">
+        <div class="diagram-viewer-zoom" role="group" aria-label="缩放图表">
+          <button type="button" class="diagram-viewer-fit" data-viewer-zoom="fit" aria-label="按窗口适宽" title="按窗口适宽">
+            <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 9V6a2 2 0 0 1 2-2h3"/><path d="M15 4h3a2 2 0 0 1 2 2v3"/><path d="M20 15v3a2 2 0 0 1-2 2h-3"/><path d="M9 20H6a2 2 0 0 1-2-2v-3"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+          </button>
+          <button type="button" data-viewer-zoom="out" aria-label="缩小图表" title="缩小图表">
+            <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8 11h6"/></svg>
+          </button>
+          <span class="diagram-viewer-zoom-val" aria-live="polite">100%</span>
+          <button type="button" data-viewer-zoom="in" aria-label="放大图表" title="放大图表">
+            <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>
+          </button>
+        </div>
+        <div class="diagram-viewer-actions" role="group" aria-label="导出图表">
+          <button type="button" class="diagram-viewer-export" data-viewer-export="svg" title="导出 SVG 矢量图">导出 SVG</button>
+          <button type="button" class="diagram-viewer-export" data-viewer-export="png" title="导出 PNG 图片">导出 PNG</button>
+        </div>
+        <button type="button" class="diagram-viewer-close" data-close-dialog="diagram-viewer-dialog" aria-label="关闭" title="关闭">
+          <svg class="ui-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="diagram-viewer-status" role="status" aria-live="polite"></div>
+    <div class="diagram-viewer-stage" tabindex="0" role="region" aria-label="图表画布，可缩放和拖动查看"></div>
+  </dialog>
+
   <!-- 原生 <dialog>：导出进度框（跟随界面皮肤） -->
   <dialog id="progress-dialog" closedby="none" aria-labelledby="prog-title">
     <div class="modal-box progress-box">

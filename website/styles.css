@@ -250,6 +250,18 @@ meter::-moz-meter-bar { background: var(--bar); border-radius: 5px }
 .package svg { color: var(--ui-accent) }
 .packages button { margin: 12px 0 0 -5px }
 .packages small { display: block; margin-top: 10px }
+.guide-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  margin-top: 28px; padding: 24px 30px;
+  background: var(--ui-sheet); border: var(--line);
+  border-radius: var(--sheet-radius); box-shadow: var(--ui-sheet-shadow);
+}
+.guide-card h3 { font-size: 1.2em }
+.guide-card p { margin: 8px 0 }
+.guide-links { display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 15px; font-weight: 500; color: var(--ui-accent) }
+.guide-links a { padding-block: 4px }
+.guide-links a:hover { text-decoration: underline; text-underline-offset: 4px }
+.guide-card .primary { flex: none; padding: 10px 22px; font-size: 15px }
 footer { gap: 24px; padding: 24px 0; font-size: var(--small); color: var(--ui-text2) }
 footer span { margin-right: auto }
 #notice { position: fixed; z-index: 1; bottom: 24px; left: 50%; transform: translateX(-50%); pointer-events: none; color: var(--ui-toast-text); background: var(--ui-toast-bg); padding: 9px 20px; border-radius: var(--ui-radius); font-size: var(--small); white-space: nowrap }
@@ -342,6 +354,9 @@ dialog textarea { width: 100%; margin-top: 12px }
   .legend { display: block }
   .legend span { margin: 0 8px }
   .packages article { padding: 20px 16px; font-size: 15px }
+  .guide-card { flex-direction: column; align-items: stretch; gap: 14px; margin-top: 24px; padding: 20px 16px; font-size: 15px }
+  .guide-links { column-gap: 18px }
+  .guide-links a { padding-block: 8px }
   footer { gap: 12px; flex-wrap: wrap }
 }
 @media(max-width:355px) {

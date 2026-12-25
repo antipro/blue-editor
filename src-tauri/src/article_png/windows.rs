@@ -298,7 +298,7 @@ fn run_capture(ctx: Rc<RenderCtx>, metrics: LayoutMetrics) {
             metrics.fallback_math_count
         );
     }
-    let (out_w, out_h) = match compute_output_size(ctx.width, metrics.height) {
+    let (out_w, out_h, out_dpr) = match compute_output_size(ctx.width, metrics.height) {
         Ok(size) => size,
         Err(e) => {
             fail(&ctx, e);
@@ -306,7 +306,7 @@ fn run_capture(ctx: Rc<RenderCtx>, metrics: LayoutMetrics) {
         }
     };
     let ceil_height = metrics.height.ceil();
-    let scale = 2.0 / metrics.dpr;
+    let scale = out_dpr / metrics.dpr;
     let params = json!({
         "format": "png",
         "fromSurface": true,

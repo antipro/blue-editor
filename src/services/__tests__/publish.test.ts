@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JSONContent } from '@tiptap/core';
 
 vi.mock('../bridge', () => ({
+  isMac: () => false,
   resolveLocalFilePath: vi.fn((src: string) => (src === './local.png' ? '/docs/local.png' : null)),
   bridge: { readImageBase64: vi.fn() },
 }));
@@ -114,7 +115,7 @@ describe('buildPlatformHtml', () => {
     expect(result.html).toContain('https://example.com');
     expect(result.html).toContain('font-size: 22px');
     expect(result.html).toContain('rgb(29, 78, 216)');
-    expect(result.html).toContain('const a = 1;<br> &nbsp;indented');
+    expect(result.html).toContain('<span style="color:#cf222e;font-weight:500">const</span> a = <span style="color:#0550ae">1</span>;<br> &nbsp;indented');
     expect(result.html).toContain('<section style="font-family:');
     expect(result.html).not.toContain('class=');
     expect(result.plain).toContain('正文 文档[1] 与 相对。');
@@ -164,21 +165,146 @@ describe('buildPlatformHtml', () => {
     }
   });
 
-  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：任务列表的完成与未完成状态在富文本和纯文本里都保留', (platform) => {
-    const { html, plain } = buildPlatformHtml('- [x] 复核\n- [ ] 复核', platform, 'blue');
-    expect(html).toContain('[x] 复核');
-    expect(html).toContain('[ ] 复核');
-    expect(plain).toContain('[x] 复核');
-    expect(plain).toContain('[ ] 复核');
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：任务列表在纯文本保留 [x]/[ ]，富文本改为无圆点的内联复选符号且不含 input/class/data-*', (platform) => {
+    const { html, plain } = buildPlatformHtml('- [x] 复核\n- [ ] 待办', platform, 'blue');
+    expect(html).toContain('☑');
+    expect(html).toContain('☐');
+    expect(html).toContain('line-through');
+    expect(html).not.toContain('[x] 复核');
+    expect(html).not.toContain('[ ] 待办');
+    expect(html).not.toContain('<input');
     expect(html).not.toContain('data-checked');
     expect(html).not.toContain('data-type="taskList"');
+    expect(html).not.toContain('class=');
+    expect(plain).toContain('[x] 复核');
+    expect(plain).toContain('[ ] 待办');
   });
 
-  it('单文件 HTML 与打印稿从 Markdown 构建时同样保留任务标记', async () => {
-    const md = '- [x] 复核\n- [ ] 复核';
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：代码块输出纯内联语法高亮（无 class），微信换行转换不破坏 span 标签', (platform) => {
+    const md = '```typescript\nconst greet = (name: string) => {\n  return name;\n};\n```';
+    const { html: lightHtml } = buildPlatformHtml(md, platform, 'blue');
+    expect(lightHtml).toContain('color:#cf222e');
+    expect(lightHtml).not.toContain('class=');
+    if (platform === 'wechat') expect(lightHtml).toContain('<br>');
+
+    const { html: darkHtml } = buildPlatformHtml(md, platform, 'tech');
+    expect(darkHtml).toContain('color:#7dd3fc');
+    expect(darkHtml).not.toContain('class=');
+  });
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：松散任务列表含嵌套子列表和后续段落，顺序不变且不生成 span > p', (platform) => {
+    const md = '- [x] **开始**\n  - [ ] 子项\n\n  后续段落';
+    const { html } = buildPlatformHtml(md, platform, 'blue');
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const li = body.querySelector('li')!;
+    // 节点顺序严格保持：首段 → 子列表 → 后续段落
+    expect([...li.children].map((el) => el.tagName)).toEqual(['P', 'UL', 'P']);
+    const text = (li.textContent || '').replace(/\s+/g, '');
+    expect(text.indexOf('开始')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('开始')).toBeLessThan(text.indexOf('子项'));
+    expect(text.indexOf('子项')).toBeLessThan(text.indexOf('后续段落'));
+    // 绝不能把块级元素塞进 span
+    expect(body.querySelector('span > p, span > div, span > pre')).toBeNull();
+    // 复选符号位于首段内与正文同行，且本身不带删除线
+    const firstP = li.querySelector('p')!;
+    const icon = [...firstP.querySelectorAll('span')].find((el) => el.textContent === '☑')!;
+    expect(icon).toBeTruthy();
+    expect(firstP.textContent).toContain('开始');
+    expect(icon.getAttribute('style') || '').not.toContain('line-through');
+    // 首段正文带完成态颜色与删除线，且与复选符号同在首段内部
+    const struck = [...firstP.querySelectorAll('span')].find((el) => (el.getAttribute('style') || '').includes('line-through'));
+    expect(struck?.textContent).toContain('开始');
+    expect(struck?.querySelector('p, div, pre')).toBeNull();
+    // 后续独立段落只在其正文上带完成态，不包裹子列表
+    const later = li.children[2] as HTMLElement;
+    const laterStruck = [...later.querySelectorAll('span')].find((el) => (el.getAttribute('style') || '').includes('line-through'));
+    expect(laterStruck?.textContent).toContain('后续段落');
+    expect(laterStruck?.querySelector('ul, ol')).toBeNull();
+    // 子项仍是未完成态
+    const sub = body.querySelector('li li')!;
+    expect(sub.textContent).toContain('☐');
+    expect(sub.textContent).toContain('子项');
+  });
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：已完成父任务含未完成子任务，划线元素不包含子列表或子任务文本', (platform) => {
+    const md = '- [x] 父任务\n  - [ ] 子任务';
+    const { html } = buildPlatformHtml(md, platform, 'blue');
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const struck = [...body.querySelectorAll<HTMLElement>('*')].filter((el) => (el.getAttribute('style') || '').includes('line-through'));
+    expect(struck.some((el) => el.textContent?.includes('父任务'))).toBe(true);
+    for (const el of struck) {
+      expect(el.textContent).not.toContain('子任务');
+      expect(el.textContent).not.toContain('☐');
+      expect(el.querySelector('ul, ol')).toBeNull();
+    }
+    expect(body.querySelector('span > ul, span > li, span > p')).toBeNull();
+    const text = (body.textContent || '').replace(/\s+/g, '');
+    expect(text.indexOf('父任务')).toBeLessThan(text.indexOf('子任务'));
+  });
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s：任务项内含链接、粗斜体与行内代码仍排版自然', (platform) => {
+    const md = '- [x] 查看 [文档](https://example.com) 和 **粗体** *斜体* `code`\n- [ ] 待办 **加粗** [链接](https://example.com/a)';
+    const { html } = buildPlatformHtml(md, platform, 'blue');
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    expect(body.querySelectorAll('li')).toHaveLength(2);
+    expect(body.querySelector('span > p, span > div, span > pre')).toBeNull();
+    const first = body.querySelector('li')!;
+    expect(first.textContent).toContain('☑');
+    expect(first.textContent).toContain('文档');
+    expect(first.textContent).toContain('粗体');
+    expect(first.textContent).toContain('斜体');
+    expect(first.querySelector('strong')?.textContent).toBe('粗体');
+    expect(first.querySelector('em')?.textContent).toBe('斜体');
+    expect(first.querySelector('code')?.textContent).toBe('code');
+    if (platform === 'wechat') {
+      expect(first.querySelector('a')).toBeNull();
+      expect(first.textContent).toContain('文档[1]');
+    } else {
+      expect(first.querySelector('a')?.getAttribute('href')).toBe('https://example.com');
+      expect(first.querySelector('a')?.textContent).toBe('文档');
+    }
+    const struck = [...first.querySelectorAll<HTMLElement>('*')].find((el) => (el.getAttribute('style') || '').includes('line-through'));
+    expect(struck?.textContent).toContain('粗体');
+    expect(struck?.textContent).toContain('斜体');
+    const second = body.querySelectorAll('li')[1];
+    expect(second.textContent).toContain('☐');
+    expect(second.querySelector('strong')?.textContent).toBe('加粗');
+    expect(second.querySelector('span[style*="line-through"]')).toBeNull();
+  });
+
+  it('公众号代码块缩进与多行字符串换行保留', () => {
+    const md = '```js\nconst s = `第一行\n  第二行`;\n  indented\n```';
+    const { html } = buildPlatformHtml(md, 'wechat', 'blue');
+    expect(html).toContain('<br>');
+    // 缩进保留为不换行空格
+    expect(html).toMatch(/&nbsp;| \u00a0/);
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const code = body.querySelector('pre > code')!;
+    // 把 <br> 还原成换行后，代码各行内容与原文逐行一致
+    const clone = code.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+    expect((clone.textContent || '').replace(/\u00a0/g, ' ').replace(/\n$/, '')).toBe('const s = `第一行\n  第二行`;\n  indented');
+    // 多行代码至少保留 2 个换行分隔
+    expect((html.match(/<br>/g) || []).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('单文件 HTML 与源码模式打印稿渲染只读复选框并输出 .hljs-* 高亮与样式', async () => {
+    const md = '- [ ] 待办事项\n- [x] 已完成事项\n\n```typescript\nconst answer = 42;\n```';
     for (const html of [await buildStandaloneHtml('文', md, null), await buildPrintHtml('文', md, null)]) {
-      expect(html).toContain('[x] 复核');
-      expect(html).toContain('[ ] 复核');
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const items = doc.querySelectorAll('ul[data-type="taskList"] > li[data-type="taskItem"]');
+      expect(items).toHaveLength(2);
+      const inputs = doc.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      expect(inputs).toHaveLength(2);
+      expect(inputs[0].hasAttribute('checked')).toBe(false);
+      expect(inputs[0].disabled).toBe(true);
+      expect(inputs[1].hasAttribute('checked')).toBe(true);
+      expect(inputs[1].disabled).toBe(true);
+      expect(doc.body.textContent).not.toContain('[x]');
+      expect(doc.body.textContent).not.toContain('[ ]');
+      expect(doc.querySelector('pre > code .hljs-keyword')?.textContent).toBe('const');
+      expect(doc.querySelector('pre > code .hljs-number')?.textContent).toBe('42');
+      expect(doc.head.querySelector('style')?.textContent).toContain('.hljs-keyword');
     }
   });
 
@@ -266,6 +392,117 @@ describe('buildPrintHtml 富文本任务列表', () => {
     } finally {
       host.destroy();
     }
+  });
+});
+
+describe('buildPrintHtml 居中与徽章横排', () => {
+  it('徽章行忽略软换行保持横排，打印样式补齐居中与图片包装规则', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = [
+      '<p class="blue-img-row">',
+      '<span class="resizable-img-wrap"><img src="data:image/png;base64,AAAA" alt="徽章甲"></span>',
+      '<br data-blue-soft="1">',
+      '<span class="resizable-img-wrap"><img src="data:image/png;base64,AAAA" alt="徽章乙"></span>',
+      '<span data-blue-soft="1"> </span>',
+      '</p>',
+      '<p class="blue-align-center">居中段落</p>',
+      '<p>普通第一行<br data-blue-soft="1">普通第二行</p>',
+    ].join('');
+    const before = dom.innerHTML;
+    for (const on of [true, false]) {
+      const html = await buildPrintHtml('标题', '', null, dom, on);
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      const row = page.querySelector('p.blue-img-row')!;
+      expect(row.querySelectorAll('img')).toHaveLength(2);
+      expect(row.querySelectorAll('br')).toHaveLength(0);
+      const wraps = [...row.querySelectorAll('.resizable-img-wrap')];
+      expect(wraps).toHaveLength(2);
+      // 两枚徽章之间与行尾都只留空格，不插 <br> 把徽章挤成竖排。
+      expect(wraps[0].nextSibling?.textContent).toBe(' ');
+      expect(wraps[1].nextSibling?.textContent).toBe(' ');
+      expect(row.innerHTML).not.toContain('<br');
+      expect(html).not.toContain('data-blue-soft');
+      expect(page.querySelector('p.blue-align-center')?.textContent).toBe('居中段落');
+
+      // 非徽章段落的软换行仍按偏好处理：开启保留 <br>，关闭换成空格。
+      const body = [...page.querySelectorAll('p')].find(p => p.textContent?.includes('普通第一行'))!;
+      expect(body.querySelectorAll('br')).toHaveLength(on ? 1 : 0);
+      expect(body.textContent).toBe(on ? '普通第一行普通第二行' : '普通第一行 普通第二行');
+
+      const css = page.querySelector('style')!.textContent ?? '';
+      expect(css).toMatch(/\.blue-align-center\s*\{\s*text-align:\s*center;\s*\}/);
+      expect(css).toMatch(/\.resizable-img-wrap\s*\{[^}]*display:\s*inline-block;[^}]*max-width:\s*100%;/);
+      expect(css).toMatch(/\.raw-html-block-preview\s+\[align="center"\]\s*\{\s*text-align:\s*center;\s*\}/);
+      expect(css).toMatch(/p\.blue-img-row\s+img,\s*p\.blue-img-row\s+\.resizable-img-wrap\s*\{[^}]*display:\s*inline-block;[^}]*vertical-align:\s*middle;[^}]*margin:\s*0 3px 4px 0;/);
+    }
+    expect(dom.innerHTML).toBe(before);
+  });
+
+  it('徽章行打印与单文件 HTML 导出均限高 28px 且保持比例，正文大图规则不受影响', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = [
+      '<p class="blue-img-row">',
+      '<span class="resizable-img-wrap"><img src="data:image/png;base64,AAAA" alt="徽章甲"></span>',
+      '<span class="resizable-img-wrap"><img src="data:image/png;base64,AAAA" alt="徽章乙"></span>',
+      '</p>',
+    ].join('');
+    const printCss = new DOMParser()
+      .parseFromString(await buildPrintHtml('标题', '', null, dom, true), 'text/html')
+      .querySelector('style')!.textContent ?? '';
+    const printBadgeRule = printCss.match(/p\.blue-img-row img \{[^}]*\}/)?.[0] ?? '';
+    expect(printBadgeRule).toMatch(/max-height:\s*28px/);
+    expect(printBadgeRule).toMatch(/width:\s*auto/);
+    expect(printBadgeRule).toMatch(/height:\s*auto/);
+    expect(printBadgeRule).not.toMatch(/(?<!max-)height:\s*28px/);
+    // 打印稿里的普通图片仍按 max-width 100% + height auto 缩放，不套用徽章限高
+    const printBaseImg = printCss.match(/(?:^|\n)\s*img \{[^}]*\}/)?.[0] ?? '';
+    expect(printBaseImg).toContain('max-width: 100%');
+    expect(printBaseImg).not.toContain('max-height');
+
+    const standaloneHtml = await buildStandaloneHtml('标题', '![徽章甲](https://example.com/a.png)\n![徽章乙](https://example.com/b.png)', null);
+    const page = new DOMParser().parseFromString(standaloneHtml, 'text/html');
+    expect(page.querySelector('p.blue-img-row')?.querySelectorAll('img')).toHaveLength(2);
+    const standaloneCss = page.querySelector('style')!.textContent ?? '';
+    expect(standaloneCss).toMatch(/p\.blue-img-row img \{[^}]*max-height:\s*28px/);
+    expect(standaloneCss).toMatch(/(?:^|\n)\s*img \{ max-width: 100%; border-radius: 6px; \}/);
+  });
+});
+
+describe('一稿多发（公众号 / 知乎 / 掘金）徽章横排行内联限高', () => {
+  const md = '![徽章甲](https://example.com/a.png)\n![徽章乙](https://example.com/b.png)\n\n![独立大图](https://example.com/big.png)';
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s 路径为徽章行图片写入内联限高，独立大图不受影响', (platform) => {
+    const article = buildPlatformHtml(md, platform, 'blue');
+    expect(article.html).toContain('max-height: 28px');
+    const body = new DOMParser().parseFromString(article.html, 'text/html').body;
+    const badgeA = body.querySelector<HTMLImageElement>('img[alt="徽章甲"]')!;
+    const badgeB = body.querySelector<HTMLImageElement>('img[alt="徽章乙"]')!;
+    const big = body.querySelector<HTMLImageElement>('img[alt="独立大图"]')!;
+    expect(badgeA).not.toBeNull();
+    expect(badgeB).not.toBeNull();
+    expect(big).not.toBeNull();
+    for (const badge of [badgeA, badgeB]) {
+      expect(badge.style.maxHeight).toBe('28px');
+      expect(badge.style.width).toBe('auto');
+      expect(badge.style.height).toBe('auto');
+      expect(badge.getAttribute('style')).toContain('max-height: 28px');
+      // 发布内容清理了徽章行类名，限高只能靠内联样式保留；只缩不放，不写死 height/border 破坏比例。
+      expect(badge.style.cssText).not.toMatch(/(?<!max-)height:\s*28px/);
+    }
+    // 独立大图只按 max-width 缩放，不套用徽章限高，也不被强行改成固定宽高。
+    expect(big.style.maxHeight).toBe('');
+    expect(big.getAttribute('style') || '').not.toContain('max-height');
+    expect(big.style.width).toBe('');
+    expect(big.style.maxWidth).toBe('100%');
+    expect(big.style.height).toBe('auto');
+    // 清理类名后不再残留 blue-img-row 类。
+    expect(article.html).not.toContain('blue-img-row');
+  });
+
+  it('关闭暗色主题（极客青墨）时徽章限高同样生效', () => {
+    const body = new DOMParser().parseFromString(buildPlatformHtml(md, 'zhihu', 'tech').html, 'text/html').body;
+    expect(body.querySelector<HTMLImageElement>('img[alt="徽章甲"]')!.style.maxHeight).toBe('28px');
+    expect(body.querySelector<HTMLImageElement>('img[alt="独立大图"]')!.style.maxHeight).toBe('');
   });
 });
 

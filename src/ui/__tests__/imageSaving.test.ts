@@ -65,10 +65,10 @@ it('切换目录刷新同名图显示地址，正文仍为相对路径，分屏�
   const { host, change, view } = setup('/a/a.md');
   const md = '![图](assets/p.png)';
   host.setMarkdown(md);
-  expect(view.dom.querySelector('img')?.getAttribute('src')).toBe('/a/assets/p.png');
+  expect(view.dom.querySelector('img[src]')?.getAttribute('src')).toBe('/a/assets/p.png');
   change('/b/b.md');
   host.setMarkdown(md);
-  expect(view.dom.querySelector('img')?.getAttribute('src')).toBe('/b/assets/p.png');
+  expect(view.dom.querySelector('img[src]')?.getAttribute('src')).toBe('/b/assets/p.png');
   expect(host.getMarkdown()).toBe(md + '\n');
   const { fragment } = renderSplitPreview(md, src => resolveImageDisplaySrc(src, '/b/b.md'));
   expect(fragment.querySelector('img')?.getAttribute('src')).toBe('/b/assets/p.png');
@@ -109,8 +109,10 @@ it.each(['javascript:alert(1)', 'file:///etc/passwd', 'data:image/svg+xml;base64
 
 it.each(['assets/a.png', 'https://example.org/a.png', ...['png', 'jpeg', 'gif', 'webp'].map(type => `data:image/${type};base64,AQID`)])('富文本手输允许的地址 %s 生成图片', src => {
   const doc = typeImage(src);
-  expect(doc.toJSON().content).toContainEqual(expect.objectContaining({
-    type: 'image', attrs: expect.objectContaining({ alt: '图', src }),
+  const images: unknown[] = [];
+  doc.descendants(node => { if (node.type.name === 'image') images.push(node.toJSON()); });
+  expect(images).toContainEqual(expect.objectContaining({
+    attrs: expect.objectContaining({ alt: '图', src }),
   }));
 });
 

@@ -25,6 +25,9 @@ export type IconName =
   | 'h1'
   | 'h2'
   | 'h3'
+  | 'h4'
+  | 'h5'
+  | 'h6'
   | 'table'
   | 'callout'
   | 'task'
@@ -66,7 +69,12 @@ export type IconName =
   | 'star'
   | 'edit'
   | 'folderPlus'
-  | 'filePlus';
+  | 'filePlus'
+  | 'fitWidth'
+  | 'zoomOut'
+  | 'zoomIn'
+  | 'expand'
+  | 'download';
 
 interface IconDef {
   body: string;
@@ -142,6 +150,15 @@ const ICON_DEFS: Record<IconName, IconDef> = {
   h3: {
     body: '<path d="M4 6v12M11 6v12M4 12h7"/><path d="M15.5 9.5a2.3 2.3 0 0 1 4.5.7 2.2 2.2 0 0 1-2 2.1 2.3 2.3 0 0 1 2.2 2.3 2.5 2.5 0 0 1-4.7 1"/>',
   },
+  h4: {
+    body: '<path d="M4 6v12M11 6v12M4 12h7"/><path d="M16.5 10v4H21"/><path d="M21 10v8"/>',
+  },
+  h5: {
+    body: '<path d="M4 6v12M11 6v12M4 12h7"/><path d="M20.5 8h-4.5v4.2h1.8a2.6 2.6 0 0 1 0 5.2h-2.2a2.2 2.2 0 0 1-1.6-.7"/>',
+  },
+  h6: {
+    body: '<path d="M4 6v12M11 6v12M4 12h7"/><path d="M19.5 8.5a3.2 3.2 0 0 0-4.7 1.4c-.9 1.6-1 4-.3 5.8a2.7 2.7 0 0 0 5-.2 2.6 2.6 0 0 0-2.5-3.5 3 3 0 0 0-2.6 1.9"/>',
+  },
   table: {
     body: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 4v16"/>',
   },
@@ -177,6 +194,21 @@ const ICON_DEFS: Record<IconName, IconDef> = {
   },
   copy: {
     body: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  },
+  fitWidth: {
+    body: '<path d="M4 9V6a2 2 0 0 1 2-2h3"/><path d="M15 4h3a2 2 0 0 1 2 2v3"/><path d="M20 15v3a2 2 0 0 1-2 2h-3"/><path d="M9 20H6a2 2 0 0 1-2-2v-3"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+  },
+  zoomOut: {
+    body: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8 11h6"/>',
+  },
+  zoomIn: {
+    body: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6"/><path d="M8 11h6"/>',
+  },
+  expand: {
+    body: '<path d="M4 9V5a1 1 0 0 1 1-1h4"/><path d="M15 4h4a1 1 0 0 1 1 1v4"/><path d="M20 15v4a1 1 0 0 1-1 1h-4"/><path d="M9 20H5a1 1 0 0 1-1-1v-4"/>',
+  },
+  download: {
+    body: '<path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M12 4v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/>',
   },
   check: {
     body: '<path d="m5 12.5 4.5 4.5L19 7"/>',

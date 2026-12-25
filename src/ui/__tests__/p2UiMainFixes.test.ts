@@ -324,3 +324,36 @@ it.each(['旧成功', '旧失败', '清空', '切换目录'])('M3 %s不会留下
   expect($('ws-search-meta').textContent).toContain(reset ? '输入关键词' : '命中 1 处');
   expect($<HTMLInputElement>('ws-search-input').value).toBe(reset ? '' : 'two');
 });
+
+it('分屏查看大图遮罩的 SVG 数据地址带 xmlns，且不在分屏 DOM 中额外插入 svg', async () => {
+  const { renderSplitPreview } = await import('../../services/markdown');
+  const renderer = await import('../../services/mermaid');
+  const themes = await import('../../services/mermaidTheme');
+  const { prepareSplitDiagrams } = await import('../splitDiagrams');
+  vi.spyOn(themes, 'readDiagramTheme').mockReturnValue({ key: '浅色', variables: {} });
+  vi.spyOn(themes, 'subscribeDiagramTheme').mockReturnValue(() => {});
+  vi.spyOn(renderer, 'renderMermaid').mockResolvedValue({
+    ok: true,
+    frame: {
+      svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>分屏图</text></svg>',
+      width: 20, height: 10, diagramType: 'flowchart',
+    },
+  });
+  const host = document.body.appendChild(document.createElement('div'));
+  const { fragment, anchors } = renderSplitPreview('```mermaid\nflowchart LR\nA-->B\n```');
+  const controller = prepareSplitDiagrams(fragment, anchors, null, { tabId: 'A', preview: host });
+  host.replaceChildren(fragment);
+  controller.start();
+  try {
+    await vi.waitFor(() => expect(host.querySelector('.blue-diagram-expand')).toBeTruthy());
+    const expand = host.querySelector<HTMLElement>('.blue-diagram-expand')!;
+    const mask = expand.style.getPropertyValue('--expand-mask');
+    expect(mask).toContain('data:image/svg+xml');
+    expect(decodeURIComponent(mask)).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(expand.querySelector('svg')).toBeNull();
+    expect(host.querySelectorAll('svg')).toHaveLength(1);
+  } finally {
+    controller.dispose();
+    host.remove();
+  }
+});

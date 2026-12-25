@@ -6,7 +6,7 @@
 
 <p align="center">
   A fast, local Markdown editor for WYSIWYG writing and publishing<br>
-  Tauri 2 + Rust + ProseMirror · ~3.4 MB Installer · Windows &amp; macOS
+  Tauri 2 + Rust + ProseMirror · ~3.45 MB Installer · Windows &amp; macOS
 </p>
 
 <p align="center">
@@ -33,11 +33,11 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-![Blue Editor v1.3.0 demo: the Open-Book page layout, switching between six redrawn themes, typography overlays, and WYSIWYG writing](docs/screenshots/demo.gif)
+![Blue Editor v1.9.9 demo: the main editor in Porcelain, large Mermaid diagram preview, switching between six themes, Midnight split view, a Pine Ink quote card, and the WeChat 375 px phone preview](docs/screenshots/demo.gif)
 
 ## Features
 
-Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the native desktop installer around 3.4 MB.
+Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the native desktop installer around 3.45 MB.
 
 ### Two writing modes
 
@@ -45,7 +45,7 @@ In a music player, you browse playlists and organize your library in one view. W
 
 **The everyday workspace** is your playlist view. A compact toolbar keeps common actions handy. A single row at the top of the sidebar gives you access to a nested file tree, workspace search, and a collapsible outline. Look up a note as you write, or jump between sections as you rework a long draft.
 
-Open writing preferences in the bottom right to adjust line spacing, choose a text width (Compact, Medium, or Wide), and toggle focus and typewriter modes independently. Press `Ctrl+\` to view the document and Markdown source side by side. Both panes scroll together. Drag the divider to give the left pane 28–72% of the space, or double-click to return to a 50/50 split.
+Open writing preferences in the bottom right to adjust line spacing, choose a text width (Compact 680 px, Medium 780 px, or Wide 1080 px, or a custom width from 560 to 1600 px, or fill the full width), use A- / A+ to scale body text from 11 to 32 px, and toggle focus and typewriter modes independently. The font-size slider in Settings covers 12 to 28 px in 0.5 px steps. Press `Ctrl+\` to view the document and Markdown source side by side. Both panes scroll together. Drag the divider to give the left pane 28–72% of the space, or double-click to return to a 50/50 split.
 
 Press `F11` to enter **immersive mode**, the editor’s version of the turntable view. The sidebar folds away and the page glides to the center. The line you’re typing stays at the same height on screen, so you can keep writing. Switching either way preserves your text width and split ratio and leaves focus mode alone.
 
@@ -53,7 +53,7 @@ On wide screens, choose Morning Mist (晨雾) or Writing Desk (书案) for the m
 
 ### Look back without losing your place
 
-- **Document outline**: Press `Ctrl+J` (`Cmd+J` on macOS) in any mode, or click **大纲目录** at the top left in immersive mode. Click a heading to jump to it. Notes without headings show the opening words of each paragraph instead. Use `↑` and `↓` to select, `Enter` to jump, or `Esc` to close.
+- **Document outline**: Press `Ctrl+J` (`Cmd+J` on macOS) in any mode, or click **大纲目录** at the top left in immersive mode. Click a heading to jump to it. Notes without headings show the opening words of each paragraph instead. Use `↑` and `↓` to select, `Enter` to jump, or `Esc` to close. When you open a single `.md` file, the sidebar temporarily switches to the outline, and you can open the containing folder or close the current folder in one click.
 
 ### Six themes inspired by the Chinese study
 
@@ -63,9 +63,9 @@ The light themes are Porcelain (青瓷), Cinnabar (笺纸), and Gazette (刊物)
 
 - **Local history**: Blue Editor saves drafts automatically, keeps up to 100 snapshots, and watches for changes made by other apps. Compare edits line by line before restoring a version.
 - **WYSIWYG editing**: Type `/` to insert a block or select text to add a link. Preview equations live with KaTeX and read code with syntax highlighting. Fix Chinese punctuation and spacing in one click, then undo the entire pass with `Ctrl+Z`.
-- **Native Mermaid diagrams**: Write a `` ```mermaid `` code block directly in your document to draw 9 common diagram types, including flowcharts, sequence diagrams, state diagrams, class diagrams, ER diagrams, Gantt charts, mind maps, Git graphs, and pie charts. You can also insert ready-made examples from the `/` menu or the `Ctrl+K` command palette. Diagrams load on demand, so documents without diagrams stay light and open instantly, and their colors follow all six themes as well as the system light/dark mode. Diagrams can be exported to images, PDF, single-file HTML, and Word.
+- **Native Mermaid diagrams**: Write a `` ```mermaid `` code block directly in your document to draw 9 common diagram types, including flowcharts, sequence diagrams, state diagrams, class diagrams, ER diagrams, Gantt charts, mind maps, Git graphs, and pie charts. You can also insert ready-made examples from the `/` menu or the `Ctrl+K` command palette. Diagrams load on demand, so documents without diagrams stay light and open instantly, and their colors follow all six themes as well as the system light/dark mode. Wide diagrams scale to fit by default, and you can zoom in and drag to pan. Open any diagram in a separate dialog for a large preview, or export a single diagram as SVG or PNG with the current theme's background; whole documents can also be exported to images, PDF, single-file HTML, and Word.
 - **Publish across platforms**: Check the layout in a 375 px mobile preview, then copy formatted text for WeChat Official Accounts, Zhihu, or Juejin in one click. The WeChat format turns external links into footnotes. Turn a selection into a 2× PNG quote card for Xiaohongshu or WeChat Moments.
-- **Export**: Save as an HD long image (PNG, with desktop and mobile layouts), Word (`.docx`), single-file HTML, or PDF without headers or footers. No Office or Pandoc required.
+- **Export**: Save as an HD long image (PNG, with desktop and mobile layouts), Word (`.docx`), single-file HTML, or PDF without headers or footers. No Office or Pandoc required. Plain Markdown badges are laid out in a centered row that stays aligned in the editor, publish preview, and print. For very long articles, long-image export automatically steps down the scale between 1× and 2×.
 
 ## Design Philosophy and Boundaries
 
@@ -89,18 +89,21 @@ Blue Editor is a WYSIWYG editor built for everyday writing, and it is not meant 
 
 <table>
   <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/hero-editor.png" alt="Porcelain · Open-Book page with an article header and a frameless single-layer titlebar"><br><sub>Porcelain · Open-Book page with an article header and a frameless single-layer titlebar</sub></td>
+    <td colspan="2" align="center"><img src="docs/screenshots/hero-editor.png" alt="Porcelain · centered badges, tip callout, Mermaid flowchart, and table"><br><sub>Porcelain · centered badges, tip callout, Mermaid flowchart, and table</sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="docs/screenshots/themes-gallery.png" alt="Six redesigned themes · Porcelain / Cinnabar / Gazette / Midnight / Basalt / Pine Ink with capsule switches in Settings"><br><sub>Six redesigned themes · Porcelain / Cinnabar / Gazette / Midnight / Basalt / Pine Ink with capsule switches in Settings</sub></td>
+    <td colspan="2" align="center"><img src="docs/screenshots/themes-gallery.png" alt="Six themes · Porcelain / Cinnabar / Gazette / Midnight / Basalt / Pine Ink (warm tea-brown ink with pine-resin amber accents) and the redesigned three-tab Settings dialog"><br><sub>Six themes · Porcelain / Cinnabar / Gazette / Midnight / Basalt / Pine Ink (warm tea-brown ink with pine-resin amber accents) and the redesigned three-tab Settings dialog</sub></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="docs/screenshots/dark-split.png" alt="Midnight · live side-by-side split view"><br><sub>Midnight · live side-by-side split view</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/dark-split.png" alt="Midnight · live side-by-side split view with a code block and Mermaid flowchart"><br><sub>Midnight · live side-by-side split view with a code block and Mermaid flowchart</sub></td>
     <td width="50%" align="center"><img src="docs/screenshots/publish-workbench.png" alt="Multi-platform publishing · 375px phone-frame live preview and export"><br><sub>Multi-platform publishing · 375px phone-frame live preview and export</sub></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="docs/screenshots/quote-card.png" alt="Pine Ink · 2× resolution quote cards in six styles"><br><sub>Pine Ink · 2× resolution quote cards in six styles</sub></td>
-    <td width="50%" align="center"><img src="docs/screenshots/help-guide.png" alt="F1 interactive feature guide"><br><sub><code>F1</code> · interactive feature guide</sub></td>
+    <td colspan="2" align="center"><img src="docs/screenshots/diagram-viewer.png" alt="Mermaid diagram preview · enlarge a flowchart in a dedicated dialog, zoom, and export as SVG or PNG"><br><sub>Mermaid diagram preview · enlarge a flowchart in a dedicated dialog, zoom, and export as SVG or PNG</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/quote-card.png" alt="Pine Ink · warm-ink quote card with six theme styles, ready for 2× HD export"><br><sub>Pine Ink · warm-ink quote card with six theme styles, ready for 2× HD export</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/help-guide.png" alt="F1 · nine-card interactive feature guide, including heading-level changes"><br><sub><code>F1</code> · nine-card interactive feature guide, including heading-level changes</sub></td>
   </tr>
 </table>
 
@@ -137,14 +140,22 @@ Get the latest build from [GitHub Releases](https://github.com/betterblueblue/bl
 
 > Windows 11 and up-to-date Windows 10 include WebView2 Runtime; on stripped-down Windows builds without it, the installer will prompt to install it once.
 
+> New to Blue Editor? Read the [Chinese user guide and FAQ](docs/USER_GUIDE.md) (简体中文).
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
 | `F11` | Toggle immersive mode independently of focus mode |
 | `Ctrl+J` / `Cmd+J` | Open the document outline |
-| `Ctrl+B` | Toggle the sidebar outside the rich text editor; toggle bold inside it |
+| `Ctrl+B` / `Cmd+B` | Toggle the sidebar outside the rich text editor; toggle bold inside it |
+| `Ctrl+Shift+B` / `Cmd+Shift+B` | Toggle blockquote |
+| `Ctrl+Shift+7` / `Ctrl+Shift+8` / `Ctrl+Shift+9` | Toggle ordered list / bullet list / task list (use `Cmd` on macOS) |
+| `Ctrl+Alt+0` / `Cmd+Alt+0` | Turn the current heading or paragraph into body text |
+| `Ctrl+Shift+S` / `Cmd+Shift+S` | Toggle strikethrough inside the rich-text editor; outside the editor or in source mode it is Save As |
 | `/` | Open the block menu |
+| `Ctrl+Alt+1–6` / `Cmd+Alt+1–6` | Set heading level 1–6; press `Backspace` at the start of a heading to step it back down to body text |
+| `Ctrl+P` / `Cmd+P` | Print the current document with the page layout and print colors (works in source mode too) |
 | `Ctrl+K` / `Ctrl+Shift+P` | Open the command palette |
 | `Ctrl+,` | Open Settings to import a CSS theme or edit custom styles |
 | `Ctrl+Alt+Shift+0` | Clear custom themes and styles |
@@ -155,8 +166,10 @@ Get the latest build from [GitHub Releases](https://github.com/betterblueblue/bl
 | `Ctrl+\` | Toggle the side-by-side split view |
 | `Ctrl+Shift+F` | Search the entire workspace |
 | `Ctrl+Shift+D` | Toggle light / dark mode |
-| `Ctrl+scroll` | Zoom document text (`Ctrl+0` resets to default) |
+| `Ctrl+scroll` | Zoom document text from 11 to 32 px (`Ctrl+0` resets to the default 15.5 px; the Settings font-size slider covers 12 to 28 px) |
 | `Ctrl+N` / `Ctrl+W` | New / close tab |
+
+> Text width options live in Writing Preferences in the bottom bar and in Settings: Compact 680 px, Medium 780 px, Wide 1080 px, a custom width from 560 to 1600 px in 20 px steps, or full width.
 
 Press `F1` in the app for the full shortcut list and interactive demos.
 
@@ -178,7 +191,7 @@ npm run tauri:build:macos   # macOS dmg + app (run on macOS)
 npm run tauri:release       # Signed release build
 ```
 
-See [RELEASE_UPDATER.md](RELEASE_UPDATER.md) for release signing and updater configuration. GitHub Actions supports manual artifact builds and automatically publishes Windows / macOS installers when a `v*` tag is pushed.
+See [RELEASE_UPDATER.md](docs/RELEASE_UPDATER.md) for release signing and updater configuration. GitHub Actions supports manual artifact builds and automatically publishes Windows / macOS installers when a `v*` tag is pushed.
 
 </details>
 <details>
@@ -201,6 +214,14 @@ The older version included heavier features such as ECharts and Pandoc-based aca
 - Fully local: no account, cloud sync, or telemetry. Settings, drafts, and version snapshots live in `%APPDATA%\blue.editor.v1\` (or `~/Library/Application Support/blue.editor.v1/` on macOS).
 
 </details>
+
+## Contributors
+
+- **[@Ahaxzh](https://github.com/Ahaxzh)**: contributed through PR #18 — inline centered layout for plain Markdown badges, fit-to-width zoom and drag-to-pan for Mermaid diagrams, and a fix for the stray outline when a document opens with a centered HTML block; through PR #22 — bringing badged rows and centered blocks to multi-platform copy, split preview, HTML and long-image export, automatic downscaling for very long image exports, and draggable floating scroll indicators; and through PR #23 — expanding the macOS native menu bar with common File, Edit, View, and Help actions.
+- **[@canvascat](https://github.com/canvascat)**: contributed through PR #24 — unified task-list checkbox and syntax-highlighting styles across split preview, multi-platform publishing, single-file HTML export, and source printing by reusing the existing highlighter with no new dependencies.
+- **[@HEOJUNFO](https://github.com/HEOJUNFO)**: reported and reproduced the adjacent-line formatted span spacing bug via PR #10 and contributed regression test cases (fixed in v1.9.1).
+
+Issues and pull requests are always welcome.
 
 ## License
 

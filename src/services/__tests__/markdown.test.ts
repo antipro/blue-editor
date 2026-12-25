@@ -14,6 +14,7 @@ import {
 } from '../markdown';
 import { resolveLocalPath } from '../../ui/paths';
 import { hasActiveImageValidationScope } from '../htmlSanitizer';
+import { buildPlatformHtml } from '../publish';
 
 function parseFragment(html: string): DocumentFragment {
   const template = document.createElement('template');
@@ -567,6 +568,254 @@ describe('markdownToCleanHtml 与原始 HTML 预览', () => {
     });
     expect(html).toContain('src="asset:///docs/images/a.png"');
   });
+
+  it('连续徽章段落去掉软换行横排，正文段落软换行不受影响', () => {
+    const html = markdownToCleanHtml('![a](1.png)\n![b](2.png)\n![c](3.png)\n\n甲\n乙', { softLineBreaks: true });
+    const root = parseFragment(html);
+    const badge = [...root.querySelectorAll('p')].find(p => p.querySelectorAll('img').length === 3)!;
+    expect(badge.querySelectorAll('br')).toHaveLength(0);
+    // 相邻徽章之间保留一个空格间距。
+    expect([...badge.childNodes].filter(n => n.nodeType === 3 && n.nodeValue === ' ')).toHaveLength(2);
+    const body = [...root.querySelectorAll('p')].find(p => p.textContent === '甲乙')!;
+    expect(body.querySelectorAll('br')).toHaveLength(1);
+  });
+
+  it('被空行拆开的居中区域收进同一容器，文字与徽章都居中', () => {
+    const md = '<div align="center">\n\n# 标题\n\n![a](1.png)\n![b](2.png)\n\n</div>\n\n正文';
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wrap = root.querySelector('div[align="center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.style.textAlign).toBe('center');
+    expect(wrap.querySelector('h1')?.textContent).toBe('标题');
+    expect(wrap.querySelectorAll('img')).toHaveLength(2);
+    // 未被包裹的正文保持原位。
+    expect([...root.children].at(-1)?.textContent).toBe('正文');
+  });
+
+  it('文档中的多个居中区域各自收拢', () => {
+    const md = [
+      '<div align="center">\n\n![a](1.png)\n![b](2.png)\n\n</div>',
+      '',
+      '# 正文标题',
+      '',
+      '<div align="center">\n\n![c](3.png)\n\n</div>',
+      '',
+      '结尾',
+    ].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wraps = root.querySelectorAll('div[align="center"]');
+    expect(wraps).toHaveLength(2);
+    expect(wraps[0].querySelectorAll('img')).toHaveLength(2);
+    expect(wraps[1].querySelectorAll('img')).toHaveLength(1);
+    // 区域外的内容保持原顺序与居中无关。
+    expect(root.querySelector('h1')?.parentNode).toBe(root);
+    expect([...root.children].at(-1)?.textContent).toBe('结尾');
+  });
+
+  it('前缀属性 data-align 不触发居中，与编辑器判定一致', () => {
+    const md = '<div data-align="center">\n\n内容\n\n</div>\n\n正文';
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    expect(root.querySelector('div[align="center"]')).toBeNull();
+  });
+
+  it('闭合标签与开标签不同名时被忽略，居中区域延续', () => {
+    const md = '<div align="center">\n\n甲\n\n</center>\n\n乙\n\n</div>\n\n丙';
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wrap = root.querySelector('div[align="center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.textContent).toContain('甲');
+    expect(wrap.textContent).toContain('乙');
+    expect([...root.children].at(-1)?.textContent).toBe('丙');
+  });
+
+  it('单个图片段落不参与横排合并', () => {
+    const root = parseFragment(markdownToCleanHtml('![a](1.png)', { softLineBreaks: true }));
+    const p = root.querySelector('p')!;
+    expect(p.querySelectorAll('img')).toHaveLength(1);
+    expect(p.querySelectorAll('br')).toHaveLength(0);
+  });
+
+  it.each([
+    '<div title="align=center">',
+    '<div title="a align=center b">',
+    '<div data-align="center">',
+    '<p data-align="center">',
+  ])('属性值里出现 align=center 的普通标签 %s 不会被误判为居中', (open) => {
+    const md = [open, '', '内容', '', '</div>', '', '正文'].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    expect(root.querySelector('div[align="center"]')).toBeNull();
+    expect(root.textContent).toContain('内容');
+    expect(root.textContent).toContain('正文');
+  });
+
+  it.each([
+    ['<div align="center">', '</div>'],
+    ["<div align='center'>", '</DIV>'],
+    ['<div align=center>', '</div >'],
+    ['<DIV ALIGN="CENTER">', '</DIV>'],
+    ['<div title="a > b" align="center">', '</div>'],
+    ['<center>', '</CENTER>'],
+    ['<p align="center">', '</p>'],
+  ])('合法居中标签 %s ... %s 均可识别并收拢中间内容', (open, close) => {
+    const md = [open, '', '# 标题', '', '正文', '', close, '', '外面'].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wrap = root.querySelector('div[align="center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.style.textAlign).toBe('center');
+    expect(wrap.querySelector('h1')?.textContent).toBe('标题');
+    expect(wrap.textContent).toContain('正文');
+    expect([...root.children].at(-1)?.textContent).toBe('外面');
+  });
+
+  it.each(['<div align="center"/>', '<div align="center" />', '<center />'])(
+    '自闭合标签 %s 不会开启居中区域', (open) => {
+      const md = [open, '', '内容', '', '</div>', '', '外面'].join('\n');
+      const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+      const content = [...root.querySelectorAll('p')].find((p) => p.textContent === '内容')!;
+      const outside = [...root.querySelectorAll('p')].find((p) => p.textContent === '外面')!;
+      expect(content).toBeTruthy();
+      expect(outside).toBeTruthy();
+      expect(content.closest('[align="center"], center')).toBeNull();
+      expect(outside.closest('[align="center"], center')).toBeNull();
+      expect(root.querySelector('div[style]')).toBeNull();
+    });
+
+  it('未闭合的居中标签不会把后文包进居中容器', () => {
+    const md = '<div align="center">\n\n甲\n\n乙\n\n丙';
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    expect(root.querySelector('div[style]')).toBeNull();
+    for (const text of ['甲', '乙', '丙']) {
+      const p = [...root.querySelectorAll('p')].find((el) => el.textContent === text);
+      expect(p, text).toBeTruthy();
+      expect(p!.closest('[align="center"], center'), text).toBeNull();
+    }
+  });
+
+  it('嵌套普通 div 不会提前结束外层居中 div，外层仍完整收拢', () => {
+    const md = [
+      '<div align="center">', '', '居中一', '', '<div>', '', '内层普通', '', '</div>', '', '仍在居中', '', '</div>', '', '外部',
+    ].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wraps = root.querySelectorAll('div[align="center"]');
+    expect(wraps).toHaveLength(1);
+    const wrap = wraps[0] as HTMLElement;
+    expect(wrap.textContent).toContain('居中一');
+    expect(wrap.textContent).toContain('内层普通');
+    expect(wrap.textContent).toContain('仍在居中');
+    expect([...root.children].at(-1)?.textContent).toBe('外部');
+  });
+
+  it('代码块和行内代码里的居中标签不生效', () => {
+    const md = ['```html', '<div align="center">', '```', '', '`<center>` 文字', '', '正文'].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    expect(root.querySelector('div[align="center"]')).toBeNull();
+    expect(root.querySelector('pre code')?.textContent).toContain('<div align="center">');
+    expect(root.textContent).toContain('<center> 文字');
+  });
+
+  it('居中区域保留原标签 id 与分屏各行的锚点，段落间换行文本不丢失', () => {
+    const md = '<div align="center" id="intro">\n\n# 甲\n\n乙\n\n</div>\n\n丙';
+    const { fragment, anchors } = renderSplitPreview(md, undefined, true);
+    const wrap = fragment.querySelector('div[align="center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.id).toBe('intro');
+    expect(wrap.getAttribute('align')).toBe('center');
+    expect(wrap.style.textAlign).toBe('center');
+    const byLine = new Map(anchors.map((a) => [a.line, a.element]));
+    // 标题和段落的锚点各自指向内部对应元素，而不是全部漂移到后面的丙。
+    expect(byLine.get(2)?.tagName).toBe('H1');
+    expect(byLine.get(2)?.textContent).toBe('甲');
+    expect(byLine.get(4)?.tagName).toBe('P');
+    expect(byLine.get(4)?.textContent).toBe('乙');
+    expect(wrap.contains(byLine.get(2)!)).toBe(true);
+    expect(wrap.contains(byLine.get(4)!)).toBe(true);
+    expect(byLine.get(8)?.tagName).toBe('P');
+    expect(byLine.get(8)?.textContent).toBe('丙');
+    // 段落间的换行文本随块一起搬进容器，纯文本不会把甲乙粘在一起。
+    expect(fragment.textContent).toContain('甲\n乙');
+    expect(markdownToCleanHtml(md, { softLineBreaks: true })).toContain('id="intro"');
+  });
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s 复制纯文本保留居中区域段落间换行，不把甲乙粘连', (platform) => {
+    const md = '<div align="center" id="intro">\n\n# 甲\n\n乙\n\n</div>\n\n丙';
+    const { plain } = buildPlatformHtml(md, platform, 'blue', true);
+    expect(plain).toContain('甲\n乙');
+    expect(plain).not.toContain('甲乙');
+  });
+
+  it('居中容器继承原开始标签属性时过滤危险属性，只保留白名单属性', () => {
+    const md = '<div align="center" id="intro" dir="rtl" lang="zh" title="说明" onclick="alert(1)" onmouseover="steal()" style="background:url(javascript:alert(1))">\n\n甲\n\n</div>';
+    const html = markdownToCleanHtml(md, { softLineBreaks: true });
+    const wrap = parseFragment(html).querySelector('div[align="center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.id).toBe('intro');
+    expect(wrap.getAttribute('dir')).toBe('rtl');
+    expect(wrap.getAttribute('lang')).toBe('zh');
+    expect(wrap.getAttribute('title')).toBe('说明');
+    expect(wrap.hasAttribute('onclick')).toBe(false);
+    expect(wrap.hasAttribute('onmouseover')).toBe(false);
+    expect(wrap.getAttribute('style')).toBe('text-align:center');
+    expect(html.toLowerCase()).not.toContain('javascript:');
+    expect(html.toLowerCase()).not.toContain('onclick');
+    expect(html.toLowerCase()).not.toContain('onmouseover');
+  });
+
+  it('center 标签上的合法属性同样继承到居中容器', () => {
+    const md = '<center id="hero" dir="rtl">\n\n甲\n\n</center>';
+    const wrap = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true })).querySelector('div[align="center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.id).toBe('hero');
+    expect(wrap.getAttribute('dir')).toBe('rtl');
+  });
+
+  it('双空格硬换行保留 <br>，整段不参与徽章横排', () => {
+    const md = '![a](1.png)  \n![b](2.png)';
+    for (const softLineBreaks of [true, false]) {
+      const html = markdownToCleanHtml(md, { softLineBreaks });
+      const p = parseFragment(html).querySelector('p')!;
+      expect(p.querySelectorAll('img')).toHaveLength(2);
+      expect(p.querySelectorAll('br')).toHaveLength(1);
+      expect(html).not.toContain('data-blue-soft-break');
+    }
+  });
+
+  it('反斜杠硬换行保留 <br>，整段不参与徽章横排', () => {
+    const md = '![a](1.png)\\\n![b](2.png)';
+    const html = markdownToCleanHtml(md, { softLineBreaks: true });
+    const p = parseFragment(html).querySelector('p')!;
+    expect(p.querySelectorAll('img')).toHaveLength(2);
+    expect(p.querySelectorAll('br')).toHaveLength(1);
+    expect(html).not.toContain('data-blue-soft-break');
+  });
+
+  it('显式 <br> 保留，不参与徽章横排', () => {
+    const md = '![a](1.png)<br>![b](2.png)';
+    const html = markdownToCleanHtml(md, { softLineBreaks: true });
+    const p = parseFragment(html).querySelector('p')!;
+    expect(p.querySelectorAll('img')).toHaveLength(2);
+    expect(p.querySelectorAll('br')).toHaveLength(1);
+    expect(html).not.toContain('data-blue-soft-break');
+  });
+
+  it('原始 HTML 的 <p><img><br><img></p> 保留原样', () => {
+    const md = '<p><img src="1.png" alt="a"><br><img src="2.png" alt="b"></p>';
+    for (const softLineBreaks of [true, false, undefined]) {
+      const html = markdownToCleanHtml(md, { softLineBreaks });
+      const p = parseFragment(html).querySelector('p')!;
+      expect(p.querySelectorAll('img')).toHaveLength(2);
+      expect(p.querySelectorAll('br')).toHaveLength(1);
+      expect(html).not.toContain('data-blue-soft-break');
+    }
+  });
+
+  it('软换行与硬换行混排时整段保留原样', () => {
+    const md = '![a](1.png)\n![b](2.png)  \n![c](3.png)';
+    const html = markdownToCleanHtml(md, { softLineBreaks: true });
+    const p = parseFragment(html).querySelector('p')!;
+    expect(p.querySelectorAll('img')).toHaveLength(3);
+    expect(p.querySelectorAll('br')).toHaveLength(2);
+    expect(html).not.toContain('data-blue-soft-break');
+  });
 });
 
 describe('文档软换行', () => {
@@ -932,22 +1181,175 @@ describe('行内本地路径与代码边界', () => {
 describe('任务列表完成状态', () => {
   const md = '- [x] 复核\n- [ ] 复核';
 
-  it('纯净 HTML 与分屏预览默认保留可见的 [x]/[ ]，仅显式开启时才转为任务节点', () => {
+  it('纯净 HTML 默认保留可见的 [x]/[ ]，upgradeTasks 保留裸任务节点供长图导出使用，decorateTasks 封装只读复选框', () => {
     const clean = markdownToCleanHtml(md);
     expect(clean).toContain('[x] 复核');
     expect(clean).toContain('[ ] 复核');
     expect(clean).not.toContain('data-type="taskList"');
     expect(clean).not.toContain('data-checked');
 
-    const { fragment } = renderSplitPreview(md);
-    expect(fragment.textContent).toContain('[x] 复核');
-    expect(fragment.textContent).toContain('[ ] 复核');
-    expect(fragment.querySelector('ul[data-type="taskList"]')).toBeNull();
-
     const upgraded = parseFragment(markdownToCleanHtml(md, { upgradeTasks: true }));
     expect(upgraded.querySelector('ul[data-type="taskList"]')).not.toBeNull();
+    expect(upgraded.querySelector('input[type="checkbox"]')).toBeNull();
     expect(upgraded.querySelector('li[data-checked="true"]')?.textContent).toBe('复核');
     expect(upgraded.querySelector('li[data-checked="false"]')?.textContent).toBe('复核');
+
+    const decorated = markdownToCleanHtml(md, { decorateTasks: true });
+    expect(decorated).toContain('data-type="taskList"');
+    expect(decorated).toContain('checked="checked"');
+    expect(decorated).not.toContain('[x] 复核');
+    expect(decorated).not.toContain('[ ] 复核');
+  });
+
+  it('renderSplitPreview 将待办项渲染为带只读复选框的 taskList 并剥离字面 [ ] / [x]', () => {
+    const nestedMd = ['- [ ] 试试敲 `/` 唤出菜单', '- [x] 纯前端极速架构', '  - [ ] 嵌套待办'].join('\n');
+    const { fragment } = renderSplitPreview(nestedMd, undefined, true);
+    const rootList = fragment.querySelector('ul[data-type="taskList"]')!;
+    expect(rootList).not.toBeNull();
+    const items = [...rootList.querySelectorAll('li[data-type="taskItem"]')];
+    expect(items).toHaveLength(3);
+
+    const first = items[0];
+    expect(first.getAttribute('data-checked')).toBe('false');
+    const firstInput = first.querySelector(':scope > label > input[type="checkbox"]') as HTMLInputElement;
+    expect(firstInput).not.toBeNull();
+    expect(firstInput.disabled).toBe(true);
+    expect(firstInput.checked).toBe(false);
+    expect(first.querySelector(':scope > div')?.textContent?.trim()).toBe('试试敲 / 唤出菜单');
+
+    const second = items[1];
+    expect(second.getAttribute('data-checked')).toBe('true');
+    const secondInput = second.querySelector(':scope > label > input[type="checkbox"]') as HTMLInputElement;
+    expect(secondInput.checked).toBe(true);
+    expect(secondInput.hasAttribute('checked')).toBe(true);
+    expect(second.querySelector(':scope > div')?.textContent).not.toContain('[x]');
+
+    const nested = items[2];
+    expect(nested.getAttribute('data-checked')).toBe('false');
+    expect(nested.querySelector(':scope > div')?.textContent?.trim()).toBe('嵌套待办');
+  });
+
+  it('renderSplitPreview 为代码块输出 .hljs-* 高亮，并为公式补充 math-block / math-inline 类', () => {
+    const sample = [
+      '行内 $E=mc^2$',
+      '',
+      '$$',
+      'x + y = 1',
+      '$$',
+      '',
+      '```typescript',
+      "const msg = 'hi';",
+      '```',
+    ].join('\n');
+    const { fragment } = renderSplitPreview(sample, undefined, true);
+    expect(fragment.querySelector('.math-inline')?.getAttribute('data-type')).toBe('math-inline');
+    expect(fragment.querySelector('.math-block')?.getAttribute('data-type')).toBe('math-block');
+    expect(fragment.querySelector('pre > code .hljs-keyword')?.textContent).toBe('const');
+    expect(fragment.querySelector('pre > code .hljs-string')?.textContent).toBe("'hi'");
+  });
+  it('已完成父任务含未完成子任务时，带完成态正文容器的节点不包含子列表', () => {
+    const nestedMd = ['- [x] 父任务', '  - [ ] 子任务', '- [x] 另一项'].join('\n');
+    const { fragment } = renderSplitPreview(nestedMd, undefined, true);
+    const rootList = fragment.querySelector('ul[data-type="taskList"]')!;
+    const parent = rootList.querySelector(':scope > li[data-checked="true"]')!;
+    const body = parent.querySelector(':scope > div > .task-body');
+    expect(body).not.toBeNull();
+    expect(body?.textContent).toContain('父任务');
+    expect(body?.textContent).not.toContain('子任务');
+    expect(body?.querySelector('ul, ol')).toBeNull();
+    // 子列表在 .task-body 外面、li 的直接内容容器里，且保持未完成
+    const nestedList = parent.querySelector(':scope > div > ul[data-type="taskList"]');
+    expect(nestedList).not.toBeNull();
+    const child = nestedList!.querySelector(':scope > li')!;
+    expect(child.getAttribute('data-checked')).toBe('false');
+    expect(child.querySelector(':scope > div > .task-body')?.textContent?.trim()).toBe('子任务');
+    expect(child.querySelector(':scope > label > input')?.hasAttribute('checked')).toBe(false);
+    // 正文顺序与原文一致
+    const text = (parent.textContent || '').replace(/\s+/g, '');
+    expect(text.indexOf('父任务')).toBeLessThan(text.indexOf('子任务'));
+  });
+
+  it('已完成任务内嵌引用块（含未完成子任务）与代码块时，.task-body 只包本任务段落且保持节点顺序', () => {
+    const richMd = [
+      '- [x] 首段',
+      '',
+      '  > 引用说明',
+      '  >',
+      '  > - [ ] 引用里的子任务',
+      '',
+      '  ```js',
+      '  const a = 1;',
+      '  ```',
+      '',
+      '  后续段落',
+    ].join('\n');
+    // 分屏预览与单文件 HTML 导出共用 decorateTaskLists，两条路径都核对
+    const { fragment } = renderSplitPreview(richMd, undefined, true);
+    const exported = parseFragment(markdownToCleanHtml(richMd, { decorateTasks: true }));
+    for (const root of [fragment, exported]) {
+      const parent = root.querySelector('ul[data-type="taskList"] > li[data-checked="true"]')!;
+      const content = parent.querySelector(':scope > div')!;
+      const bodies = [...content.querySelectorAll(':scope > .task-body')];
+      expect(bodies).toHaveLength(2);
+      expect(bodies[0].textContent?.trim()).toBe('首段');
+      expect(bodies[1].textContent?.trim()).toBe('后续段落');
+      // .task-body 绝不包裹引用块、代码块或列表
+      for (const body of bodies) {
+        expect(body.querySelector('blockquote, pre, ul, ol, table')).toBeNull();
+      }
+      // 引用块与代码块原样留在 .task-body 外面
+      const quote = content.querySelector(':scope > blockquote')!;
+      const pre = content.querySelector(':scope > pre')!;
+      expect(quote).not.toBeNull();
+      expect(pre).not.toBeNull();
+      expect(quote.closest('.task-body')).toBeNull();
+      expect(pre.closest('.task-body')).toBeNull();
+      expect(pre.textContent).toContain('const a = 1;');
+      // 引用块里的未完成子任务保持未完成，且没有 .task-body 祖先（不会被祖先删除线划掉）
+      const child = quote.querySelector('ul[data-type="taskList"] > li[data-checked="false"]')!;
+      expect(child).not.toBeNull();
+      expect(child.closest('.task-body')).toBeNull();
+      const childBody = child.querySelector(':scope > div > .task-body')!;
+      expect(childBody.textContent?.trim()).toBe('引用里的子任务');
+      expect(childBody.parentElement?.closest('.task-body')).toBeNull();
+      expect(child.querySelector(':scope > label > input')?.hasAttribute('checked')).toBe(false);
+      // 节点顺序与原文一致
+      const order = [...content.children].map((el) => (el.matches('.task-body') ? `body:${el.textContent?.trim()}` : el.tagName));
+      expect(order).toEqual(['body:首段', 'BLOCKQUOTE', 'PRE', 'body:后续段落']);
+    }
+  });
+
+  it('代码高亮前后文本完全一致：未知语言、空块、超长块、累计预算、Mermaid 与跨行字符串', () => {
+    const unknown = '```not-a-real-lang\nconst a = 1;\n```';
+    const empty = '```js\n```';
+    const tooLong = '```js\n' + 'const x = "长字符串";\n'.repeat(3000) + '```';
+    const chunk = '```js\n' + 'const y = 2;\n'.repeat(3000) + '```';
+    const mermaid = '```mermaid\ngraph TD\n  A["标题"] --> B["另一节点"]\n```';
+    const multi = '```js\nconst s = `第一行\n  第二行`;\n```';
+    const md = [unknown, empty, tooLong, chunk, chunk, chunk, mermaid, multi].join('\n\n');
+    const plainRoot = parseFragment(markdownToCleanHtml(md, { renderMath: true }));
+    const highlightedRoot = parseFragment(markdownToCleanHtml(md, { renderMath: true, highlightCode: true }));
+    const plainCodes = [...plainRoot.querySelectorAll('pre > code')].map((el) => el.textContent);
+    const highlightedCodes = [...highlightedRoot.querySelectorAll('pre > code')].map((el) => el.textContent);
+    expect(plainCodes).toHaveLength(8);
+    expect(highlightedCodes).toEqual(plainCodes);
+    expect(highlightedCodes[0]).toBe('const a = 1;\n');
+    expect(highlightedCodes[1]).toBe('');
+    expect(highlightedCodes[2]?.length).toBeGreaterThan(50_000);
+    expect(highlightedCodes[6]).toContain('A["标题"]');
+    expect(highlightedCodes[7]).toBe('const s = `第一行\n  第二行`;\n');
+    // 未知语言、超长块、Mermaid 不产生高亮；跨行字符串高亮后文本不变
+    const first = highlightedRoot.querySelectorAll('pre > code')[0];
+    expect(first.querySelector('.hljs-keyword, .hljs-string')).toBeNull();
+    expect(highlightedRoot.querySelectorAll('pre > code')[2].querySelector('.hljs-keyword')).toBeNull();
+    expect(highlightedRoot.querySelectorAll('pre > code')[6].querySelector('.hljs-keyword')).toBeNull();
+    const multiCode = highlightedRoot.querySelectorAll('pre > code')[7];
+    expect(multiCode.querySelector('.hljs-string')?.textContent).toBe('`第一行\n  第二行`');
+    // 累计预算：两个 3 万字符块之后预算见底，第三块保留转义纯文本
+    const chunkCodes = [...highlightedRoot.querySelectorAll('pre > code')].slice(3, 6);
+    expect(chunkCodes[0].querySelector('.hljs-keyword')).not.toBeNull();
+    expect(chunkCodes[1].querySelector('.hljs-keyword')).not.toBeNull();
+    expect(chunkCodes[2].querySelector('.hljs-keyword')).toBeNull();
   });
 });
 
@@ -1014,6 +1416,320 @@ describe('data:image base64 快速通道与图片校验作用域', () => {
       // 再次解析非法 data 地址后作用域也不会残留。
       markdownToEditorHtml('![坏](data:image/svg+xml;base64,AAAA)');
       expect(hasActiveImageValidationScope()).toBe(false);
+    } finally {
+      host.destroy();
+    }
+  });
+});
+
+describe('H1 内层开标签与正文同块的居中配对', () => {
+  const sampleA = [
+    '<div align=center>', '', '甲', '', '<div>', '内层', '', '</div>', '', '乙', '', '</div>', '', '丙',
+  ].join('\n');
+  const sampleB = [
+    '<div align=center>', '', '甲', '', '<div>', '内层', '', '后文', '', '</div>',
+  ].join('\n');
+
+  it('样例 A：markdownToCleanHtml 收拢甲、内层、乙，丙留在居中容器外', () => {
+    const root = parseFragment(markdownToCleanHtml(sampleA, { softLineBreaks: true }));
+    const wrap = root.querySelector('div[style*="text-align:center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.style.textAlign).toBe('center');
+    const pA = [...root.querySelectorAll('p')].find(p => p.textContent === '甲')!;
+    const pB = [...root.querySelectorAll('p')].find(p => p.textContent === '乙')!;
+    const pC = [...root.querySelectorAll('p')].find(p => p.textContent === '丙')!;
+    const inner = [...root.querySelectorAll('div')].find(el => el.textContent?.trim() === '内层')!;
+    expect(pA && pB && pC && inner).toBeTruthy();
+    expect(wrap.contains(pA)).toBe(true);
+    expect(wrap.contains(inner)).toBe(true);
+    expect(wrap.contains(pB)).toBe(true);
+    expect(wrap.contains(pC)).toBe(false);
+    expect(pC.parentNode).toBe(root);
+    expect(root.textContent).toContain('丙');
+  });
+
+  it('样例 A：分屏渲染居中、锚点对应原文行号且文字顺序不丢', () => {
+    const { fragment, anchors } = renderSplitPreview(sampleA, undefined, true);
+    const wrap = fragment.querySelector('div[style*="text-align:center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    const byLine = new Map(anchors.map(a => [a.line, a.element]));
+    expect(byLine.get(2)?.textContent).toBe('甲');
+    expect(byLine.get(4)?.textContent?.trim()).toBe('内层');
+    expect(byLine.get(9)?.textContent).toBe('乙');
+    expect(byLine.get(13)?.textContent).toBe('丙');
+    expect(wrap.contains(byLine.get(2)!)).toBe(true);
+    expect(wrap.contains(byLine.get(4)!)).toBe(true);
+    expect(wrap.contains(byLine.get(9)!)).toBe(true);
+    expect(wrap.contains(byLine.get(13)!)).toBe(false);
+    const text = fragment.textContent || '';
+    expect(text.indexOf('甲')).toBeLessThan(text.indexOf('内层'));
+    expect(text.indexOf('内层')).toBeLessThan(text.indexOf('乙'));
+    expect(text.indexOf('乙')).toBeLessThan(text.indexOf('丙'));
+  });
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('样例 A：%s 发布保留居中容器、全部文字与顺序', (platform) => {
+    const { html, plain } = buildPlatformHtml(sampleA, platform, 'blue', true);
+    expect(html).toMatch(/text-align:\s*center/);
+    for (const text of ['甲', '内层', '乙', '丙']) expect(plain, text).toContain(text);
+    expect(plain.indexOf('甲')).toBeLessThan(plain.indexOf('内层'));
+    expect(plain.indexOf('内层')).toBeLessThan(plain.indexOf('乙'));
+    expect(plain.indexOf('乙')).toBeLessThan(plain.indexOf('丙'));
+  });
+
+  it('样例 B：外层居中未闭合时全篇不居中，文字不丢', () => {
+    const html = markdownToCleanHtml(sampleB, { softLineBreaks: true });
+    const root = parseFragment(html);
+    expect(root.querySelector('div[style*="text-align"]')).toBeNull();
+    for (const text of ['甲', '内层', '后文']) {
+      const el = [...root.querySelectorAll('p, div')].find(node => node.children.length === 0 && node.textContent?.trim() === text);
+      expect(el, text).toBeTruthy();
+      expect(el!.closest('div[style*="text-align"], center'), text).toBeNull();
+    }
+    expect(root.textContent).toContain('甲');
+    expect(root.textContent).toContain('内层');
+    expect(root.textContent).toContain('后文');
+    const { fragment } = renderSplitPreview(sampleB, undefined, true);
+    expect(fragment.querySelector('div[style*="text-align"]')).toBeNull();
+    expect(fragment.textContent).toContain('后文');
+  });
+
+  it.each(['<!-- <div> -->', '<pre><div></pre>', '<code><div></code>'])('伪标签块 %s 不干扰外层居中配对', (pseudo) => {
+    const md = ['<div align="center">', '', '甲', '', pseudo, '', '乙', '', '</div>', '', '丙'].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wrap = root.querySelector('div[style*="text-align:center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.textContent).toContain('甲');
+    expect(wrap.textContent).toContain('乙');
+    expect([...root.children].at(-1)?.textContent).toBe('丙');
+  });
+
+  it('同块自平衡 <div>内层</div> 不会提前关闭外层居中', () => {
+    const md = ['<div align="center">', '', '甲', '', '<div>内层</div>', '', '乙', '', '</div>', '', '丙'].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wrap = root.querySelector('div[style*="text-align:center"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.textContent).toContain('甲');
+    expect(wrap.querySelector('div')?.textContent?.trim()).toBe('内层');
+    expect(wrap.textContent).toContain('乙');
+    expect([...root.children].at(-1)?.textContent).toBe('丙');
+  });
+
+  it('连续结束标签 </div>\\n</div> 同块时正确关闭内层和外层', () => {
+    const md = ['<div align=center>', '', '甲', '', '<div>', '内层', '', '</div>', '</div>', '', '乙'].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wraps = root.querySelectorAll('div[style*="text-align:center"]');
+    expect(wraps).toHaveLength(1);
+    const wrap = wraps[0] as HTMLElement;
+    expect(wrap.textContent).toContain('甲');
+    expect(wrap.textContent).toContain('内层');
+    expect(wrap.textContent).not.toContain('乙');
+    expect([...root.children].at(-1)?.textContent).toBe('乙');
+  });
+
+  it('嵌套居中区域共用连续结束块时内外两层容器都保留', () => {
+    const md = ['<div align=center>', '', '甲', '', '<div align=center>', '', '乙', '', '</div>', '</div>', '', '丙'].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wraps = root.querySelectorAll('div[style*="text-align:center"]');
+    expect(wraps).toHaveLength(2);
+    const outer = wraps[0] as HTMLElement;
+    const inner = wraps[1] as HTMLElement;
+    expect(outer.contains(inner)).toBe(true);
+    expect(outer.textContent).toContain('甲');
+    expect(inner.textContent).toContain('乙');
+    expect(outer.textContent).not.toContain('丙');
+    expect([...root.children].at(-1)?.textContent).toBe('丙');
+  });
+
+  it('开标签与正文同块时文字不丢、白名单属性保留、分屏锚点正常', () => {
+    const md = ['<div align=center id="hero" onclick="alert(1)">', '甲', '', '乙', '', '</div>', '', '丙'].join('\n');
+    const html = markdownToCleanHtml(md, { softLineBreaks: true });
+    const root = parseFragment(html);
+    const rawDiv = root.querySelector('div[align="center"]') as HTMLElement;
+    expect(rawDiv).toBeTruthy();
+    expect(rawDiv.id).toBe('hero');
+    expect(rawDiv.hasAttribute('onclick')).toBe(false);
+    expect(rawDiv.textContent).toContain('甲');
+    expect(html.toLowerCase()).not.toContain('onclick');
+    expect(root.textContent).toContain('乙');
+    expect(root.textContent).toContain('丙');
+    expect(root.querySelector('div[style*="text-align"]')).toBeNull();
+    const { anchors } = renderSplitPreview(md, undefined, true);
+    const byLine = new Map(anchors.map(a => [a.line, a.element]));
+    expect(byLine.get(0)?.textContent).toContain('甲');
+    expect(byLine.get(3)?.textContent).toBe('乙');
+    expect(byLine.get(7)?.textContent).toBe('丙');
+  });
+});
+
+describe('details 独立块内的代码示例不干扰外层居中配对', () => {
+  const sourceOf = (body: string) => [
+    '<div align=center>', '', '甲', '', '<details><summary>示例</summary>', '', body, '', '</details>', '', '乙', '', '</div>', '', '丙',
+  ].join('\n');
+  const bodies: Array<[string, string]> = [
+    ['围栏代码', '```html\n<div>\n```'],
+    ['行内代码', '`<div>`'],
+  ];
+  const centeredWrap = (root: ParentNode) => root.querySelector('div[style*="text-align:center"]') as HTMLElement | null;
+
+  it.each(bodies)('%s：markdownToCleanHtml 收拢甲、折叠块、乙，丙留在容器外，折叠块与代码完整', (_name, body) => {
+    const md = sourceOf(body);
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wrap = centeredWrap(root);
+    expect(wrap).toBeTruthy();
+    const list = [...root.querySelectorAll('p')];
+    const pA = list.find(p => p.textContent === '甲')!;
+    const pB = list.find(p => p.textContent === '乙')!;
+    const pC = list.find(p => p.textContent === '丙')!;
+    const details = root.querySelector('details')!;
+    expect(pA && pB && pC && details).toBeTruthy();
+    expect(wrap!.contains(pA)).toBe(true);
+    expect(wrap!.contains(details)).toBe(true);
+    expect(wrap!.contains(pB)).toBe(true);
+    expect(wrap!.contains(pC)).toBe(false);
+    expect(pC.parentNode).toBe(root);
+    expect(details.querySelector('summary')?.textContent).toBe('示例');
+    expect(details.querySelector('code')?.textContent).toContain('<div>');
+    if (body.startsWith('```')) expect(details.querySelector('pre code')).toBeTruthy();
+    else expect(details.querySelector('p code')).toBeTruthy();
+    expect(root.textContent).toContain('丙');
+  });
+
+  it.each(bodies)('%s：长图正文（upgradeTasks）同样居中并保留折叠块与代码', (_name, body) => {
+    const md = sourceOf(body);
+    const root = parseFragment(markdownToCleanHtml(md, { renderMath: true, softLineBreaks: true, upgradeTasks: true }));
+    const wrap = centeredWrap(root);
+    const details = root.querySelector('details')!;
+    expect(wrap).toBeTruthy();
+    expect(details).toBeTruthy();
+    expect(wrap!.contains(details)).toBe(true);
+    expect(wrap!.textContent).toContain('甲');
+    expect(wrap!.textContent).toContain('乙');
+    expect(wrap!.textContent).not.toContain('丙');
+    expect(details.querySelector('summary')?.textContent).toBe('示例');
+    expect(details.querySelector('code')?.textContent).toContain('<div>');
+  });
+
+  it.each(bodies)('%s：分屏渲染居中、锚点对应原文行号且文字顺序不丢', (_name, body) => {
+    const md = sourceOf(body);
+    const { fragment, anchors } = renderSplitPreview(md, undefined, true);
+    const wrap = centeredWrap(fragment);
+    expect(wrap).toBeTruthy();
+    const lines = md.split('\n');
+    const lineOf = (text: string) => lines.findIndex(line => line.trim() === text);
+    const byLine = new Map(anchors.map(a => [a.line, a.element]));
+    const pA = byLine.get(lineOf('甲'));
+    const pB = byLine.get(lineOf('乙'));
+    const pC = byLine.get(lineOf('丙'));
+    expect(pA?.textContent).toBe('甲');
+    expect(pB?.textContent).toBe('乙');
+    expect(pC?.textContent).toBe('丙');
+    expect(wrap!.contains(pA!)).toBe(true);
+    expect(wrap!.contains(pB!)).toBe(true);
+    expect(wrap!.contains(pC!)).toBe(false);
+    expect(wrap!.querySelector('details')?.textContent).toContain('示例');
+    expect(wrap!.querySelector('details code')?.textContent).toContain('<div>');
+    const text = fragment.textContent || '';
+    expect(text.indexOf('甲')).toBeLessThan(text.indexOf('示例'));
+    expect(text.indexOf('示例')).toBeLessThan(text.indexOf('乙'));
+    expect(text.indexOf('乙')).toBeLessThan(text.indexOf('丙'));
+  });
+
+  it.each(bodies)('%s：公众号、知乎、掘金发布保留居中容器、折叠块、代码与文字顺序', (_name, body) => {
+    const md = sourceOf(body);
+    for (const platform of ['wechat', 'zhihu', 'juejin'] as const) {
+      const { html, plain } = buildPlatformHtml(md, platform, 'blue', true);
+      const root = parseFragment(html);
+      const wrap = centeredWrap(root);
+      expect(wrap, platform).toBeTruthy();
+      expect(wrap!.querySelector('details')?.textContent, platform).toContain('示例');
+      expect(wrap!.querySelector('details code')?.textContent, platform).toContain('<div>');
+      expect(html, platform).toMatch(/text-align:\s*center/);
+      for (const text of ['甲', '示例', '乙', '丙']) expect(plain, `${platform} ${text}`).toContain(text);
+      expect(plain.indexOf('甲')).toBeLessThan(plain.indexOf('示例'));
+      expect(plain.indexOf('示例')).toBeLessThan(plain.indexOf('乙'));
+      expect(plain.indexOf('乙')).toBeLessThan(plain.indexOf('丙'));
+      expect(plain).toContain('<div>');
+    }
+  });
+
+  it.each([
+    ['围栏代码', '```html\n</details>\n<div>\n```'],
+    ['行内代码', '`</details>`\n\n<div>'],
+  ])('details 内%s里的伪 </details> 不会提前结束隔离，外层仍居中', (_name, body) => {
+    const md = sourceOf(body);
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wrap = centeredWrap(root);
+    expect(wrap).toBeTruthy();
+    expect(wrap!.textContent).toContain('甲');
+    expect(wrap!.textContent).toContain('示例');
+    expect(wrap!.textContent).toContain('乙');
+    expect(wrap!.textContent).not.toContain('丙');
+    expect([...root.children].at(-1)?.textContent).toBe('丙');
+  });
+
+  it.each([
+    '<pre><!-- </pre><div> --></pre>',
+    '<pre><span title="</pre>"><div></span></pre>',
+  ])('伪标签块 %s 不把内部 <div> 入栈，外层仍居中', (pseudo) => {
+    const md = ['<div align="center">', '', '甲', '', pseudo, '', '乙', '', '</div>', '', '丙'].join('\n');
+    const root = parseFragment(markdownToCleanHtml(md, { softLineBreaks: true }));
+    const wrap = centeredWrap(root);
+    expect(wrap).toBeTruthy();
+    expect(wrap!.textContent).toContain('甲');
+    expect(wrap!.textContent).toContain('乙');
+    expect(wrap!.textContent).not.toContain('丙');
+    expect([...root.children].at(-1)?.textContent).toBe('丙');
+  });
+});
+
+describe('普通围栏代码含引用前缀的 ``` 行不干扰外层居中与 Markdown 回写', () => {
+  const body = '```html\n> ```\n<div>\n```';
+  const markdown = [
+    '<div align=center>', '', '甲', '',
+    '<details><summary>示例</summary>', '', body, '', '</details>', '',
+    '乙', '', '</div>', '', '丙',
+  ].join('\n');
+
+  it('markdownToCleanHtml 保留外层居中容器、折叠块与围栏代码原文', () => {
+    const root = parseFragment(markdownToCleanHtml(markdown, { softLineBreaks: true }));
+    const wraps = root.querySelectorAll('div[style*="text-align:center"]');
+    expect(wraps).toHaveLength(1);
+    const wrap = wraps[0] as HTMLElement;
+    expect(wrap.textContent).toContain('甲');
+    expect(wrap.textContent).toContain('示例');
+    expect(wrap.textContent).toContain('乙');
+    expect(wrap.textContent).not.toContain('丙');
+    const details = wrap.querySelector('details')!;
+    expect(details).toBeTruthy();
+    expect(details.querySelector('summary')?.textContent).toBe('示例');
+    expect(details.querySelector('pre code')?.textContent).toContain('> ```\n<div>');
+    const pC = [...root.querySelectorAll('p')].find(p => p.textContent === '丙')!;
+    expect(pC).toBeTruthy();
+    expect(wrap.contains(pC)).toBe(false);
+  });
+
+  it('编辑器编辑别处再保存重开两轮，详情块、代码与居中标记均保持原样', () => {
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false, getSoftLineBreaks: () => true,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown(markdown);
+      for (let round = 1; round <= 2; round++) {
+        host.editor.view.dispatch(host.editor.state.tr.insertText('改', 1));
+        const saved = host.getMarkdown();
+        expect((saved.match(/^改$/gm) ?? []).length).toBe(round);
+        expect(saved).toContain('甲');
+        expect(saved).toContain(body);
+        expect(saved).toContain('<div align=center>');
+        expect(saved).toContain('</div>');
+        expect(saved).toContain('丙');
+        host.setMarkdown(saved);
+      }
+      expect(host.getMarkdown()).toContain(body);
+      expect(host.editor.view.dom.querySelector('details pre code')?.textContent).toContain('> ```\n<div>');
     } finally {
       host.destroy();
     }

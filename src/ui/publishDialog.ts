@@ -2,6 +2,7 @@
 // 只通过 initPublishDialog 注入的 getter 访问编辑器，不反向依赖 main.ts
 
 import { bridge, isMac, isTauri } from '../services/bridge';
+import { attachOverlayScrollbar } from './overlayScrollbar';
 import {
   buildPlatformArticle,
   buildPlatformHtml,
@@ -56,6 +57,8 @@ function d(): PublishDialogDeps {
 
 export function initPublishDialog(next: PublishDialogDeps): void {
   deps = next;
+  const stage = document.querySelector('.pub-preview-stage');
+  if (stage instanceof HTMLElement) attachOverlayScrollbar(stage);
   initArticleImagePane({
     showToast: (msg) => d().showToast(msg),
     pickSavePath: pickExportPath,
@@ -335,38 +338,155 @@ export function hideExportProgress(): void {
   if (dlg.open) dlg.close();
 }
 
+type PrintAbortReason = 'timeout' | 'superseded';
+
+class PrintAbortedError extends Error {
+  constructor(readonly reason: PrintAbortReason) {
+    super(reason === 'timeout' ? '图片加载超时，已取消本次打印，请稍后重试' : '打印已取消');
+    this.name = 'PrintAbortedError';
+  }
+}
+
+const PRINT_PREPARE_TIMEOUT_MS = 10_000;
+const PRINT_SHEET_FALLBACK_MS = 120_000;
+const PRINT_TIMEOUT_MESSAGE = '图片加载超时，已取消本次打印，请稍后重试';
+const PRINT_FAILED_MESSAGE = '无法打印，请检查系统打印设置后重试';
+
 let cleanupPrint: (() => void) | null = null;
+let cancelPrintRun: ((reason: PrintAbortReason) => void) | null = null;
+let printRunSeq = 0;
+// 已真正进入系统打印阶段（准备完成、即将或正在调用 window.print）的轮次编号，0 表示当前没有。
+let activePrintRunId = 0;
 
 // 系统打印读取整个页面。打印期间只显示快照，编辑器仍可正常切换标签。
 async function printSnapshot(tab: PublishDocument): Promise<void> {
-  const html = await buildPrintHtml(tab.title, tab.markdown, tab.filePath, tab.editorDom, ...breakArgs(tab));
-  const page = new DOMParser().parseFromString(html, 'text/html');
-  const sheet = document.createElement('section');
-  sheet.id = 'publish-print';
-  const style = document.createElement('style');
-  style.media = 'print';
-  style.textContent = page.head.querySelector('style')?.textContent ?? '';
-  sheet.append(style, ...page.body.childNodes);
-  cleanupPrint?.();
-  document.body.append(sheet);
-  document.body.classList.add('printing-article');
+  // 新一轮打印开始前先作废上一轮还没收尾的任务：立刻清理旧快照并让旧等待返回，避免旧任务迟到调起系统打印。
+  cancelPrintRun?.('superseded');
+  const runId = ++printRunSeq;
+  let sheet: HTMLElement | null = null;
+  let prepareTimer: number | undefined;
+  let fallbackTimer: number | undefined;
+  let aborted: PrintAbortReason | null = null;
+  let rejectCancelled: ((err: PrintAbortedError) => void) | null = null;
+
   const cleanup = () => {
-    window.clearTimeout(timeout);
-    window.removeEventListener('afterprint', cleanup);
-    sheet.remove();
+    window.clearTimeout(prepareTimer);
+    prepareTimer = undefined;
+    window.clearTimeout(fallbackTimer);
+    fallbackTimer = undefined;
+    window.removeEventListener('afterprint', onAfterprint);
+    sheet?.remove();
+    sheet = null;
     document.body.classList.remove('printing-article');
-    cleanupPrint = null;
+    if (cleanupPrint === cleanup) cleanupPrint = null;
+    if (cancelPrintRun === abort) cancelPrintRun = null;
+    if (activePrintRunId === runId) activePrintRunId = 0;
   };
-  cleanupPrint = cleanup;
-  // 部分系统打印窗口取消后不会发出结束事件。
-  const timeout = window.setTimeout(cleanup, 120_000);
-  window.addEventListener('afterprint', cleanup, { once: true });
+  // afterprint 是窗口级事件，分不清属于哪一轮：只有真正在打印的当轮才能清理自己，
+  // 上一轮迟到的 afterprint 不能动新一轮的快照、定时器与打印锁。
+  const onAfterprint = () => {
+    if (activePrintRunId !== runId) return;
+    cleanup();
+  };
+  const abort = (reason: PrintAbortReason) => {
+    if (aborted) return;
+    aborted = reason;
+    cleanup();
+    const reject = rejectCancelled;
+    rejectCancelled = null;
+    reject?.(new PrintAbortedError(reason));
+  };
+  cancelPrintRun = abort;
+  const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
+  void cancelled.catch(() => {});
+
   try {
-    await Promise.all([...sheet.querySelectorAll('img')].map(img => img.decode?.().catch(() => {})));
-    if (sheet.isConnected) window.print();
+    // 整个准备阶段共用一个 10 秒超时：构建打印稿、插入快照到所有图片解码完成，任何一步卡住都能及时收尾。
+    prepareTimer = window.setTimeout(() => abort('timeout'), PRINT_PREPARE_TIMEOUT_MS);
+    const html = await Promise.race([
+      buildPrintHtml(tab.title, tab.markdown, tab.filePath, tab.editorDom, ...breakArgs(tab)),
+      cancelled,
+    ]);
+    if (aborted || runId !== printRunSeq) return;
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    const next = document.createElement('section');
+    next.id = 'publish-print';
+    const style = document.createElement('style');
+    style.media = 'print';
+    style.textContent = page.head.querySelector('style')?.textContent ?? '';
+    next.append(style, ...page.body.childNodes);
+    cleanupPrint?.();
+    sheet = next;
+    document.body.append(next);
+    document.body.classList.add('printing-article');
+    cleanupPrint = cleanup;
+
+    await Promise.race([
+      Promise.all([...next.querySelectorAll('img')].map(img => Promise.resolve(img.decode?.()).catch(() => {}))),
+      cancelled,
+    ]);
+    if (aborted || runId !== printRunSeq || !next.isConnected) return;
+    // 准备完成，系统打印窗口可能停留任意长时间，不再受准备超时约束。
+    window.clearTimeout(prepareTimer);
+    prepareTimer = undefined;
+    rejectCancelled = null;
+    // 图片解码完成、真正调起系统打印前才登记 afterprint 与 120 秒兜底清理：
+    // 准备阶段（尤其是图片解码等待期间）不监听 afterprint，上一轮迟到的事件清不掉本轮的 10 秒准备超时。
+    activePrintRunId = runId;
+    window.addEventListener('afterprint', onAfterprint, { once: true });
+    // 部分系统打印窗口取消后不会发出结束事件。
+    fallbackTimer = window.setTimeout(() => {
+      if (activePrintRunId === runId) cleanup();
+    }, PRINT_SHEET_FALLBACK_MS);
+    // 浏览器同步返回 void，macOS 原生打印可能返回 Promise；异步拒绝也要捕获并清理快照。
+    await window.print();
   } catch (err) {
     if (cleanupPrint === cleanup) cleanup();
+    if (aborted === 'superseded') return;
     throw err;
+  } finally {
+    if (cleanupPrint !== cleanup) {
+      // 未进入或已退出快照显示阶段：释放本轮定时器与取消入口，避免残留。
+      window.clearTimeout(prepareTimer);
+      prepareTimer = undefined;
+      rejectCancelled = null;
+      if (cancelPrintRun === abort) cancelPrintRun = null;
+    }
+  }
+}
+
+let printPreparing = false;
+let printPrepareRun = 0;
+let lastPrintTriggeredAt = Number.NEGATIVE_INFINITY;
+const PRINT_REENTRY_WINDOW_MS = 400;
+
+/**
+ * 全局打印入口：Ctrl/⌘+P 与 macOS 原生「文件 → 打印…」共用，直接调起系统打印窗口。
+ * 复用 printSnapshot 的排版快照（所见即所得 / 源码 / 分屏都按同一份正文重新构建），
+ * 避免源码模式打出空白页或图表没有按印刷配色重绘。
+ */
+export async function printCurrentDocument(): Promise<void> {
+  if (printPreparing || Date.now() - lastPrintTriggeredAt < PRINT_REENTRY_WINDOW_MS) return;
+  if (blocked()) return;
+  const run = ++printPrepareRun;
+  printPreparing = true;
+  lastPrintTriggeredAt = Date.now();
+  try {
+    const tab = exportDocument(true);
+    if (!tab.markdown.trim() && !tab.editorDom?.textContent?.trim()) {
+      d().showToast('当前文档为空，暂无可打印内容');
+      return;
+    }
+    await printSnapshot(tab);
+  } catch (err) {
+    if (err instanceof PrintAbortedError) {
+      if (err.reason === 'timeout') d().showToast(PRINT_TIMEOUT_MESSAGE);
+    } else {
+      d().showToast(PRINT_FAILED_MESSAGE);
+    }
+  } finally {
+    // 只释放本轮持有的锁，避免被新一轮打印接管后误释放。
+    if (printPrepareRun === run) printPreparing = false;
   }
 }
 
@@ -381,8 +501,9 @@ export async function handleExportPdf(): Promise<void> {
     if (isMac()) d().showToast('请在打印窗口左下角选择「PDF → 存储为 PDF」（建议取消页眉页脚）');
     try {
       await printSnapshot(tab);
-    } catch {
-      d().showToast('无法打印，请检查系统打印设置后重试');
+    } catch (err) {
+      const timeout = err instanceof PrintAbortedError && err.reason === 'timeout';
+      d().showToast(timeout ? PRINT_TIMEOUT_MESSAGE : PRINT_FAILED_MESSAGE);
     }
     return;
   }
