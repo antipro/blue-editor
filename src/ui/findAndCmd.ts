@@ -408,6 +408,22 @@ function changeHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6): void {
   else editor.chain().focus().setHeading({ level }).run();
 }
 
+/** 命令面板切换引用块：保护规则与标题命令一致，源码或分屏右栏源码中不误改左侧富文本正文 */
+function toggleBlockquoteFromPalette(): void {
+  if (d().isSourceMode() || activeSource()) {
+    d().showToast('请切回左侧正文后再切换引用块');
+    return;
+  }
+  const { editor } = d().getEditorHost();
+  if (!editor || editor.isDestroyed || !editor.isEditable) return;
+  // 与浮条一致：表格单元格内不允许切换引用块，避免保存重开后格式丢失。
+  if (editor.isActive('table')) {
+    d().showToast('表格内暂不支持切换引用块');
+    return;
+  }
+  editor.chain().focus().toggleBlockquote().run();
+}
+
 function collectCommands(): CmdEntry[] {
   const settings = d().getSettings();
   const host = d().getEditorHost();
@@ -445,7 +461,8 @@ function collectCommands(): CmdEntry[] {
     { title: '设为四级标题', sub: 'H4 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+4`, run: () => changeHeading(4) },
     { title: '设为五级标题', sub: 'H5 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+5`, run: () => changeHeading(5) },
     { title: '设为六级标题', sub: 'H6 · 标题开头按 Backspace 可逐级退回', kbd: `${modKey}+Alt+6`, run: () => changeHeading(6) },
-    { title: '转为正文段落', sub: '取消标题级别，恢复普通正文样式', run: () => changeHeading(0) },
+    { title: '转为正文段落', sub: '取消标题级别，恢复普通正文样式', kbd: `${modKey}+Alt+0`, run: () => changeHeading(0) },
+    { title: '引用块', sub: '把当前段落或选中的几段话变成引用，再执行一次取消', kbd: `${modKey}+Shift+B`, run: () => toggleBlockquoteFromPalette() },
     { title: '搜索整个文件夹', sub: '在当前文件夹中查找文字', kbd: 'Ctrl+Shift+F', run: () => { d().toggleSidebar(true, false); d().switchSidebarPane('search', { persist: false, autoFocus: true, byUser: true }); } },
     {
       title: '关闭当前文件夹',
@@ -473,7 +490,7 @@ function collectCommands(): CmdEntry[] {
     { title: '重置侧栏与正文宽度', sub: '恢复默认侧栏和适中版心，退出全宽', run: () => d().resetSidebarAndEditorWidths() },
     { title: '检查在线更新', sub: '点击底部版本号也可随时检查', run: () => void openUpdateDialog(true) },
     { title: '使用说明与快捷键速查 (F1)', sub: '4 类核心功能大白话说明，关键词秒查', kbd: 'F1', run: () => openHelpDialog() },
-    { title: '复制选区为 Markdown', sub: '输出选区的精确 Markdown 源码', kbd: 'Ctrl+Alt+C', run: () => void d().copySelectionAsMarkdown() },
+    { title: '复制选区为 Markdown', sub: `输出选区的精确 Markdown 源码；仅源码模式下响应 ${modKey}+Alt+C，富文本正文里该键被代码块快捷键占用`, kbd: `源码 · ${modKey}+Alt+C`, run: () => void d().copySelectionAsMarkdown() },
     {
       title: '一键切换浅色 / 深色',
       sub: `当前偏好：${getSkinMeta(getLightSkin()).name} ↔ ${getSkinMeta(getDarkSkin()).name}`,

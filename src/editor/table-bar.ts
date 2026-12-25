@@ -4,6 +4,7 @@ import type { Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import { findTable, type FindNodeResult } from '@tiptap/pm/tables';
 import { iconSvg, type IconName } from '../utils/icons';
+import { isMac } from '../services/bridge';
 
 export class TableToolbarController {
   private el: HTMLElement;
@@ -186,7 +187,7 @@ export class TableToolbarController {
   }
 }
 
-type FormatKey = 'bold' | 'italic' | 'strike' | 'code' | 'link';
+type FormatKey = 'bold' | 'italic' | 'strike' | 'code' | 'link' | 'quote';
 
 export class BubbleToolbarController {
   private el: HTMLElement;
@@ -216,16 +217,19 @@ export class BubbleToolbarController {
     this.mainRow.className = 'bubble-main-row';
     this.mainRow.style.display = 'contents';
 
+    // 提示文案里的修饰键跟随平台：macOS 用 ⌘，其余平台用 Ctrl。
+    const modKey = isMac() ? '⌘' : 'Ctrl';
     const formatItems: Array<{
       key: Exclude<FormatKey, 'link'>;
       icon: IconName;
       title: string;
       run: () => void;
     }> = [
-      { key: 'bold', icon: 'bold', title: '加粗 (Ctrl+B)', run: () => this.editor.chain().focus().toggleBold().run() },
-      { key: 'italic', icon: 'italic', title: '斜体 (Ctrl+I)', run: () => this.editor.chain().focus().toggleItalic().run() },
+      { key: 'bold', icon: 'bold', title: `加粗 (${modKey}+B)`, run: () => this.editor.chain().focus().toggleBold().run() },
+      { key: 'italic', icon: 'italic', title: `斜体 (${modKey}+I)`, run: () => this.editor.chain().focus().toggleItalic().run() },
       { key: 'strike', icon: 'strike', title: '删除线', run: () => this.editor.chain().focus().toggleStrike().run() },
       { key: 'code', icon: 'code', title: '行内代码', run: () => this.editor.chain().focus().toggleCode().run() },
+      { key: 'quote', icon: 'quote', title: `引用块 (${modKey}+Shift+B)`, run: () => this.toggleQuote() },
     ];
 
     for (const item of formatItems) {
@@ -235,6 +239,8 @@ export class BubbleToolbarController {
       btn.setAttribute('aria-label', item.title);
       btn.innerHTML = iconSvg(item.icon, 14);
       btn.addEventListener('mousedown', (e) => {
+        // 只响应鼠标左键，右键按下不改动正文格式。
+        if (e.button !== 0) return;
         e.preventDefault();
         item.run();
         this.syncActiveStates();
@@ -254,6 +260,7 @@ export class BubbleToolbarController {
     linkBtn.setAttribute('aria-label', '插入或编辑链接');
     linkBtn.innerHTML = iconSvg('link', 14);
     linkBtn.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
       e.preventDefault();
       this.enterLinkMode();
     });
@@ -333,14 +340,17 @@ export class BubbleToolbarController {
     this.el.append(this.mainRow, this.linkRow);
 
     okBtn.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
       e.preventDefault();
       this.applyLink();
     });
     this.linkClearBtn.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
       e.preventDefault();
       this.removeLink();
     });
     cancelBtn.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
       e.preventDefault();
       this.exitLinkMode(true);
     });
@@ -368,12 +378,19 @@ export class BubbleToolbarController {
 
   }
 
+  /** 切换当前选区所在段落的引用块；仅富文本可编辑状态生效，沿用 mousedown 防失焦与可撤销事务 */
+  private toggleQuote(): void {
+    if (this.editor.isDestroyed || !this.editor.isEditable) return;
+    this.editor.chain().focus().toggleBlockquote().run();
+  }
+
   private syncActiveStates(): void {
-    const keys: FormatKey[] = ['bold', 'italic', 'strike', 'code', 'link'];
+    const keys: FormatKey[] = ['bold', 'italic', 'strike', 'code', 'link', 'quote'];
     for (const k of keys) {
       const btn = this.formatButtons.get(k);
       if (!btn) continue;
-      const active = this.editor.isActive(k);
+      // 引用块是块级节点 blockquote，其余为行内标记
+      const active = k === 'quote' ? this.editor.isActive('blockquote') : this.editor.isActive(k);
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     }

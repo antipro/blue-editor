@@ -1992,13 +1992,17 @@ body.is-resizing-col {
   opacity: 1;
 }
 
-/* 纯 Markdown 连续徽章/小图段落：忽略行内软换行，横向排成一行 */
+/* 纯 Markdown 连续徽章/小图段落：忽略行内软换行，横向排成一行；徽章统一限高 28px、只缩不放，
+   标准 20px 小徽章保持原尺寸，正文独立大图（非 .blue-img-row 内）不受影响 */
 .ProseMirror p.blue-img-row [data-blue-soft="1"] { display: none; }
-.ProseMirror p.blue-img-row .resizable-img-wrap { margin: 0; }
-.ProseMirror p.blue-img-row .resizable-img-wrap + .resizable-img-wrap { margin-left: .5em; }
+.ProseMirror p.blue-img-row .resizable-img-wrap { margin: 0 4px; vertical-align: middle; }
+.ProseMirror p.blue-img-row .resizable-img-wrap img { width: auto; height: auto; max-height: 28px; }
 .split-preview p.blue-img-row img {
   display: inline-block;
   vertical-align: middle;
+  width: auto;
+  height: auto;
+  max-height: 28px;
   margin: 0 4px 4px 0;
 }
 
@@ -4349,12 +4353,18 @@ dialog::backdrop {
 }
 
 /* ---------- 使用说明速查弹窗 ---------- */
+/* 常见桌面屏默认 700px 高，一屏完整展示 9 张说明卡片；矮窗口按视口收缩，内部滚动、关闭按钮始终可见 */
+#help-dialog {
+  max-height: none;
+}
+
 .help-box {
-  max-height: 84vh;
+  height: min(700px, calc(100vh - 32px));
+  max-height: min(700px, calc(100vh - 32px));
 }
 
 .help-toolbar {
-  padding: 12px 16px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--ui-border);
 }
 
@@ -4406,7 +4416,7 @@ dialog::backdrop {
 }
 
 .help-body {
-  padding: 12px 16px;
+  padding: 10px 16px;
   overflow-y: auto;
   min-height: 0;
   flex: 1;
@@ -4419,17 +4429,17 @@ dialog::backdrop {
 .help-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .help-card {
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-md);
   background: var(--ui-panel);
-  padding: 11px 12px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .help-card-top {
@@ -4454,7 +4464,7 @@ dialog::backdrop {
 .help-card-desc {
   margin: 0;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--ui-text2);
   flex: 1;
 }
@@ -4498,7 +4508,7 @@ dialog::backdrop {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px;
+  padding: 8px 16px;
   border-top: 1px solid var(--ui-border);
   background: linear-gradient(var(--ui-accent-soft), var(--ui-accent-soft)), var(--ui-sheet);
   font-size: 12px;

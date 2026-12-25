@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JSONContent } from '@tiptap/core';
 
 vi.mock('../bridge', () => ({
+  isMac: () => false,
   resolveLocalFilePath: vi.fn((src: string) => (src === './local.png' ? '/docs/local.png' : null)),
   bridge: { readImageBase64: vi.fn() },
 }));
@@ -435,6 +436,73 @@ describe('buildPrintHtml 居中与徽章横排', () => {
       expect(css).toMatch(/p\.blue-img-row\s+img,\s*p\.blue-img-row\s+\.resizable-img-wrap\s*\{[^}]*display:\s*inline-block;[^}]*vertical-align:\s*middle;[^}]*margin:\s*0 3px 4px 0;/);
     }
     expect(dom.innerHTML).toBe(before);
+  });
+
+  it('徽章行打印与单文件 HTML 导出均限高 28px 且保持比例，正文大图规则不受影响', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = [
+      '<p class="blue-img-row">',
+      '<span class="resizable-img-wrap"><img src="data:image/png;base64,AAAA" alt="徽章甲"></span>',
+      '<span class="resizable-img-wrap"><img src="data:image/png;base64,AAAA" alt="徽章乙"></span>',
+      '</p>',
+    ].join('');
+    const printCss = new DOMParser()
+      .parseFromString(await buildPrintHtml('标题', '', null, dom, true), 'text/html')
+      .querySelector('style')!.textContent ?? '';
+    const printBadgeRule = printCss.match(/p\.blue-img-row img \{[^}]*\}/)?.[0] ?? '';
+    expect(printBadgeRule).toMatch(/max-height:\s*28px/);
+    expect(printBadgeRule).toMatch(/width:\s*auto/);
+    expect(printBadgeRule).toMatch(/height:\s*auto/);
+    expect(printBadgeRule).not.toMatch(/(?<!max-)height:\s*28px/);
+    // 打印稿里的普通图片仍按 max-width 100% + height auto 缩放，不套用徽章限高
+    const printBaseImg = printCss.match(/(?:^|\n)\s*img \{[^}]*\}/)?.[0] ?? '';
+    expect(printBaseImg).toContain('max-width: 100%');
+    expect(printBaseImg).not.toContain('max-height');
+
+    const standaloneHtml = await buildStandaloneHtml('标题', '![徽章甲](https://example.com/a.png)\n![徽章乙](https://example.com/b.png)', null);
+    const page = new DOMParser().parseFromString(standaloneHtml, 'text/html');
+    expect(page.querySelector('p.blue-img-row')?.querySelectorAll('img')).toHaveLength(2);
+    const standaloneCss = page.querySelector('style')!.textContent ?? '';
+    expect(standaloneCss).toMatch(/p\.blue-img-row img \{[^}]*max-height:\s*28px/);
+    expect(standaloneCss).toMatch(/(?:^|\n)\s*img \{ max-width: 100%; border-radius: 6px; \}/);
+  });
+});
+
+describe('一稿多发（公众号 / 知乎 / 掘金）徽章横排行内联限高', () => {
+  const md = '![徽章甲](https://example.com/a.png)\n![徽章乙](https://example.com/b.png)\n\n![独立大图](https://example.com/big.png)';
+
+  it.each(['wechat', 'zhihu', 'juejin'] as const)('%s 路径为徽章行图片写入内联限高，独立大图不受影响', (platform) => {
+    const article = buildPlatformHtml(md, platform, 'blue');
+    expect(article.html).toContain('max-height: 28px');
+    const body = new DOMParser().parseFromString(article.html, 'text/html').body;
+    const badgeA = body.querySelector<HTMLImageElement>('img[alt="徽章甲"]')!;
+    const badgeB = body.querySelector<HTMLImageElement>('img[alt="徽章乙"]')!;
+    const big = body.querySelector<HTMLImageElement>('img[alt="独立大图"]')!;
+    expect(badgeA).not.toBeNull();
+    expect(badgeB).not.toBeNull();
+    expect(big).not.toBeNull();
+    for (const badge of [badgeA, badgeB]) {
+      expect(badge.style.maxHeight).toBe('28px');
+      expect(badge.style.width).toBe('auto');
+      expect(badge.style.height).toBe('auto');
+      expect(badge.getAttribute('style')).toContain('max-height: 28px');
+      // 发布内容清理了徽章行类名，限高只能靠内联样式保留；只缩不放，不写死 height/border 破坏比例。
+      expect(badge.style.cssText).not.toMatch(/(?<!max-)height:\s*28px/);
+    }
+    // 独立大图只按 max-width 缩放，不套用徽章限高，也不被强行改成固定宽高。
+    expect(big.style.maxHeight).toBe('');
+    expect(big.getAttribute('style') || '').not.toContain('max-height');
+    expect(big.style.width).toBe('');
+    expect(big.style.maxWidth).toBe('100%');
+    expect(big.style.height).toBe('auto');
+    // 清理类名后不再残留 blue-img-row 类。
+    expect(article.html).not.toContain('blue-img-row');
+  });
+
+  it('关闭暗色主题（极客青墨）时徽章限高同样生效', () => {
+    const body = new DOMParser().parseFromString(buildPlatformHtml(md, 'zhihu', 'tech').html, 'text/html').body;
+    expect(body.querySelector<HTMLImageElement>('img[alt="徽章甲"]')!.style.maxHeight).toBe('28px');
+    expect(body.querySelector<HTMLImageElement>('img[alt="独立大图"]')!.style.maxHeight).toBe('');
   });
 });
 

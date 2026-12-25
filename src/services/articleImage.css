@@ -608,6 +608,15 @@ body {
   margin-bottom: 1em;
 }
 
+/* 徽章横排行与编辑器保持一致：只缩不放，限高 28px，标准 20px 小徽章保持原尺寸 */
+.blue-article-root p.blue-img-row img {
+  display: inline-block;
+  width: auto;
+  height: auto;
+  max-height: 28px;
+  margin: 0 3px 4px 0;
+}
+
 .blue-article-root .blue-img-placeholder {
   display: flex;
   align-items: center;

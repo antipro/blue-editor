@@ -350,6 +350,14 @@ function formatPlatformHost(
     li.removeAttribute('data-checked');
   });
 
+  // 徽章横排行限高 28px：下面会统一清理类名，这里先把限高写成内联样式，只缩不放且只作用于徽章行内图片，独立大图不受影响。
+  // 直接拼写 style 属性文本，避免部分内核把 max-width 与 max-height 合并成简写时丢掉限高。
+  host.querySelectorAll<HTMLImageElement>('.blue-img-row img').forEach((img) => {
+    const base = (img.getAttribute('style') || '').trim().replace(/;+$/, '');
+    const limit = 'max-height: 28px; width: auto; height: auto;';
+    img.setAttribute('style', base ? `${base}; ${limit}` : limit);
+  });
+
   host.querySelectorAll('*').forEach((el) => {
     el.removeAttribute('class');
     el.removeAttribute('data-kind');
@@ -1121,6 +1129,7 @@ export async function buildStandaloneHtml(
   th { background: #f6f8fb; }
   ${taskListCss}
   img { max-width: 100%; border-radius: 6px; }
+  p.blue-img-row img { display: inline-block; vertical-align: middle; width: auto; height: auto; max-height: 28px; margin: 0 3px 4px 0; }
   figure.blue-diagram { background: white; text-align: center; margin: 1em 0; max-width: 100%; overflow-x: auto; }
   figure.blue-diagram > svg { display: block; margin: auto; height: auto; }
   ${lightHljsCss}
@@ -1484,6 +1493,8 @@ export async function buildPrintHtml(
   .raw-html-block-preview [align="center"] { text-align: center; }
   p.blue-img-row img,
   p.blue-img-row .resizable-img-wrap { display: inline-block; vertical-align: middle; margin: 0 3px 4px 0; }
+  /* 徽章行只缩不放：限高 28px，保持比例，标准 20px 小徽章保持原尺寸，正文大图不受影响 */
+  p.blue-img-row img { width: auto; height: auto; max-height: 28px; }
   .math-block { margin: 0.9em 0; padding: 10px 14px; background: #f8fafc; border-radius: 6px; text-align: center; break-inside: avoid; }
   ${lightHljsCss}
   ${katexCss}

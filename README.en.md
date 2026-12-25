@@ -45,7 +45,7 @@ In a music player, you browse playlists and organize your library in one view. W
 
 **The everyday workspace** is your playlist view. A compact toolbar keeps common actions handy. A single row at the top of the sidebar gives you access to a nested file tree, workspace search, and a collapsible outline. Look up a note as you write, or jump between sections as you rework a long draft.
 
-Open writing preferences in the bottom right to adjust line spacing, choose a text width (Compact, Medium, or Wide), and toggle focus and typewriter modes independently. Press `Ctrl+\` to view the document and Markdown source side by side. Both panes scroll together. Drag the divider to give the left pane 28–72% of the space, or double-click to return to a 50/50 split.
+Open writing preferences in the bottom right to adjust line spacing, choose a text width (Compact 680 px, Medium 780 px, or Wide 1080 px, or a custom width from 560 to 1600 px, or fill the full width), use A- / A+ to scale body text from 11 to 32 px, and toggle focus and typewriter modes independently. The font-size slider in Settings covers 12 to 28 px in 0.5 px steps. Press `Ctrl+\` to view the document and Markdown source side by side. Both panes scroll together. Drag the divider to give the left pane 28–72% of the space, or double-click to return to a 50/50 split.
 
 Press `F11` to enter **immersive mode**, the editor’s version of the turntable view. The sidebar folds away and the page glides to the center. The line you’re typing stays at the same height on screen, so you can keep writing. Switching either way preserves your text width and split ratio and leaves focus mode alone.
 
@@ -148,7 +148,11 @@ Get the latest build from [GitHub Releases](https://github.com/betterblueblue/bl
 | --- | --- |
 | `F11` | Toggle immersive mode independently of focus mode |
 | `Ctrl+J` / `Cmd+J` | Open the document outline |
-| `Ctrl+B` | Toggle the sidebar outside the rich text editor; toggle bold inside it |
+| `Ctrl+B` / `Cmd+B` | Toggle the sidebar outside the rich text editor; toggle bold inside it |
+| `Ctrl+Shift+B` / `Cmd+Shift+B` | Toggle blockquote |
+| `Ctrl+Shift+7` / `Ctrl+Shift+8` / `Ctrl+Shift+9` | Toggle ordered list / bullet list / task list (use `Cmd` on macOS) |
+| `Ctrl+Alt+0` / `Cmd+Alt+0` | Turn the current heading or paragraph into body text |
+| `Ctrl+Shift+S` / `Cmd+Shift+S` | Toggle strikethrough inside the rich-text editor; outside the editor or in source mode it is Save As |
 | `/` | Open the block menu |
 | `Ctrl+Alt+1–6` / `Cmd+Alt+1–6` | Set heading level 1–6; press `Backspace` at the start of a heading to step it back down to body text |
 | `Ctrl+P` / `Cmd+P` | Print the current document with the page layout and print colors (works in source mode too) |
@@ -162,8 +166,10 @@ Get the latest build from [GitHub Releases](https://github.com/betterblueblue/bl
 | `Ctrl+\` | Toggle the side-by-side split view |
 | `Ctrl+Shift+F` | Search the entire workspace |
 | `Ctrl+Shift+D` | Toggle light / dark mode |
-| `Ctrl+scroll` | Zoom document text (`Ctrl+0` resets to default) |
+| `Ctrl+scroll` | Zoom document text from 11 to 32 px (`Ctrl+0` resets to the default 15.5 px; the Settings font-size slider covers 12 to 28 px) |
 | `Ctrl+N` / `Ctrl+W` | New / close tab |
+
+> Text width options live in Writing Preferences in the bottom bar and in Settings: Compact 680 px, Medium 780 px, Wide 1080 px, a custom width from 560 to 1600 px in 20 px steps, or full width.
 
 Press `F1` in the app for the full shortcut list and interactive demos.
 
