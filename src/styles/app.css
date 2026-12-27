@@ -2858,7 +2858,7 @@ body.focus-mode.is-typing #statusbar:focus-within {
   flex: 1;
 }
 
-.stab, .settab, .ptab, [data-theme-mode], .lh-presets button, [data-pub-width], [data-aimg-width] {
+.stab, .settab, .ptab, [data-theme-mode], .lh-presets button, [data-pub-width], [data-aimg-width], [data-card-mode] {
   flex: 1;
   min-height: 24px;
   padding: 0 6px;
@@ -2877,11 +2877,11 @@ body.focus-mode.is-typing #statusbar:focus-within {
   transition: background-color 120ms, color 120ms, box-shadow 120ms, scale 150ms;
 }
 
-:is(.stab, .settab, .ptab, [data-theme-mode], .lh-presets button, [data-pub-width], [data-aimg-width]):hover {
+:is(.stab, .settab, .ptab, [data-theme-mode], .lh-presets button, [data-pub-width], [data-aimg-width], [data-card-mode]):hover {
   color: var(--ui-text);
 }
 
-:is(.settab, .ptab, [data-theme-mode], .lh-presets button, [data-pub-width], [data-aimg-width]).active {
+:is(.settab, .ptab, [data-theme-mode], .lh-presets button, [data-pub-width], [data-aimg-width], [data-card-mode]).active {
   background: var(--ui-card);
   color: var(--ui-accent);
   font-weight: 600;

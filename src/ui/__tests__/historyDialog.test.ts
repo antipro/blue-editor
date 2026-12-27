@@ -16,11 +16,11 @@ function setup() {
   const dlg = document.querySelector('dialog')!;
   dlg.showModal = () => { dlg.open = true; };
   dlg.close = () => { dlg.open = false; dlg.dispatchEvent(new Event('close')); };
-  const tab = { id: 'a', path: '/a.md', title: 'a.md' };
+  const tab = { id: 'a', path: '/a.md', title: 'a.md', locked: false };
   const onRestored = vi.fn();
   const showToast = vi.fn();
   const getMarkdown = vi.fn(() => '当前稿');
-  initHistoryDialog({ getActiveTab: () => tab, getMarkdown, onRestored, showToast, showConfirmDialog: async () => 'primary' });
+  initHistoryDialog({ isReadOnly: () => tab.locked, getActiveTab: () => tab, getMarkdown, onRestored, showToast, showConfirmDialog: async () => 'primary' });
   bindHistoryDialogEvents();
   const list = vi.spyOn(bridge, 'historyList').mockResolvedValue([{ ts: 20, size: 3 }, { ts: 10, size: 3 }]);
   const read = vi.spyOn(bridge, 'historyRead').mockImplementation(async (_, ts) => `旧稿${ts}`);
@@ -45,6 +45,25 @@ describe('时光机', () => {
     expect(read.mock.invocationCallOrder[0]).toBeLessThan(snap.mock.invocationCallOrder[0]);
     expect(snap).toHaveBeenCalledWith('/a.md', '当前稿', 'backup');
     expect(onRestored).toHaveBeenCalledTimes(1);
+  });
+
+  it('M4 只读时允许查看历史，无法恢复，读取快照期间变只读也不备份', async () => {
+    const { tab, restore, read, snap, onRestored, diff } = setup();
+    tab.locked = true;
+    await openHistoryDialog();
+    expect(diff.textContent).toContain('旧稿20');
+    expect(restore.disabled).toBe(true);
+    expect(restore.textContent).toContain('退出只读审阅');
+    restore.dispatchEvent(new MouseEvent('click'));
+    expect(snap).not.toHaveBeenCalled();
+    tab.locked = false;
+    await openHistoryDialog();
+    expect(restore.disabled).toBe(false);
+    read.mockImplementationOnce(async () => { tab.locked = true; return '旧稿20'; });
+    restore.click();
+    await vi.waitFor(() => expect(restore.textContent).toContain('退出只读审阅'));
+    expect(snap).not.toHaveBeenCalled();
+    expect(onRestored).not.toHaveBeenCalled();
   });
 
   it('备份失败后正文不变，错误在弹窗内可见', async () => {

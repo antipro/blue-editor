@@ -33,11 +33,23 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+**New in v1.15.0** · [Review and annotate AI drafts](docs/USER_GUIDE.md#ai-稿件审阅与批注) · [Multi-page 3:4 cards](docs/USER_GUIDE.md#多页-34-图文卡片)
+
 ![Blue Editor v1.9.9 demo: the main editor in Porcelain, large Mermaid diagram preview, switching between six themes, Midnight split view, a Pine Ink quote card, and the WeChat 375 px phone preview](docs/screenshots/demo.gif)
 
 ## Features
 
 Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the Windows installer at 3.35 MiB.
+
+### Review and annotate AI drafts
+
+Click the lock in the top bar to review a draft in read-only mode. Select a passage and add a comment. From **批注** next to the outline, copy all feedback in one click and paste it into your external agent. Each request includes the original passage and its section heading, with the file name or workspace-relative path at the top. Once the agent edits the same file, choose **查看本轮差异** to step through word-level changes. Mark the draft as reviewed to compare the next round against this version.
+
+Review works locally without an AI model. Blue Editor stores comments separately on your device and leaves them out of the Markdown file, published text, and exports.
+
+### Multi-page 3:4 cards
+
+Open **发布 / 导出 → 金句卡 → 多页图文** to turn the whole article into a set of 900 × 1200 PNGs. Pick one of six themes with distinct vector patterns, add a cover and byline, and let the text flow across pages. You can also start a new page at each `##` heading or `---` divider. Each PNG matches its preview pixel for pixel. Copy one page or export the numbered set to a new subfolder. Repeat exports get a unique folder name so earlier sets stay intact.
 
 ### Two writing modes
 

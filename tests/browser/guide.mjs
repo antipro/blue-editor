@@ -144,7 +144,7 @@ async function workshop(width) {
   await go('guide/?workshop='+width);
   await noOverflow();
   const mobile = width===390;
-  await check(`document.querySelectorAll('[data-card]').length===32 && document.querySelectorAll('.shelf').length===4`);
+  await check(`document.querySelectorAll('[data-card]').length===34 && document.querySelectorAll('.shelf').length===4`);
   const first = '我用Markdown写了封信,想把山里的秋天寄给你。';
   await check(`article.querySelector('p').textContent==='${first}' && article.querySelectorAll('p')[1].getBoundingClientRect().bottom<=article.getBoundingClientRect().bottom && document.querySelector('canvas').getBoundingClientRect().top<innerHeight && !document.activeElement.isContentEditable`);
   await check(`!performance.getEntriesByType('resource').some(e=>/\\.epub|\\.webp|github|:36677\\//.test(e.name))`);
@@ -360,7 +360,7 @@ async function workshop(width) {
 }
 async function guide(width) {
   await go('guide/');
-  await check(`document.querySelectorAll('#manual details').length===18 && !document.querySelector('#search').hidden`);
+  await check(`document.querySelectorAll('#manual details').length===22 && !document.querySelector('#search').hidden`);
   await noOverflow();
   await check(`getComputedStyle(document.querySelector('.mist')).backgroundImage.includes('radial-gradient') && document.querySelector('main').getBoundingClientRect().width<=1120`);
   await check(`document.querySelectorAll('img[loading=lazy][decoding=async]').length===5`);
@@ -409,13 +409,33 @@ async function guide(width) {
         && getComputedStyle(snippet).color===getComputedStyle(document.body).color;
     })()`);
   }
+  for (const [id,word,alias,action] of [['review','AI 稿件审阅与批注','只读审阅','查看本轮差异'],['multiCard','多页 3:4 图文卡片','多页图文','批量导出全部']]) {
+    const selector = `[data-card="${id}"] h3 a`;
+    const steps = id === 'review' ? '查看审稿步骤' : '查看卡片制作步骤';
+    await check(`document.querySelector('[data-card="${id}"] > div a').innerText.trim()==='${steps}'`);
+    const target = await evaluate(`document.querySelector('${selector}').hash`);
+    await click(selector);
+    await check(`location.hash==='${target}' && document.activeElement.matches('#manual h3') && document.activeElement.textContent==='${word}'`);
+    await click('#query');
+    await press('Escape');
+    await send('Input.insertText',{text:word});
+    await check(`results.querySelector('a').hash==='${target}' && [...results.querySelector('a').querySelectorAll('mark')].map(m=>m.textContent).join(' ')==='${word}'`);
+    await press('Escape');
+    await send('Input.insertText',{text:alias});
+    await check(`results.querySelector('a').hash==='${target}'`);
+    await press('Enter');
+    await check(`!results.offsetWidth && document.activeElement.matches('#manual h3') && document.activeElement.offsetWidth && document.activeElement.nextElementSibling.nextElementSibling.innerText.includes('${action}')`);
+    await noOverflow();
+  }
+  console.log(`${width}px 34 张功能卡，审阅与多页图文的卡片、搜索和操作步骤通过`);
+  await click('#query');
   await evaluate(`for (const q of document.querySelectorAll('#manual details')) {
     query.value=q.querySelector('summary').textContent;
     query.dispatchEvent(new Event('input'));
     if (![...results.querySelectorAll('a')].some(a=>a.hash==='#'+q.id)) throw Error(q.id);
   }`);
   await press('Enter');
-  await check(`location.hash==='#faq-18' && document.querySelector('#faq-18').open`);
+  await check(`location.hash==='#faq-22' && document.querySelector('#faq-22').open`);
   await check(`!document.querySelector('#manual button, #manual input[readonly]') && document.body.textContent.includes('关闭「上传后自动复制链接」')`);
   await click('[value=mac]');
   await check(`document.querySelector('[data-platform=windows]').hidden`);
@@ -463,9 +483,9 @@ async function homepage(width) {
     [['使用手册','./guide/'],['核心特性','#features'],['设计理念','#philosophy'],['下载','#download']]);
   await check(`document.querySelector('.actions .primary').textContent==='下载 Blue Editor' && document.querySelector('.actions .secondary').textContent==='在线试写与手册 →'`);
   await check(`document.querySelectorAll('.actions a[href="./guide/"],.tabs a[href="./guide/"]').length===2 && document.querySelectorAll('#palette button').length===6`);
-  await check(`document.querySelectorAll('.features article').length===4 && document.querySelectorAll('.philosophy-grid article').length===4 && document.querySelectorAll('#download .package').length===4`);
+  await check(`document.querySelectorAll('.features article').length===6 && document.querySelectorAll('.philosophy-grid article').length===4 && document.querySelectorAll('#download .package').length===4`);
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('.features article a')].map(a=>a.getAttribute('href'))`),
-    ['./guide/#online','./guide/#task-epub','./guide/#task-themes','./guide/#demo-history']);
+    ['./guide/#ai-稿件审阅与批注','./guide/#多页-34-图文卡片','./guide/#online','./guide/#task-epub','./guide/#task-themes','./guide/#demo-history']);
   await check(`document.querySelector('.letter table') && document.querySelector('.letter blockquote') && document.querySelector('.letter h2').textContent==='山中来信'`);
   await check(`document.querySelector('.product').getBoundingClientRect().bottom<=innerHeight`);
   if (desktop) await check(`document.querySelector('.outline').getBoundingClientRect().left>document.querySelector('.letter').getBoundingClientRect().right`);
@@ -625,7 +645,7 @@ try {
   await send('Emulation.setScriptExecutionDisabled',{value:true});
   await send('Page.navigate',{url:base+'guide/'});
   await until('无脚本页面', () => evaluate(`location.href.endsWith('/guide/') && document.readyState==='complete'`).catch(()=>false));
-  await check(`document.querySelector('#search').hidden && document.querySelectorAll('#manual details').length===18`);
+  await check(`document.querySelector('#search').hidden && document.querySelectorAll('#manual details').length===22`);
   await check(`Array.from(document.querySelectorAll('.shelf article')).every(card=>{
     const link=card.querySelector('div a');
     return link.offsetWidth && document.getElementById(decodeURIComponent(link.hash.slice(1))) && (!card.querySelector('p') || card.querySelector('p').offsetWidth);

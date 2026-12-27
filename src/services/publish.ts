@@ -418,7 +418,7 @@ interface CardPalette {
   paperDots?: boolean;
 }
 
-const CARD_PALETTES: Record<SkinId, CardPalette> = {
+export const CARD_PALETTES: Record<SkinId, CardPalette> = {
   porcelain: {
     bg: '#E1EEF2',
     cardBg: '#FCFEFF',
@@ -519,7 +519,7 @@ function traceRoundedRect(
 
 const NO_LINE_START = new Set([...'，。、！？；：）》】”’,.!?;:)']);
 
-function ellipsize(ctx: CanvasRenderingContext2D, text: string, width: number): string {
+export function ellipsize(ctx: CanvasRenderingContext2D, text: string, width: number): string {
   let out = '';
   for (const char of text) {
     if (ctx.measureText(out + char + '…').width > width) break;
@@ -528,7 +528,7 @@ function ellipsize(ctx: CanvasRenderingContext2D, text: string, width: number): 
   return out + '…';
 }
 
-function wrapCanvasLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, limit: number): string[] {
+export function wrapCanvasLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, limit: number): string[] {
   const out: string[] = [];
   for (const para of text.replace(/\r\n/g, '\n').split('\n')) {
     if (out.length > limit) break;

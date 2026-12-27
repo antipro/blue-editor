@@ -23,6 +23,9 @@ test('四组功能、双端按键、样书与公式都在 HTML 中',()=>{
   const doc = new JSDOM(html).window.document;
   const ids = (selector,attr)=>[...doc.querySelectorAll(selector)].map(el=>el.getAttribute(attr));
   assert.deepEqual(ids('[data-card]','data-card'),Object.values(HELP_GROUPS).flat().map(card=>card.id));
+  assert.equal(doc.querySelectorAll('[data-card]').length,34);
+  assert.equal(doc.querySelector('#online').textContent,'全部功能 · 共 34 项');
+  assert.equal(doc.querySelector('#manual').previousElementSibling.textContent,`完整手册 · v${version}`);
   assert.equal(doc.querySelectorAll('.shelf').length,4);
   assert.deepEqual(ids('tr[data-group]','id'),Object.keys(SHORTCUTS).map(key=>'key-'+key));
   for (const name of ['windows','mac']) assert.equal(doc.querySelectorAll(`td[data-platform=${name}]`).length,44);
@@ -46,9 +49,28 @@ test('首页皮肤文案与手册检索别名', () => {
   assert.match(html, /data-search-alias="左右分屏对照" id="task-split"/);
 });
 
-test('首页的三个手册入口和四个演示链接缺失、错链都应被拒绝', () => {
+test('审阅与多页图文从首页、功能卡和目录直达可搜索的操作步骤', () => {
+  const doc = new JSDOM(html).window.document;
+  const landing = new JSDOM(home).window.document;
+  for (const [key,alias,action] of [['review','只读审阅','查看本轮差异'],['multiCard','多页图文卡片','批量导出全部']]) {
+    const card = doc.querySelector(`[data-card="${key}"]`);
+    const href = card.querySelector('h3 a').getAttribute('href');
+    const section = doc.getElementById(href.slice(1));
+    assert.ok(section.matches('#manual h3[data-search]'));
+    assert.equal(section.textContent,card.querySelector('h3').textContent);
+    assert.ok(section.dataset.searchAlias.includes(alias));
+    assert.ok(section.nextElementSibling.nextElementSibling.textContent.includes(action));
+    assert.equal(card.querySelector(':scope > div a').getAttribute('href'),href);
+    assert.ok(doc.querySelector(`nav a[href="${href}"]`));
+    const entry = landing.querySelector(`.features a[href="./guide/${href}"]`);
+    assert.equal(entry.textContent,`${card.querySelector(':scope > div a').textContent} →`);
+  }
+  assert.match(doc.getElementById('part-61').textContent,/找回旧稿/);
+});
+
+test('首页的三个手册入口和六个功能链接缺失、错链都应被拒绝', () => {
   validatePage(html,home,sample);
-  for (const target of ['', '#online', '#task-epub', '#task-themes', '#demo-history']) {
+  for (const target of ['', '#ai-稿件审阅与批注', '#多页-34-图文卡片', '#online', '#task-epub', '#task-themes', '#demo-history']) {
     const bad = home.replace(`href="./guide/${target}"`, 'href="./guide/#task-split"');
     assert.throws(() => validatePage(html,bad,sample), /首页手册入口错误/);
   }
@@ -97,16 +119,16 @@ test('可重复生成，换行和平台不影响内容', () => {
 
 test('目录、问答、代码和列表完整，自动接纳新增问题', () => {
   const result = parseGuide(source);
-  assert.equal(result.refs.length, 20);
-  assert.equal(new Set(result.refs.map(([id]) => id)).size, 13);
+  assert.equal(result.refs.length, 22);
+  assert.equal(new Set(result.refs.map(([id]) => id)).size, 15);
   const doc = new JSDOM(html).window.document;
-  for (const [selector,count] of [['h2',8],['h3',5],['details',18],['#faq-17 ol li',5],['#faq-5 summary code',1]]) {
+  for (const [selector,count] of [['h2',8],['h3',7],['details',22],['#faq-17 ol li',5],['#faq-5 summary code',1]]) {
     assert.equal(doc.querySelectorAll('#manual '+selector).length,count,selector);
   }
-  assert.ok(doc.querySelector('#faq-18').textContent.includes(source.trim().slice(-15)));
+  assert.ok(doc.querySelector('#faq-22').textContent.includes(source.trim().slice(-15)));
   for (const n of [8,17]) assert.ok(doc.querySelector(`#manual a[href="#faq-${n}"]`));
-  assert.match(parseGuide(source+'\n\n**19. 新问题？**\n\n新回答。').html,/id="faq-19"/);
-  for (const broken of [source.replace('**16.','**18.'), source.replace('## 1.', '## 9.'),source.replace('#设置与数据','#无效'),source+'\n\n**19. 空问题？**']) assert.throws(() => parseGuide(broken));
+  assert.match(parseGuide(source+'\n\n**23. 新问题？**\n\n新回答。').html,/id="faq-23"/);
+  for (const broken of [source.replace('**16.','**18.'), source.replace('## 1.', '## 9.'),source.replace('#设置与数据','#无效'),source+'\n\n**23. 空问题？**']) assert.throws(() => parseGuide(broken));
 });
 
 test('示例按文字显示，拒绝不可信目标、脚本、样书和错误的验收记录', () => {

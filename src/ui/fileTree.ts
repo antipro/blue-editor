@@ -34,6 +34,8 @@ export interface FileTreeDeps {
   releaseWatch: (path: string | null) => Promise<void>;
   /** 文件或目录改名成功、标签路径已更新后立即调用：作废受影响标签的图片上传任务与记录并递增加载代数 */
   onTabsRenamed?: (affected: DocTab[]) => void;
+  /** 未打开的文件改名时直接迁移审阅记录，失败时保留迁移提示。 */
+  onUnopenedFileRenamed?: (from: string, to: string) => boolean;
   /** 搜索命中后交给页内查找定位 */
   revealSearchHit: (term: string, line: number) => void;
   /** 用户亲手打开/关闭工作区文件夹时通知主控，用于避免后台旧会话恢复覆盖用户选择 */
@@ -1322,6 +1324,7 @@ export function startInlineTreeRename(itemPath: string, kind: 'file' | 'dir'): v
       watchesRestored = true;
       // 改名成功：立即作废受影响标签的图片上传任务、凭据与会话记录，并递增加载代数（改回原名也不能复活）
       d().onTabsRenamed?.(affected);
+      const migrated = kind === 'file' && !affected.length ? d().onUnopenedFileRenamed?.(itemPath, newPath) : true;
       d().onSessionChange();
       d().renderTabBar();
       if (!stillCurrent()) return;
@@ -1331,7 +1334,7 @@ export function startInlineTreeRename(itemPath: string, kind: 'file' | 'dir'): v
       scheduleWatchedDirsSync();
       setTreeSelection(newPath, kind);
       await refreshFileTree();
-      d().showToast(`已重命名为 ${basename(newPath)}`);
+      if (migrated !== false) d().showToast(`已重命名为 ${basename(newPath)}`);
     } catch (renameErr) {
       if (!watchesRestored) for (const tab of affected) d().retainWatch(tab.path);
       input.replaceWith(nameSpan);

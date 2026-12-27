@@ -406,7 +406,8 @@ async function reloadWithOptions(
   const current = startRequest(tab);
   const valid = () => current() && !tab.saveQueue && !tab.writing && !tab.fileBusy && d().canReload?.(tab) !== false;
   if (!valid()) return 'blocked';
-  const active = tab.id === d().getActiveTabId();
+  // 只有目标标签确实持有当前编辑器时才取界面正文，后台标签始终使用自己的换稿前内容。
+  const active = tab === d().getActiveTab() && tab.id === d().getActiveTabId();
   const markdown = () => active ? d().getCurrentMarkdown() : tab.content;
   const before = markdown();
   const unchanged = () => current() && !tab.saveQueue && !tab.writing && !tab.fileBusy

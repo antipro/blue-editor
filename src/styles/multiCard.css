@@ -1,0 +1,137 @@
+.card-mode-switch { align-self: flex-start; }
+
+/* 共用单张卡的风格选择器，切换时保留输入内容和焦点。 */
+#pub-pane-card.is-multi { overflow-y: auto; }
+#pub-pane-card.is-multi .card-studio { display: block; flex: none; }
+#pub-pane-card.is-multi .card-controls {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0;
+  overflow: visible;
+}
+#pub-pane-card.is-multi :is(.card-controls > label, .card-btns, .card-stage, .field-label) { display: none; }
+#pub-pane-card.is-multi .card-skin-field { flex: 1 1 450px; min-width: 0; }
+#pub-pane-card.is-multi .card-skin-picker { grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); }
+#multi-card-mount { display: flex; flex: 1; }
+#multi-card-mount .mc-stage { flex-basis: auto; }
+
+.multi-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-inline-size: 0;
+  min-block-size: 0;
+  block-size: 100%;
+  color: var(--ui-text);
+  font-size: 13px;
+}
+
+.mc-tools, .mc-tools label, .mc-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.mc-tools label { gap: 6px; }
+.mc-tools :is(select, input[type="text"]) {
+  min-block-size: 32px;
+  padding-inline: 9px;
+  font: inherit;
+  color: inherit;
+  background: var(--ui-card);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+.mc-tools select { appearance: auto; cursor: pointer; }
+.mc-tools input[type="text"] { inline-size: 12em; }
+.mc-tools input[type="checkbox"] { accent-color: var(--ui-accent); margin: 0; }
+.mc-status {
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--ui-text2);
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-stage {
+  flex: 1 1 340px;
+  min-block-size: 144px;
+  container-type: size;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 36px;
+  align-items: safe center;
+  justify-items: center;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 5px 12px;
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border);
+  background: radial-gradient(ellipse at top, var(--ui-bg), var(--ui-panel));
+  box-shadow: inset 0 2px 6px var(--ui-border);
+}
+.mc-stage::-webkit-scrollbar { display: none; }
+.mc-stage canvas:not([hidden]) {
+  display: block;
+  inline-size: min(100%, 360px);
+  inline-size: min(100%, 75cqh, 640px);
+  block-size: auto;
+  aspect-ratio: 3 / 4;
+  border-radius: 5px;
+  box-shadow: 0 2px 5px rgb(15 23 42 / 12%), 0 10px 26px -10px rgb(15 23 42 / 28%);
+}
+.mc-stage button, .mc-pages button {
+  flex: none;
+  background: transparent;
+  color: var(--ui-text2);
+  font: inherit;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.mc-stage button {
+  position: sticky;
+  inset-block-start: 0;
+  inline-size: 34px;
+  block-size: 34px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--ui-card);
+  border-color: var(--ui-border);
+  font: 24px/1 sans-serif;
+}
+.mc-next { grid-column: 3; }
+.mc-pages {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  box-sizing: border-box;
+  align-self: center;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  padding: 3px;
+}
+.mc-pages button {
+  min-inline-size: 30px;
+  min-block-size: 28px;
+  font-variant-numeric: tabular-nums;
+  scroll-snap-align: center;
+}
+.mc-pages button[aria-current] {
+  color: var(--ui-accent);
+  border-color: currentColor;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-card));
+}
+.mc-actions { justify-content: flex-end; gap: 8px; }
+.multi-card :is(.mc-stage, .mc-pages) button:hover:enabled { background: var(--ui-hover); }
+.multi-card :is(button, input, select):focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+.multi-card :disabled { cursor: not-allowed; opacity: .45; }

@@ -954,12 +954,16 @@ pub fn create_file(dir: String, name: String) -> Result<String, String> {
 
 #[tauri::command]
 pub fn create_dir(dir: String, name: String) -> Result<String, String> {
-    let p = PathBuf::from(&dir).join(&name);
-    if p.exists() {
-        return Err("已存在同名文件夹".to_string());
-    }
-    fs::create_dir_all(&p).map_err(|e| format!("创建文件夹失败: {e}"))?;
-    Ok(p.to_string_lossy().to_string())
+    let target = PathBuf::from(dir).join(name);
+    // 由系统一次完成检查和创建，并发导出时只有一个实例能取得这个目录。
+    fs::create_dir(&target).map_err(|e| {
+        if e.kind() == ErrorKind::AlreadyExists {
+            "已存在同名文件夹".to_owned()
+        } else {
+            format!("创建文件夹失败: {e}")
+        }
+    })?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -1834,6 +1838,31 @@ mod drop_classify_tests {
             assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
             assert!(results.into_iter().find_map(Result::err).unwrap().starts_with("[CONFLICT]"));
         });
+    }
+
+    #[test]
+    fn concurrent_create_dir_has_exactly_one_winner() {
+        let dir = TempDir::new();
+        let root = dir.0.to_str().unwrap();
+        let name = "同名稿-图文卡片";
+        let ready = std::sync::Barrier::new(2);
+        let create = || {
+            ready.wait();
+            create_dir(root.to_owned(), name.to_owned())
+        };
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(create);
+            let second = scope.spawn(create);
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        let target = dir.0.join(name);
+        assert!(target.is_dir());
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(results.iter().find_map(|r| r.as_ref().ok()).unwrap(), target.to_str().unwrap());
+        assert_eq!(results.into_iter().find_map(Result::err).unwrap(), "已存在同名文件夹");
+        fs::write(target.join("01.png"), b"original").unwrap();
+        assert_eq!(create_dir(root.to_owned(), name.into()).unwrap_err(), "已存在同名文件夹");
+        assert_eq!(fs::read(target.join("01.png")).unwrap(), b"original");
     }
 
     #[test]

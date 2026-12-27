@@ -15,6 +15,7 @@ export interface HistoryConfirmOptions {
 
 export interface HistoryDialogDeps {
   isLargeFile?: () => boolean;
+  isReadOnly?: () => boolean;
   prepare?: () => boolean;
   getActiveTab: () => { editRevision?: number; writing?: boolean; id: string; title: string; path: string | null } | null;
   getMarkdown: () => string;
@@ -56,7 +57,10 @@ export function invalidateHistoryDialog(): void {
 
 function updateControls(s: Session): void {
   const disabled = s.busy || s.selectedTs === null;
-  $<HTMLButtonElement>('btn-hist-restore').disabled = disabled || s.identical;
+  const restore = $<HTMLButtonElement>('btn-hist-restore');
+  const locked = !!deps.isReadOnly?.();
+  restore.disabled = disabled || s.identical || locked;
+  restore.textContent = locked ? '退出只读审阅后可恢复' : '恢复此版本（可 Ctrl+Z）';
   $<HTMLButtonElement>('btn-hist-clear').disabled = disabled;
   dialog().setAttribute('closedby', s.busy ? 'none' : 'any');
   dialog().querySelectorAll<HTMLButtonElement>('[data-close-dialog], .hist-item').forEach(btn => {
@@ -227,7 +231,8 @@ async function runAction(action: 'restore' | 'clear'): Promise<void> {
     }
     // 新备份可能挤掉最老的一份，必须先读出所选版本。
     const revision = deps.getActiveTab()?.editRevision;
-    const fresh = () => current(s) && !deps.isLargeFile?.() && !deps.getActiveTab()?.writing && deps.getActiveTab()?.editRevision === revision;
+    const fresh = () => current(s) && !deps.isReadOnly?.() && !deps.isLargeFile?.()
+      && !deps.getActiveTab()?.writing && deps.getActiveTab()?.editRevision === revision;
     const confirmLarge = async () => await deps.showConfirmDialog({ title: '恢复这份大文件？', message: '会先备份当前稿，恢复后请在源码中手动保存。', primaryText: '恢复到源码', cancelText: '取消' }) === 'primary';
     if (!fresh() || (s.large && !await confirmLarge()) || !fresh()) return;
     const content = await bridge.historyRead(s.docPath, s.selectedTs);

@@ -36,6 +36,10 @@ import {
 import { openUpdateDialog } from './updateDialog';
 
 export interface FindCmdDeps {
+  blockReviewEdit?: () => boolean;
+  toggleReview?: () => void;
+  openReview?: () => void;
+  copyReview?: () => void;
   isLargeFile?: () => boolean;
   prepare?: () => boolean;
   revision?: () => number | undefined;
@@ -225,6 +229,7 @@ export function jumpFind(step: number): void {
 }
 
 function replaceCurrentHit(): void {
+  if (d().blockReviewEdit?.()) return;
   if (d().prepare?.() === false || (large() && foundAt !== version())) return;
   if (findIdx < 0 || findIdx >= findHits.length) return;
   const rep = $<HTMLInputElement>('replace-input').value;
@@ -248,6 +253,7 @@ function replaceCurrentHit(): void {
 }
 
 function replaceAllHits(): void {
+  if (d().blockReviewEdit?.()) return;
   if (large()) return d().showToast('大文件暂不支持全部替换，请逐处替换');
   if (d().prepare?.() === false || large()) return;
   const term = $<HTMLInputElement>('find-input').value;
@@ -385,6 +391,7 @@ function captureInsertion() {
   const { editor } = d().getEditorHost();
   const { doc, selection } = editor.state;
   return () => {
+    if (d().blockReviewEdit?.()) return;
     if (tab !== d().getActiveTabId?.() || src !== activeSource()
       || (src ? value !== src.value : editor !== d().getEditorHost().editor || doc !== editor.state.doc
         || !selection.eq(editor.state.selection))) {
@@ -399,6 +406,7 @@ let insertAtOpening: () => void;
 
 /** 命令面板改标题级别：只在所见即所得视图生效，源码或分屏右栏源码中提示切回左侧正文 */
 function changeHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6): void {
+  if (d().blockReviewEdit?.()) return;
   if (d().isSourceMode() || activeSource()) {
     d().showToast('请切回左侧正文后再修改标题级别');
     return;
@@ -412,6 +420,7 @@ function changeHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6): void {
 
 /** 命令面板切换引用块：保护规则与标题命令一致，源码或分屏右栏源码中不误改左侧富文本正文 */
 function toggleBlockquoteFromPalette(): void {
+  if (d().blockReviewEdit?.()) return;
   if (d().isSourceMode() || activeSource()) {
     d().showToast('请切回左侧正文后再切换引用块');
     return;
@@ -435,6 +444,10 @@ function collectCommands(): CmdEntry[] {
   const base: CmdEntry[] = [
     { title: '一稿多发：公众号 / 知乎 / 掘金', sub: '全内联样式一键复制', kbd: 'Ctrl+Shift+C', run: () => openPublishDialog('wechat') },
     { title: '小红书 / 朋友圈金句卡片', sub: '2x 高清分享图生成器', run: () => openPublishDialog('card') },
+    { title: '多页图文卡片', sub: '将整篇文章分成多张 3:4 图片，逐页预览或保存', run: () => openPublishDialog('card', undefined, 'multi') },
+    { title: '切换只读审阅模式', sub: '锁定原稿，或恢复编辑', run: () => d().toggleReview?.() },
+    { title: '打开批注栏', sub: '查看摘录和修改意见', run: () => d().openReview?.() },
+    { title: '复制修改意见给 AI', sub: '整理本篇批注，记下本轮原稿', run: () => d().copyReview?.() },
     { title: '导出 Word 文档 (.docx)', sub: '内置生成，无需安装 Pandoc', run: () => void handleExportDocx() },
     { title: '导出 EPUB 电子书 (.epub)', sub: '内置生成，无需安装 Pandoc', run: () => void handleExportEpub() },
     { title: '导出单文件 HTML', sub: '本地图片内嵌为单文件', run: () => void handleExportHtml() },

@@ -1098,6 +1098,22 @@ async function checkDocumentExport(cdp) {
   })()`);
   try {
     await sleep(450);
+    await clickExportControl(cdp, '[data-card-mode="multi"]');
+    const preview = await cdp.evaluate(`(() => {
+      const stage = document.querySelector('.mc-stage');
+      const canvas = stage.querySelector('canvas');
+      const pane = document.getElementById('pub-pane-card');
+      const r = canvas.getBoundingClientRect(), bounds = stage.getBoundingClientRect();
+      const style = getComputedStyle(stage);
+      const available = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      const problems = [];
+      if (!r.width || Math.abs(r.width * 4 - r.height * 3) > 1) problems.push('多页卡片未按 3:4 显示');
+      if (r.top < bounds.top || r.bottom > bounds.bottom || r.left < bounds.left || r.right > bounds.right ||
+          [pane, stage].some(el => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)) problems.push('多页卡片预览溢出');
+      if (r.height < available * .95) problems.push('多页卡片上下留白过多');
+      return { problems, width: r.width, height: r.height, available };
+    })()`);
+    if (preview.problems.length) throw new Error(JSON.stringify(preview));
     await clickExportControl(cdp, '.ptab[data-pub="export"]');
     const locked = await cdp.evaluate(`(() => {
       const group = document.getElementById('docx-local-copy-choice');
@@ -1128,7 +1144,7 @@ async function checkDocumentExport(cdp) {
       });
       return { problems, columns };
     })()`);
-    return { pass: !result.problems.length, problems: result.problems, summary: `文档导出四卡 ${result.columns}，图片选择与按钮命中已检查` };
+    return { pass: !result.problems.length, problems: result.problems, summary: `多页卡片 ${preview.width}×${preview.height}，舞台可用高度 ${preview.available}，文档导出四卡 ${result.columns}，图片选择与按钮命中已检查` };
   } finally {
     await cdp.evaluate(`document.getElementById('publish-dialog').close(); window.__blueV1.imageUpload.registry.removeByNode('health-export')`);
   }

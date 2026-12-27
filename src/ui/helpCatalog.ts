@@ -82,6 +82,7 @@ export const HELP_GROUPS = {
     { id: 'paste', icon: 'image', name: '图片粘贴与缩放', desc: `直接 ${formatShortcut('paste', 'windows')} 粘贴截图会自动压缩存本地；点中图片拖动右下角手柄即可缩放宽度。` },
     { id: 'source', icon: 'code', name: '源码视图', desc: '在所见即所得和纯 Markdown 源码之间切换，改完切回来立刻渲染。', shortcutIds: ['source'], tryLabel: '试一下' },
     { id: 'split', icon: 'split', name: '左右分屏对照', desc: '一边写，一边看源码或预览。拖动中线调整左右宽度，双击恢复等宽。选中中线后也能按左右键调整、按回车复位。', shortcutIds: ['split'], tryLabel: '试一下' },
+    { id: 'review', icon: 'edit', name: 'AI 稿件审阅与批注', desc: '点顶栏小锁进入只读审阅，在排版正文中选中文字写批注。在大纲旁切到「批注」，复制修改意见给 AI。外部改稿后可逐处对照，核对完点「标为已阅」。批注只保存在本机，不写入原稿。' },
     { id: 'find', icon: 'search', name: '页内查找替换', desc: '在当前文档里查找关键词，逐个或全部替换为新词。', shortcutIds: ['find'], tryLabel: '试一下' },
   ],
   focus: [
@@ -97,6 +98,7 @@ export const HELP_GROUPS = {
   publish: [
     { id: 'wechat', icon: 'publish', name: '一稿多发', desc: '同一篇文章一键复制成公众号（内联样式+外链脚注）、知乎、掘金的格式，到目标平台直接粘贴。', shortcutIds: ['wechat'], tryLabel: '打开' },
     { id: 'quote', icon: 'card', name: '金句分享卡片', desc: '选中一段金句一键生成 2× 高清分享图，6 套精品皮肤风格适配小红书 / 朋友圈。', tryLabel: '打开' },
+    { id: 'multiCard', icon: 'card', name: '多页 3:4 图文卡片', desc: '在「发布 / 导出」的「金句卡」里选「多页图文」，或在命令面板搜「多页图文卡片」。支持自动分页、按二级标题或分隔线分页，可逐页复制和保存，桌面版还能批量导出 PNG。' },
     { id: 'export', icon: 'file', name: '免依赖导出', desc: '不用装 Pandoc / WPS / Word，直接导出 Word (.docx)、无页眉页脚 A4 PDF (.pdf)、单文件 HTML；桌面版还能把整篇文档导出为桌面版或手机版高清长图，复制图片或保存 PNG 都很方便。', tryLabel: '打开' },
     { id: 'epub', icon: 'file', name: '导出 EPUB 电子书', desc: '按标题生成目录，保存后可以离线阅读。', tryLabel: '打开文档导出' },
     { id: 'print', icon: 'file', name: '打印当前文档', desc: '自动按当前排版样式与印刷配色打印，图表清晰，源码模式下也能直接使用。', shortcutIds: ['print'] },

@@ -36,6 +36,7 @@ import { inTableCell } from './mermaidInsert';
 import { isMermaidLanguage } from '../services/mermaid';
 import { readDiagramTheme } from '../services/mermaidTheme';
 import type { DiagramBlock } from './mermaidView';
+import { createReviewDecorationsPlugin } from './reviewDecorations';
 import { SlashMenuController } from './slash';
 import { BubbleToolbarController, TableToolbarController } from './table-bar';
 import { bridge, type AppSettings, type SavedAssetForUpload } from '../services/bridge';
@@ -834,6 +835,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
         return false;
       },
       handlePaste(view, event) {
+        if (!view.editable) return true;
         const { $from, $to } = view.state.selection;
         if ((inTableCell($from) || inTableCell($to)) && event.clipboardData?.getData && containsDiagram(event.clipboardData)) {
           opts.onToast(tableDiagramMessage);
@@ -849,6 +851,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
         return false;
       },
       handleDrop(view, event, _slice, moved) {
+        if (!view.editable) return true;
         // 仅处理外部拖入的纯图片文件
         if (moved || view.dragging) return false;
         const data = event.dataTransfer;
@@ -888,7 +891,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
     },
     onSelectionUpdate({ editor: ed }) {
       if (!loading && !paused) syncDiagramSelection();
-      if (!suppressChange) {
+      if (!suppressChange && ed.isEditable) {
         slashCtrl?.update();
         tableCtrl?.update();
         bubbleCtrl?.update();
@@ -931,6 +934,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
   editor.view.dom.addEventListener('blue-diagram-insert-failed', onDiagramToast);
   const onCodeBlockImageBlocked = () => opts.onToast('当前段落包含图片，不能直接转为代码块，请另起一段后再试');
   editor.view.dom.addEventListener(codeBlockImageBlockedEvent, onCodeBlockImageBlocked);
+  editor.registerPlugin(createReviewDecorationsPlugin());
   editor.registerPlugin(imageAnchors);
   // 上传节点追踪：不改正文、不碰选区，只在插件状态里跟随图片节点位置并给待上传图片加轻量装饰
   editor.registerPlugin(new Plugin<ImageUploadPluginState>({
@@ -1101,6 +1105,12 @@ export function createBlueEditor(opts: EditorHostOptions) {
 
   return {
     editor,
+    setReviewReadOnly(locked: boolean) {
+      // 同步 Tiptap 的命令可用性，禁止 setEditable 自行派发正文更新。
+      if (locked) hideTools();
+      if (editor.options.editable === locked) editor.setEditable(!locked, false);
+      editor.view.dom.setAttribute('aria-readonly', String(locked));
+    },
     cancelScroll,
     pauseDiagrams,
     refreshImages,

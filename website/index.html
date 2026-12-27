@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
   <title>Blue Editor · 轻快的本地 Markdown 编辑器</title>
-  <meta name="description" content="双击 .md，秒开就写。Blue Editor 是免费的本地 Markdown 编辑器，支持所见即所得、中文排版、图表公式、多平台发布和 Word、EPUB 3、PDF 导出。适用于 Windows 与 macOS。">
+  <meta name="description" content="Blue Editor 是免费的本地 Markdown 编辑器，支持所见即所得、中文排版、AI 稿件审阅与批注、多页 3:4 图文卡片、多平台发布和 Word、EPUB 3、PDF 导出。适用于 Windows 与 macOS。">
   <link rel="icon" href="./assets/app-icon.svg">
   <script src="./skin.js"></script>
   <link rel="stylesheet" href="./themes.css">
@@ -55,7 +55,7 @@
   <main>
     <section class="intro">
       <h1>双击 <i>.md</i>，秒开就写</h1>
-      <p>纯本地 Markdown 编辑器，<span>所见即所得，写完就能排版发布。</span></p>
+      <p>本地 Markdown 编辑器。<span>在原文旁写批注，把长文做成多页图文卡片。</span></p>
       <div class="actions">
         <a class="primary" href="#download" id="quick"><svg><use href="#down"/></svg>下载 Blue Editor</a>
         <a class="secondary" href="./guide/">在线试写与手册 →</a>
@@ -95,24 +95,28 @@
       <h2>核心特性</h2>
       <div class="features">
         <article>
+          <h3><svg aria-hidden="true"><use href="#outline"/></svg>AI 稿件审阅与批注</h3>
+          <p>只读审稿，批注单独保存在本机。复制意见给 Agent，逐轮核对增删的字词。 <a href="./guide/#ai-稿件审阅与批注">查看审稿步骤 →</a></p>
+        </article>
+        <article>
+          <h3><svg aria-hidden="true"><use href="#page"/></svg>多页 3:4 图文卡片</h3>
+          <p>长文按版面、二级标题或分隔线分页。选底纹，加封面，整套导出到新文件夹。 <a href="./guide/#多页-34-图文卡片">查看卡片制作步骤 →</a></p>
+        </article>
+        <article>
           <h3><svg><use href="#pen"/></svg>所见即所得与原生图表公式</h3>
-          <p>输入 / 插入 14 种内容块，选中文字就有排版浮条。9 种 Mermaid 图表随皮肤换色，点开看大图。支持 KaTeX 公式，纯 Markdown 徽章自动横排居中。</p>
-          <a href="./guide/#online">体验写作演示 →</a>
+          <p>输入 / 插入 14 种内容块，选中文字就能排版。支持 KaTeX 公式和 9 种 Mermaid 图表。 <a href="./guide/#online">体验写作演示 →</a></p>
         </article>
         <article>
           <h3><svg><use href="#down"/></svg>一稿多发与全格式导出</h3>
-          <p>微信公众号 375px 预览，外链转脚注。可复制到知乎、掘金，制作 2× 高清金句卡。免装 Pandoc，直接导出 Word、EPUB 3 电子书、高清长图、单文件 HTML 和无页眉页脚的 PDF。可接本机 PicGo / PicList 图床。</p>
-          <a href="./guide/#task-epub">体验发布与导出 →</a>
+          <p>复制到公众号、知乎或掘金，制作金句卡、长图，导出 Word、EPUB 3、HTML 和 PDF。 <a href="./guide/#task-epub">翻看 EPUB 样书 →</a></p>
         </article>
         <article>
           <h3><svg><use href="#focus"/></svg>专注模式、大纲右停靠与 6 套皮肤</h3>
-          <p>按 F11 进入沉浸模式，也能左右分屏同步滚动。大纲可独立停靠在右侧，跳转后短暂高亮目标段落。从青瓷到松烟，6 套浅深主题皮肤随心切换。</p>
-          <a href="./guide/#task-themes">体验大纲与换肤 →</a>
+          <p>按 F11 沉浸写作，分屏对照源码。大纲可停靠到右侧，6 套浅深主题皮肤随心切换。 <a href="./guide/#task-themes">试试换肤 →</a></p>
         </article>
         <article>
           <h3><svg><use href="#time"/></svg>纯本地、时光机与外部自动刷新</h3>
-          <p>首次保存后，停笔 2 秒自动保存。时光机保留最多 100 份快照，红绿逐行对比。左侧目录树自动刷新，当前稿已保存时静默载入外部改动。大文件达到 2 MB 转源码，超过 10 MB 停止打开。</p>
-          <a href="./guide/#demo-history">看时光机与刷新 →</a>
+          <p>首次保存后，停笔 2 秒自动保存。时光机保留最多 100 份快照，恢复前能逐行核对。 <a href="./guide/#demo-history">看怎么找回旧稿 →</a></p>
         </article>
       </div>
     </section>
@@ -136,7 +140,7 @@
       </div>
     </section>
     <section class="section" id="roadmap" aria-label="更新动态">
-      <p><strong>v1.14.1</strong> 六套皮肤各有专属金句卡底纹，大纲栏头更简洁。在线使用手册已上线，可以边看边试写。</p>
+      <p>在线手册已收录 34 项功能。稿件审阅与多页图文卡片需要 <strong>v1.15.0</strong> 或更高版本。</p>
       <a href="https://github.com/betterblueblue/blue-editor/issues">去 GitHub 提需求 ↗</a>
       <a href="https://github.com/betterblueblue/blue-editor/blob/main/ROADMAP.md">完整路线图 ↗</a>
     </section>

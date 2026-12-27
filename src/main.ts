@@ -12,6 +12,8 @@ import {
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { AllSelection, TextSelection } from '@tiptap/pm/state';
 import { createBlueEditor } from './editor/createEditor';
+import { initReviewPanel } from './ui/reviewPanel';
+import { createReviewStore, reviewDisplayPath } from './services/reviewStore';
 import { lowlight, refreshLineBreakDisplay } from './editor/extensions';
 import {
   bridge,
@@ -281,6 +283,8 @@ type DocTab = SyncTab & {
   autoFailed?: boolean;
   fileBusy?: boolean;
   writing?: boolean;
+  reviewLocked?: boolean;
+  reviewExternal?: boolean;
   draftId?: string;
   draftQueue?: Promise<void>;
   /** 仅当前标签页使用的源码视图（复杂文档选择源码打开；不等于大文件模式，不关自动保存） */
@@ -514,7 +518,7 @@ const getImageUploadConfig = () => ({
   pending: imageUploadCtrl?.isConfigPending() ?? false,
 });
 const tabUploadBlocked = (tab: DocTab): boolean =>
-  Boolean(tab.externalBlocked || tab.externalChange || isExternalProbePending(tab) || hasPendingHtml(tab));
+  Boolean(tab.reviewLocked || tab.externalBlocked || tab.externalChange || isExternalProbePending(tab) || hasPendingHtml(tab));
 const canUploadImageNow = (): boolean => {
   const tab = getActiveTab();
   if (!tab || isClosingWindow || closingTab || closingTabIds.has(tab.id) || restoringDrafts) return false;
@@ -551,13 +555,13 @@ const blueEd = createBlueEditor({
     if (!isLargeDocument(markdown)) return false;
     const tab = getActiveTab(), revision = tab?.editRevision, epoch = loadEpoch;
     queueMicrotask(() => {
-      if (!tab || tab !== getActiveTab() || tab.editRevision !== revision || epoch !== loadEpoch || usesSource() ||
+      if (!tab || tab.reviewLocked || tab !== getActiveTab() || tab.editRevision !== revision || epoch !== loadEpoch || usesSource() ||
           before !== blueEd.editor.state.doc || isComposing() || hasPendingHtml(tab) || isClosingWindow) return showToast('文档已变化，本次修改未执行，请重试');
       applyLargeEdit(tab, markdown);
     });
     return true;
   },
-  canInsertImage: () => !isClosingWindow && !closingTab && !usesSource(),
+  canInsertImage: () => !getActiveTab()?.reviewLocked && !isClosingWindow && !closingTab && !usesSource(),
   getAssetOptions: () => ({ assetDirMode: settings.assetDirMode ?? 'per-doc', assetDirName: settings.assetDirName || 'assets' }),
   onSharedAsset: invalidateAssetParent,
   isTypewriter: () => typewriterMode,
@@ -995,6 +999,120 @@ function bindStage() {
   }
 }
 
+// 批注按文件路径保存；未命名稿只在本标签内共享审阅记录。
+const reviewKey = (tab: DocTab) => tab.path || `untitled:${tab.id}`;
+const reviewButton = $<HTMLButtonElement>('btn-review');
+const reviewTip = '正在只读审阅，点顶栏小锁即可恢复编辑';
+function blockReviewEdit() {
+  if (!getActiveTab()?.reviewLocked) return false;
+  showToast(reviewTip);
+  return true;
+}
+function setReviewRail(notes: boolean) {
+  captureOutlineScroll();
+  $('review-host').classList.toggle('hidden', !notes);
+  $('outline-list').classList.toggle('hidden', notes);
+  for (const button of document.querySelectorAll<HTMLElement>('[data-rail]')) {
+    button.setAttribute('aria-pressed', String((button.dataset.rail === 'review') === notes));
+  }
+  if (!notes && isOutlineVisible()) renderOutline(false);
+}
+function openReview() {
+  if (immersiveMode) toggleImmersive(false);
+  if (!outlineRightVisible) {
+    if ($('sidebar').classList.contains('hidden')) toggleSidebar(true, false);
+    switchSidebarPane('outline', { byUser: true, autoFocus: false });
+  }
+  setReviewRail(true);
+}
+const reviewPanel = initReviewPanel({
+  panelHost: $('review-host'), bannerHost: $('review-banner-host'), overlayHost: $('review-overlays'),
+  getView: () => mountedTab && !usesSource() ? blueEd.editor.view : null,
+  onToast: showToast, onOpenPanel: openReview,
+  onCount: size => {
+    for (const label of document.querySelectorAll('[data-review-count]')) label.textContent = size ? ` · ${size}` : '';
+  },
+  currentText: () => {
+    const tab = getActiveTab();
+    if (!tab || tab !== mountedTab || tab === closingTab || isClosingWindow) return null;
+    if (tab.saveQueue || tab.fileBusy || isMathPopoverOpen()) { showToast('请先完成当前操作'); return null; }
+    if (!prepareDocument() || tab !== mountedTab) return null;
+    return getCurrentMarkdown();
+  },
+  jumpSource: (start, end) => {
+    if (!usesSource()) return false;
+    selectSourceRange(start, end, primarySource);
+    if (start === end) {
+      const band = flashSourceLine(primarySource, start);
+      if (band) flashJumpTargets([{ el: band, ephemeral: true }]);
+    }
+    return true;
+  },
+  onReadOnlyChange: locked => {
+    const tab = getActiveTab();
+    if (!tab || tab !== mountedTab) return;
+    const wasLocked = tab.reviewLocked;
+    tab.reviewLocked = locked;
+    if (locked) {
+      if (!wasLocked) tab.content = getCurrentMarkdown();
+      stopAuto(tab);
+      stopDraftTimers(tab);
+      if (!wasLocked) {
+        invalidateImageUploadsForTab(tab.id);
+        blueEd.invalidateImages();
+      }
+    } else if (wasLocked && tab.dirty) {
+      scheduleDraftSave(tab);
+      scheduleAuto(tab);
+    }
+    blueEd.setReviewReadOnly(locked);
+    primarySource.readOnly = splitSource.readOnly = locked;
+    reviewButton.setAttribute('aria-pressed', String(locked));
+    reviewButton.title = locked ? '退出只读审阅，恢复编辑' : '切换到只读审阅';
+    document.body.classList.toggle('review-locked', locked);
+  },
+});
+function toggleReview() {
+  if (reviewButton.disabled) return;
+  const lock = !getActiveTab()?.reviewLocked;
+  if (reviewPanel.setReadOnly(lock) && lock) showToast(usesSource() ? '原稿已锁定，切回排版正文即可写批注' : '原稿已锁定，选中文字即可写批注');
+}
+function mountReview(tab: DocTab, text: string) {
+  reviewButton.disabled = false;
+  reviewPanel.openDocument({ docKey: reviewKey(tab), external: tab.reviewExternal, text,
+    displayPath: () => reviewDisplayPath(tab.path || tab.title, getWorkspaceDir()) });
+}
+function suspendReview() {
+  reviewButton.disabled = true;
+  reviewPanel.suspend();
+}
+function resumeReview(token = activationSeq) {
+  if (token !== activationSeq || !reviewPanel.suspended || !mountedTab || mountedTab !== getActiveTab() || mountedTab === closingTab) return;
+  mountReview(mountedTab, getCurrentMarkdown());
+}
+// 改名移动记录，另存为保留原稿与副本各自的记录。
+function migrateReview(from: string, to: string, mode: 'rename' | 'saveAs') {
+  const migrated = createReviewStore().migrate(from, to, mode);
+  if (!migrated) showToast('批注未能随文件迁移，原记录仍保留在本机');
+  return migrated;
+}
+function reviewPathChanged(tab: DocTab, previous: string | null, mode: 'rename' | 'saveAs') {
+  migrateReview(previous || `untitled:${tab.id}`, reviewKey(tab), mode);
+  if (tab === mountedTab && tab === getActiveTab()) mountReview(tab, getCurrentMarkdown());
+}
+
+// 非编辑态下浏览器可能只更新原生选区，复制和导出统一从当前文档树读取。
+function richSelection() {
+  const { view, state } = blueEd.editor;
+  if (!getActiveTab()?.reviewLocked) return state.selection;
+  const sel = window.getSelection();
+  if (!sel?.rangeCount || sel.isCollapsed || !view.dom.contains(sel.anchorNode) || !view.dom.contains(sel.focusNode)) return state.selection;
+  const range = sel.getRangeAt(0);
+  const from = view.posAtDOM(range.startContainer, range.startOffset);
+  const to = view.posAtDOM(range.endContainer, range.endOffset);
+  return from >= 0 && to >= from ? { from, to, empty: from === to } : state.selection;
+}
+
 // 弹窗模块只拿到 getter / 动作，不反向依赖本文件
 initPublishDialog({
   isLargeFile, prepare: prepareDocument,
@@ -1004,12 +1122,27 @@ initPublishDialog({
   getSelectionText: () => {
     const src = selectionSource();
     if (src) return src.value.slice(src.selectionStart, src.selectionEnd);
-    const { from, to, empty } = blueEd.editor.state.selection;
+    const { from, to, empty } = richSelection();
     return empty ? '' : blueEd.editor.state.doc.textBetween(from, to, '\n');
   },
   getEditorText: () => usesSource() ? sourcePlainText(getCurrentMarkdown()) : blueEd.editor.getText(),
   getEditorJson: () => blueEd.editor.getJSON(),
-  getEditorDom: () => blueEd.editor.view.dom as HTMLElement,
+  getEditorDom: () => {
+    const dom = blueEd.editor.view.dom;
+    if (!getActiveTab()?.reviewLocked) return dom;
+    // 打印保留公式与代码高亮，只从惰性副本中剥离批注和对照标记。
+    const copy = document.createElement('template').content.ownerDocument.importNode(dom, true);
+    copy.querySelectorAll('.review-pin, .review-widget').forEach(el => el.remove());
+    for (const el of copy.querySelectorAll('.review-quote, .review-insert')) {
+      if (el.tagName === 'SPAN') el.replaceWith(...el.childNodes);
+      else {
+        el.classList.remove('review-quote', 'review-insert', 'review-current');
+        el.removeAttribute('data-review-note');
+        el.removeAttribute('data-review-hunk');
+      }
+    }
+    return copy;
+  },
   isSourceMode: usesSource,
   getFallbackSkin: () => settings.skin,
   showToast,
@@ -1018,12 +1151,14 @@ initPublishDialog({
 });
 
 initHistoryDialog({
+  isReadOnly: () => !!getActiveTab()?.reviewLocked,
   isLargeFile, prepare: prepareDocument,
   getActiveTab: () => getActiveTab(),
   getMarkdown: committedMarkdown,
   onRestored: (content, tabId, docPath) => {
     const tab = getActiveTab();
     if (isClosingWindow || !tab || tab.id !== tabId || tab.path !== docPath) throw new Error('当前文档已切换');
+    if (tab.reviewLocked) throw new Error(reviewTip);
     // 时光机恢复会整篇换稿：作废旧图片上传任务与本地副本记录
     invalidateImageUploadsForTab(tab.id);
     blueEd.invalidateImages();
@@ -1139,6 +1274,7 @@ initFileTree({
   showConfirmDialog,
   retainWatch,
   releaseWatch,
+  onUnopenedFileRenamed: (from, to) => migrateReview(from, to, 'rename'),
   onTabsRenamed: (affected) => {
     for (const tab of affected) {
       // 改名后旧路径的上传任务、凭据与会话记录全部作废；活动标签同步递增加载代数并重置待传节点锚点
@@ -1153,6 +1289,7 @@ initFileTree({
 } satisfies FileTreeDeps);
 
 initFindAndCmd({
+  blockReviewEdit, toggleReview, openReview, copyReview: reviewPanel.showPreview,
   getActiveSourceInput: currentSource,
   getActiveTabId: () => activeTabId,
   toggleImmersive, togglePeek, setImmersiveWing,
@@ -1692,7 +1829,7 @@ let bootFailureFallback = false;
  * jsdom 没有真实布局尺寸，改用隐藏类与沉浸类作同样判断。
  */
 function captureOutlineScroll(): void {
-  if (!outlineVisibleApplied || !isOutlineVisible()) return;
+  if (!outlineVisibleApplied || !isOutlineVisible() || $('outline-list').classList.contains('hidden')) return;
   const tab = getActiveTab();
   if (!tab || outlineScrollTab !== tab.id) return;
   const ul = $<HTMLElement>('outline-list');
@@ -1869,6 +2006,7 @@ function syncOutlineDock(options: { deferRender?: boolean } = {}): void {
   if (workspace.style.getPropertyValue('--outline-reserve') !== reserve) workspace.style.setProperty('--outline-reserve', reserve);
   if (hostChanged) {
     host.appendChild(ul);
+    host.appendChild($('review-host'));
     outlineHostMoved = true;
   }
   paintSidebarPane();
@@ -2143,6 +2281,7 @@ function rememberTab(tab: DocTab) {
 }
 function clearView(keepOutlineScroll = false) {
   loadEpoch++;
+  if (!keepOutlineScroll) suspendReview();
   mountedTab = null;
   clearJumpHighlights();
   invalidateHistoryDialog();
@@ -2197,7 +2336,10 @@ function isolateEditorDuringSwitch(): void {
   $('outline-list').innerHTML = '';
   outlineSnapshot = undefined;
   blueEd.suspendDocument();
-  if (blueEd.editor.isEditable) blueEd.editor.setEditable(false, false);
+  reviewButton.setAttribute('aria-pressed', 'false');
+  reviewButton.title = '切换到只读审阅';
+  document.body.classList.remove('review-locked');
+  blueEd.setReviewReadOnly(true);
   primarySource.readOnly = true;
   splitSource.readOnly = true;
   for (const src of [primarySource, splitSource]) {
@@ -2209,7 +2351,7 @@ function isolateEditorDuringSwitch(): void {
   // 隔离期没有活动文档：右栏只保留宽度并暂时隐藏内容，避免露出旧稿
   syncOutlineDock();
 }
-function showActiveTab(tab: DocTab, scrollTop: number, preserve = false, sizeHint?: number, loadedMs?: number) {
+function showActiveTab(tab: DocTab, scrollTop: number, preserve = false, sizeHint?: number, loadedMs?: number, external = false) {
   // 每次挂载/重载都重建编辑器状态，旧的上传任务与本地副本记录随之作废
   invalidateImageUploadsForTab(tab.id);
   clearJumpHighlights();
@@ -2217,10 +2359,7 @@ function showActiveTab(tab: DocTab, scrollTop: number, preserve = false, sizeHin
     outlineScrollTab = tab.id;
     outlineScrollTop = 0;
   }
-  // 过渡隔离后重新挂载真实文档时恢复可编辑状态（不触发 update 回调，避免误记一次编辑）
-  if (!blueEd.editor.isEditable) blueEd.editor.setEditable(true, false);
-  primarySource.readOnly = false;
-  splitSource.readOnly = false;
+  // 视图重建完毕后统一按新文档的审阅偏好恢复编辑权限。
   if (!tab.largeFileMode && !tab.complexChoice) {
     const complexity = tabComplexity(tab);
     if (complexity?.isComplex) {
@@ -2274,6 +2413,9 @@ function showActiveTab(tab: DocTab, scrollTop: number, preserve = false, sizeHin
   resetFindHits();
   queueLayoutRefresh();
   mountedTab = tab;
+  // 重建视图先按原标签保持写保护，避免只读期间启用任何写入口。
+  if (external) blueEd.setReviewReadOnly(!!tab.reviewLocked);
+  else mountReview(tab, tab.content);
 }
 type ActivateTabOpts = {
   skipSync?: boolean;
@@ -2290,6 +2432,7 @@ const heavyActivations = new Map<string, { token: number; mounted: Promise<void>
 // 关页切邻页等操作也会接手尚未挂载的标签，旧请求不能再清理它。
 const lastActivation = new WeakMap<DocTab, number>();
 async function activateHeavyNow(tab: DocTab, opts: ActivateTabOpts, token: number): Promise<void> {
+  suspendReview();
   const release = holdDocLoading();
   try {
     // 先亮出轻加载提示并让出一帧，确保界面真实画出来后再执行同步解析挂载
@@ -2299,6 +2442,7 @@ async function activateHeavyNow(tab: DocTab, opts: ActivateTabOpts, token: numbe
   } finally {
     release();
     if (!tabs.includes(tab)) recoverSwitch(token);
+    resumeReview(token);
   }
 }
 function scheduleHeavyMount(tab: DocTab, opts: ActivateTabOpts, token: number): Promise<void> {
@@ -2320,14 +2464,18 @@ async function activateTabInteractive(id: string, opts?: ActivateTabOpts): Promi
   const ownerId = opts?.ownerId ?? activeTabId;
   const passOpts: ActivateTabOpts = { ...opts, token, ownerId };
   if (!opts?.forExit && needsComplexPrompt(tab)) {
+    suspendReview();
     const choice = await chooseComplexityOnce(tab);
-    if (token !== activationSeq || !tabs.includes(tab) || isClosingWindow || (opts?.canOpen && !opts.canOpen())) return false;
+    if (token !== activationSeq || !tabs.includes(tab) || isClosingWindow || (opts?.canOpen && !opts.canOpen())) {
+      resumeReview(token);
+      return false;
+    }
     applyComplexityChoice(tab, choice);
   }
   if (token !== activationSeq) return false;
-  if (activeTabId === id) return true;
-  if (isComposing()) { showToast('请先完成输入'); return false; }
-  if (opts?.canOpen && !opts.canOpen()) return false;
+  if (activeTabId === id) { resumeReview(token); return true; }
+  if (isComposing()) { resumeReview(token); showToast('请先完成输入'); return false; }
+  if (opts?.canOpen && !opts.canOpen()) { resumeReview(token); return false; }
   if (!opts?.forExit && !usesSource(tab) && isHeavyRichMount(tab)) {
     // 同一激活意图已在等待挂载时直接复用；新的激活意图（新令牌）会作废旧等待并重新排队
     await scheduleHeavyMount(tab, passOpts, token);
@@ -2341,16 +2489,20 @@ function activateTab(id: string, opts?: ActivateTabOpts): void {
   if (token !== activationSeq) return;
   if (opts?.token === undefined && id === startupWelcomeTab?.id) startupWelcomeTab = null;
   if (opts?.canOpen && !opts.canOpen()) return;
-  if (activeTabId === id || (isClosingWindow && !opts?.forExit)) return;
-  if (isComposing()) return showToast('请先完成输入');
+  if (activeTabId === id || (isClosingWindow && !opts?.forExit)) return resumeReview(token);
+  if (isComposing()) { resumeReview(token); return showToast('请先完成输入'); }
   const tab = tabs.find(t => t.id === id), previous = getActiveTab();
   if (!tab) return;
   lastActivation.set(tab, token);
   const ownerId = opts?.ownerId ?? activeTabId;
   const passOpts: ActivateTabOpts = { ...opts, token, ownerId };
   if (!opts?.forExit && needsComplexPrompt(tab)) {
+    suspendReview();
     void chooseComplexityOnce(tab).then((choice) => {
-      if (token !== activationSeq || !tabs.includes(tab) || isClosingWindow || (opts?.canOpen && !opts.canOpen())) return recoverSwitch(token);
+      if (token !== activationSeq || !tabs.includes(tab) || isClosingWindow || (opts?.canOpen && !opts.canOpen())) {
+        resumeReview(token);
+        return recoverSwitch(token);
+      }
       applyComplexityChoice(tab, choice);
       activateTab(tab.id, passOpts);
     });
@@ -2363,7 +2515,7 @@ function activateTab(id: string, opts?: ActivateTabOpts): void {
   // 等待前后活动页归属没有变化才允许跳过同步；期间只要被其他活动页接管过就必须正常同步
   const skipSync = !!opts?.skipSync && activeTabId === ownerId;
   if (previous && !skipSync) {
-    if (!commitHtml() || !flushSplit()) return;
+    if (!commitHtml() || !flushSplit()) return resumeReview(token);
     syncActiveTabContent();
     rememberTab(previous);
     if (!isClosingWindow) triggerAuto(previous);
@@ -2500,6 +2652,7 @@ async function closeTab(id: string): Promise<void> {
   const { changed } = guard;
   let exitAfterClose = false;
   closingTab = tab;
+  if (tab === mountedTab) suspendReview();
   closingTabIds.add(tab.id);
   stopAuto(tab);
   // 关闭标签时作废仍在进行的上传回填，网络任务不阻塞关闭
@@ -2528,6 +2681,7 @@ async function closeTab(id: string): Promise<void> {
   } finally {
     closingTabIds.delete(tab.id);
     closingTab = null;
+    if (tab === mountedTab) resumeReview();
     if (tabs.includes(tab)) scheduleAuto(tab);
     wakeDeferred();
   }
@@ -2573,16 +2727,21 @@ async function confirmClose(tab: DocTab, guard = watchClose(tab)): Promise<'save
   const edited = tab.dirty || hasPendingHtml(tab);
   if (edited || tab.missingOnDisk) {
     const removedOnly = !edited && Boolean(tab.missingOnDisk);
+    const saveLocked = tab.reviewLocked;
     const choice = await showConfirmDialog({
-      title: removedOnly ? '重新保存已移除的文件？' : '保存未完成的修改？',
-      message: removedOnly
+      title: saveLocked ? '返回文档处理未保存的修改？' : removedOnly ? '重新保存已移除的文件？' : '保存未完成的修改？',
+      message: saveLocked ? `「${tab.title}」正在只读审阅。要保留${removedOnly ? '已从磁盘移除的原稿' : '锁定前的修改'}，请返回文档，点小锁恢复编辑后保存。` : removedOnly
         ? `原文件「${tab.title}」已从磁盘移除，是否重新保存？`
         : `文档「${tab.title}」还有未保存的改动，关闭前要保存吗？${tab.path ? '' : `\n${tab.content.trim().slice(0, 60)}`}`,
-      primaryText: '保存并关闭',
+      primaryText: saveLocked ? '返回文档' : '保存并关闭',
       secondaryText: removedOnly ? '直接关闭' : '不保存直接关闭',
       cancelText: '取消',
     });
     if (choice === 'cancel' || changed()) return 'cancel';
+    if (saveLocked && choice === 'primary') {
+      if (!blueEd.hasPendingRawHtmlEdit()) activateTab(tab.id, { forExit: true });
+      return 'cancel';
+    }
     discard = choice === 'secondary';
     if (!discard) {
       if (!guard.commit()) return 'cancel';
@@ -2707,6 +2866,7 @@ async function openFileByPath(
   try {
     if (paused() || blockedByCaller()) return done(null, 'busy');
     const existing = tabs.find(tab => sameExternalPath(tab.path, filePath));
+    if (existing !== mountedTab) suspendReview();
     if (existing) {
       const ok = await activateTabInteractive(existing.id, { canOpen: gate, token: openToken });
       if (ok) return done(existing, 'opened');
@@ -2780,6 +2940,7 @@ async function openFileByPath(
     return done(null, 'failed');
   } finally {
     recoverSwitch(openToken);
+    resumeReview(openToken);
     if (opts?.onOutcome) opts.onOutcome(outcome);
   }
 }
@@ -2790,7 +2951,7 @@ function stopAuto(tab: DocTab) {
 }
 
 function canAutoSave(tab: DocTab) {
-  return !tab.largeFileMode && tab.dirty && !!tab.path && !tab.fileBusy && !tab.autoFailed && !tab.recoveredFromDraft
+  return !tab.reviewLocked && !tab.largeFileMode && tab.dirty && !!tab.path && !tab.fileBusy && !tab.autoFailed && !tab.recoveredFromDraft
     && !tab.externalBlocked && !tab.externalChange && !tab.missingOnDisk && tab.encoding === 'utf8'
     && !isExternalProbePending(tab) && !hasDecodingErrors(tab)
     && (!isTauri() || !!tab.diskFingerprint) && !wasSettingsLoadFailed() && settings.autoSave !== false
@@ -2812,6 +2973,8 @@ function scheduleAuto(tab: DocTab) {
 }
 
 function recordEdit(tab: DocTab, fromSource: boolean) {
+  if (tab.reviewLocked) return;
+  tab.reviewExternal = false;
   if (tab === startupWelcomeTab) startupWelcomeTab = null;
   cache.delete(tab.id);
   tab.editRevision++;
@@ -2869,6 +3032,7 @@ async function pauseFileChanges(affected: BaseTab[]) {
       tab.fileBusy = false;
       if (!tabs.includes(tab)) return;
       if (paths[i] !== tab.path) {
+        reviewPathChanged(tab, paths[i], tab.path ? 'rename' : 'saveAs');
         if (!tab.path) {
           tab.diskFingerprint = null;
           tab.missingOnDisk = false;
@@ -3030,6 +3194,10 @@ function saveActiveTab(saveAs = false): Promise<boolean> {
 type SaveTrigger = SaveMode | 'save-as';
 async function enqueueSave(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
   const auto = trigger === 'auto' || trigger === 'auto-close';
+  if (tab.reviewLocked) {
+    if (!auto) showToast(reviewTip);
+    return false;
+  }
   if (auto && tab.largeFileMode) return false;
   const save = async () => {
     if (!tabs.includes(tab) || tab.fileBusy || (getActiveTab() === tab && (composing || blueEd.editor.view.composing))) return false;
@@ -3203,7 +3371,7 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
   const bytes = outputBytes(content, eol);
   const protectedWrite = tab.largeFileMode || bytes >= LARGE_FILE_BYTES;
   if (mode !== 'manual' && protectedWrite && !tab.largeFileMode) enterLarge(tab, content, usesSource(tab) ? primarySource : undefined, bytes);
-  if (mode !== 'manual' && !canAutoSave(tab)) return false;
+  if (tab.reviewLocked || (mode !== 'manual' && !canAutoSave(tab))) return false;
   const epoch = loadEpoch;
   const sameFile = isSamePath(targetPath, oldPath);
   const oldSnapshot = sameFile || protectedWrite || largeTarget ? null : tab.pendingFinalSnapshot;
@@ -3244,7 +3412,8 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
   tab.path = targetPath;
   tab.title = basename(targetPath);
   if (oldPath !== targetPath) {
-    // 另存为换了文档路径：旧路径下的上传任务与本地副本记录全部作废，加载代数同步递增
+    reviewPathChanged(tab, oldPath, oldPath ? 'saveAs' : 'rename');
+    // 另存为换了文档路径：旧路径下的上传任务、凭据与本地副本记录全部作废，加载代数同步递增
     invalidateImageUploadsForTab(tab.id);
     if (getActiveTab() === tab) blueEd.invalidateImages({ bumpLoadGen: true });
     // 另存为换路径：一并清掉标签上属于旧路径的提示与阻塞，重置本轮记录，再按新路径核对
@@ -3340,16 +3509,19 @@ function clearTabDraft(tab: DocTab): void {
 
 function saveDraftNow(tab: DocTab): void {
   stopDraftTimers(tab);
-  if (!tabs.includes(tab) || !tab.dirty) return;
+  if (!tabs.includes(tab) || !tab.dirty || tab.reviewLocked) return;
   const content = tab.id === activeTabId ? draftMarkdown() : tab.content;
   const { path, diskFingerprint } = tab;
   if (!tab.largeFileMode && isLargeDocument(content) && (tab !== getActiveTab() || (!isComposing() && !hasPendingHtml(tab)))) {
     enterLarge(tab, content, usesSource(tab) ? primarySource : undefined);
   }
-  queueDraft(tab, id => bridge.draftSave(id, path, content, diskFingerprint), true);
+  queueDraft(tab, async id => {
+    if (!tab.reviewLocked) await bridge.draftSave(id, path, content, diskFingerprint);
+  }, true);
 }
 
 function scheduleDraftSave(tab: DocTab): void {
+  if (tab.reviewLocked) return;
   const timers = draftTimers.get(tab.id);
   window.clearTimeout(timers?.idle);
   // 连续输入只推迟停笔保存，首次改动起最多等十秒。
@@ -3553,7 +3725,7 @@ function applyDiskVersion(raw: SyncTab, file: ReadFileResp, manual: boolean, bef
       captureOutlineScroll();
       clearView(true);
       forgetTree(tab);
-      showActiveTab(tab, scrollTop, false, undefined, ms);
+      showActiveTab(tab, scrollTop, false, undefined, ms, true);
     } catch (err) {
       Object.assign(tab, old);
       if (blueEd.editor.state !== previous || draftMarkdown() !== before) {
@@ -3573,6 +3745,8 @@ function applyDiskVersion(raw: SyncTab, file: ReadFileResp, manual: boolean, bef
     resetFindHits();
     syncSplitPane();
   }
+  if (before !== file.content) tab.reviewExternal = true;
+  reviewPanel.externalUpdate(file.content, reviewKey(tab), before, active && tab === mountedTab, tab.reviewLocked);
   clearTabDraft(tab);
   renderTabBar();
   if (active && (hasDecodingErrors(tab) || file.encoding !== 'utf8')) showToast('原文件编码需要保留，建议另存为新文件');
@@ -3605,6 +3779,7 @@ function applyLargeEdit(tab: DocTab, text: string) {
 }
 const pasteTip = '这次粘贴内容较大，请切到源码，选好位置后再粘贴';
 function handleLargePaste(text: string, drop?: number): boolean {
+  if (blockReviewEdit()) return true;
   if (!isLargeDocument(text)) return false;
   const tab = getActiveTab();
   const retry = () => { showToast(pasteTip); return true; };
@@ -3710,6 +3885,7 @@ function toggleSourceMode(): void {
   const targetMode = usesSource(tab) ? 'rich' : 'source';
   if (pendingToggle?.tab === tab && pendingToggle.targetMode === targetMode && pendingToggle.token === activationSeq) return;
   const token = ++activationSeq;
+  resumeReview(token);
   if (targetMode === 'rich' && isHeavyRichMount(tab, 'rich')) {
     void toggleSourceToHeavyRich(tab, targetScroll, token);
     return;
@@ -3892,7 +4068,13 @@ let metaTimer: number | undefined;
 function scheduleMetaRefresh(): void {
   window.clearTimeout(metaTimer);
   if (isLargeFile()) return;
-  metaTimer = window.setTimeout(refreshWordsAndOutline, 220);
+  metaTimer = window.setTimeout(() => {
+    refreshWordsAndOutline();
+    const tab = getActiveTab();
+    // 批注和大纲共用这次防抖，未设置对照也没有批注时不序列化正文。
+    if (reviewPanel.needsSync && tab && tab === mountedTab && !tab.reviewLocked && !tab.saveQueue && !tab.fileBusy && !isComposing()
+      && !rightOnly && !hasOpenDialog() && !isMathPopoverOpen() && !blueEd.hasPendingRawHtmlEdit()) reviewPanel.syncText();
+  }, 220);
 }
 
 function refreshWordsAndOutline(): void {
@@ -4006,6 +4188,7 @@ function relocateOutlineHeading(oldSnap: OutlineSnapshot, index: number, clicked
 }
 
 function updateOutlineCount(count: number): void {
+  $('outline-count').toggleAttribute('data-counted', count > 0);
   $('outline-count').textContent = count ? `共 ${count} 节` : '大纲';
   $('outline-dock-title').textContent = count ? `大纲 · ${count} 节` : '大纲';
 }
@@ -4078,6 +4261,7 @@ function renderOutline(captureScroll = true): void {
 
 // ---------- 其他高频动作 ----------
 function runCnTypography(): void {
+  if (blockReviewEdit()) return;
   if (isComposing()) {
     showToast('请先完成输入');
     return;
@@ -4110,7 +4294,7 @@ async function copySelectionAsMarkdown(): Promise<void> {
     await copyTextToClipboard(selected);
     return;
   }
-  const { from, to, empty } = blueEd.editor.state.selection;
+  const { from, to, empty } = richSelection();
   if (empty) return;
   const slice = blueEd.editor.state.doc.slice(from, to);
   const nodes = slice.content.toJSON() as unknown[];
@@ -4149,7 +4333,59 @@ async function pickAndOpenFolder(): Promise<void> {
 }
 
 // ---------- 绑定全部 UI 事件与快捷键 ----------
+function bindReviewEvents() {
+  reviewButton.addEventListener('click', toggleReview);
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-rail]')) {
+    btn.addEventListener('click', event => {
+      setReviewRail(btn.dataset.rail === 'review');
+      // 点右栏标题后保留整栏焦点，避免删除快捷键误作用到文件树。
+      if (event.detail && btn.id === 'outline-dock-title') $('outline-dock').focus({ preventScroll: true });
+    });
+  }
+  const refuse = (event: Event) => {
+    if (!getActiveTab()?.reviewLocked) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!(event instanceof KeyboardEvent && event.repeat)) showToast(reviewTip);
+  };
+  for (const type of ['paste', 'drop', 'cut', 'beforeinput', 'compositionstart']) panes.addEventListener(type, refuse, true);
+  const stage = $('editor-stage');
+  for (const type of ['click', 'mousedown', 'pointerdown']) stage.addEventListener(type, event => {
+    if (!getActiveTab()?.reviewLocked || !(event.target instanceof Element)) return;
+    if (event.target.closest('#slash-menu, #bubble-bar, #table-bar, .img-resize-handle, .column-resize-handle') ||
+      (type === 'click' && event.target.closest('#panes input[type="checkbox"], .raw-html-edit-btn, .callout-head, .math-inline, .math-block, .code-lang-btn'))) refuse(event);
+  }, true);
+  window.addEventListener('keydown', event => {
+    if (!getActiveTab()?.reviewLocked || hasOpenDialog() || event.defaultPrevented) return;
+    const target = event.target;
+    const inPane = target instanceof Node && panes.contains(target);
+    const body = target === document.body || target === document || target === window;
+    if (!inPane && !body && target !== reviewButton) return;
+    const key = event.key.toLowerCase();
+    if (event.ctrlKey || event.metaKey) {
+      if (['b', 'i', 'u', 'v', 'x', 'z', 'y'].includes(key) || (event.altKey && /^[0-6]$/.test(key)) ||
+        (event.shiftKey && ['7', '8', '9', 's', 't'].includes(key))) refuse(event);
+    } else if (!event.altKey && (inPane || body) && (key.length === 1 || ['backspace', 'delete', 'enter'].includes(key))) {
+      if (target instanceof Element && target.closest('button, a') && (key === 'enter' || key === ' ')) return;
+      refuse(event);
+    }
+  }, true);
+  document.addEventListener('copy', event => {
+    if (!getActiveTab()?.reviewLocked || usesSource() || !event.clipboardData) return;
+    const { view, state } = blueEd.editor;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !view.dom.contains(sel.anchorNode) || !view.dom.contains(sel.focusNode)) return;
+    const { from, to } = richSelection();
+    const copy = view.serializeForClipboard(state.doc.slice(from, to, true));
+    event.clipboardData.setData('text/plain', copy.text);
+    event.clipboardData.setData('text/html', copy.dom.innerHTML);
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+}
+
 function bindEvents(): void {
+  bindReviewEvents();
   bindWindowControls();
   bindWidthResizers();
   bindWidthPopover();
@@ -4313,6 +4549,10 @@ function bindEvents(): void {
   let composition: { tab: DocTab; el: EventTarget; revision: number } | undefined;
   function onSourceInput(src: HTMLTextAreaElement): void {
     const tab = getActiveTab();
+    if (tab?.reviewLocked) {
+      writeSource(src, tab.content);
+      return;
+    }
     if (!tab || (src === primarySource ? !usesSource() : !usesSplit() || usesSource())) return;
     markSourceChanged(src);
     if (pendingSplit?.side === 0 && src === splitSource) cancelSplit();
@@ -5515,6 +5755,8 @@ async function recoverDraftsInner(): Promise<void> {
     tab.dirty = true;
     if (tab === getActiveTab()) { forgetTree(tab); clearView(); showActiveTab(tab, 0); }
     last = tab;
+    // 只读期间保留后端原有的草稿副本，恢复编辑时再沿用原 ID 保存。
+    if (tab.reviewLocked ?? (tab.path && createReviewStore().load(tab.path).readOnly)) continue;
     // 沿用原 ID，后端会在本实例写入成功后再清理旧副本。
     queueDraft(tab, id => bridge.draftSave(id, tab.path, draft.content, tab.diskFingerprint));
     await tab.draftQueue;

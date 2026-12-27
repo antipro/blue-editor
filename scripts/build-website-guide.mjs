@@ -13,6 +13,10 @@ const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
 const esc = md.utils.escapeHtml;
 const requireValid = (ok, message) => { if (!ok) throw new Error(message); };
 const groups = { write: '写作与编辑', focus: '专注与排版', publish: '发布与导出', efficiency: '效率、文件与自定义' };
+const desktopSteps = {
+  review: { id: 'ai-稿件审阅与批注', label: '查看审稿步骤', alias: 'AI 审稿 AI 稿件审阅批注 Agent 只读审阅 词级差异' },
+  multiCard: { id: '多页-34-图文卡片', label: '查看卡片制作步骤', alias: '多页图文卡片 自动分页 批量导出 PNG 小红书' },
+};
 const tools = [['online', '全部功能'], ['desktop', '桌面实景图解'], ['shortcuts', '快捷键速查']];
 const figures = [
   ['picgo', '本机图床自动上传', '先启动 PicGo 或 PicList，在设置 → 写作与文件 → 图片保存中测试连接。连接成功只表示本机服务有响应。', 'faq-17'],
@@ -77,10 +81,18 @@ export function parseGuide(source) {
   }
   const [title, toc, ...sections] = headings;
   const list = blocks[blocks.indexOf(toc) + 1];
-  requireValid(title?.tag === 'h1' && toc?.text === '目录' && list?.refs.length === 13 && sections.length === 13, '手册目录应有 13 项');
-  sections.forEach(({ id, tag, line }, i) => requireValid(id === list.refs[i] && (i < 8 ? tag === 'h2' && id.startsWith(`${i+1}-`) : tag === 'h3'), `手册第 ${line} 行：标题与目录不符`));
+  const chapters = sections.filter(h => h.tag === 'h2');
+  const expected = 13 + Object.keys(desktopSteps).length;
+  requireValid(title?.tag === 'h1' && toc?.text === '目录' && list?.refs.length === expected && sections.length === expected && chapters.length === 8, `手册目录应有 ${expected} 项`);
+  sections.forEach(({ id, line }, i) => requireValid(id === list.refs[i], `手册第 ${line} 行：标题与目录不符`));
+  chapters.forEach(({ id, line }, i) => requireValid(id.startsWith(`${i+1}-`), `手册第 ${line} 行：章节编号错误`));
+  const subsections = sections.slice(0, sections.indexOf(chapters[7])).filter(h => h.tag === 'h3');
+  requireValid(subsections.length === Object.keys(desktopSteps).length && Object.values(desktopSteps).every(step => subsections.some(h => h.id === step.id)), '手册缺少桌面操作步骤');
   for (const [id, line] of refs) requireValid(list.refs.includes(id), `手册第 ${line} 行：链接不存在 #${id}`);
   let html = '', faq = false, group = false, count = 0, answers = 0, active = false, inGroup = 0, part = 0;
+  // 新小节单独编号，保留原有段落书签和「找回旧稿」的 part-61。
+  let stepName, stepPart;
+  const nextPart = () => stepName ? `${stepName}-${++stepPart}` : `part-${++part}`;
   function closeQuestion(line) {
     if (!active) return;
     requireValid(answers, `第 ${line} 行前的问题缺少答案`);
@@ -93,10 +105,13 @@ export function parseGuide(source) {
     if (id) {
       closeQuestion(line);
       if (group) requireValid(inGroup, `手册第 ${line} 行前的分组为空`);
-      faq ||= item === sections[7];
-      group = tag === 'h3';
+      faq ||= item === chapters[7];
+      group = faq && tag === 'h3';
       inGroup = 0;
-      html += `<${tag} id="${id}" data-search tabindex="-1">${esc(text)}</${tag}>\n`;
+      stepName = Object.keys(desktopSteps).find(key => desktopSteps[key].id === id);
+      stepPart = 0;
+      const alias = stepName ? ` data-search-alias="${esc(desktopSteps[stepName].alias)}"` : '';
+      html += `<${tag} id="${id}" data-search${alias} tabindex="-1">${esc(text)}</${tag}>\n`;
       continue;
     }
     if (faq) {
@@ -114,20 +129,20 @@ export function parseGuide(source) {
       answers++;
     }
     if (item.type === 'fence') {
-      html += `<pre tabindex="0" aria-label="代码示例"${faq ? '' : ` id="part-${++part}" data-search`}><code>${esc(item.tokens[0].content)}</code></pre>\n`;
+      html += `<pre tabindex="0" aria-label="代码示例"${faq ? '' : ` id="${nextPart()}" data-search`}><code>${esc(item.tokens[0].content)}</code></pre>\n`;
     } else {
       if (!faq) for (const token of item.tokens) {
         if (token.type === 'list_item_open' || (token.type === 'paragraph_open' && !token.level)) {
           token.attrSet('data-search', '');
-          token.attrSet('id', `part-${++part}`);
+          token.attrSet('id', nextPart());
         }
       }
       html += md.renderer.render(item.tokens, md.options, {});
     }
   }
   closeQuestion('末尾');
-  requireValid(inGroup && count >= 18, '手册问答缺失');
-  return { html, sections, refs, count };
+  requireValid(inGroup && count >= 22, '手册问答缺失');
+  return { html, sections, chapters, refs, count };
 }
 
 // 读取 WebP 的画布尺寸，替换图解时同步输出真实宽高。
@@ -151,6 +166,29 @@ export function imageSize(data, file) {
   return { width, height };
 }
 
+// 桌面专用功能直接打开手册步骤，避免误入网页试写台的默认编辑模式。
+function renderCatalog(options) {
+  const fragment = JSDOM.fragment(catalog(options));
+  const container = fragment.ownerDocument.createElement('div');
+  container.append(fragment);
+  const count = container.querySelectorAll('[data-card]').length;
+  container.querySelector('#online small').textContent = `· 共 ${count} 项`;
+  for (const [key, {id, label: action}] of Object.entries(desktopSteps)) {
+    const card = container.querySelector(`[data-card="${key}"]`);
+    requireValid(card, `缺少功能卡 ${key}`);
+    // 由小节标题负责检索，功能列表、命令面板和无脚本入口共用同一地址。
+    card.removeAttribute('data-search');
+    card.removeAttribute('data-search-alias');
+    for (const link of card.querySelectorAll('a')) link.setAttribute('href', `#${id}`);
+    const link = card.querySelector('h3 a');
+    const label = fragment.ownerDocument.createElement('strong');
+    label.textContent = link.textContent;
+    link.replaceChildren(label);
+    card.querySelector(':scope > div a').textContent = action;
+  }
+  return container.innerHTML;
+}
+
 function renderTools(sections, sizes) {
   const chapter = n => sections[n - 1].id;
   const desktop = figures.map(([id, title, desc, target]) => `<article data-search id="demo-${id}"><h3>${title}</h3>
@@ -170,10 +208,10 @@ function renderTools(sections, sizes) {
 export function buildGuide({ source, version, tauriVersion, sample, sizes, home = readFileSync(resolve(root,'website/index.html'),'utf8'), bytes = readFileSync(resolve(root,'website/guide/assets',sample.filename)) }) {
   const versions = [...source.matchAll(/^适用于 Blue Editor v(\d+\.\d+\.\d+)\r?$/gm)];
   requireValid(versions.length === 1 && versions[0][1] === version && tauriVersion === version, '手册、应用与 package.json 版本不一致');
-  const { html, sections } = parseGuide(source);
+  const { html, sections, chapters } = parseGuide(source);
   verifySample(sample,bytes);
   const pages = excerpts(bytes);
-  const chapter = n => sections[n-1].id;
+  const chapter = n => chapters[n-1].id;
   const { mist, desk, icon } = workshop(home.replace(/\r\n?/g, '\n'),chapter);
   const nav = [...tools, ...sections.map(h => [h.id, h.text])].map(([id,title]) => `<a href="#${id}">${esc(title)}</a>`).join('\n');
   return `<!doctype html>
@@ -188,8 +226,8 @@ export function buildGuide({ source, version, tauriVersion, sample, sizes, home 
 <a href="../">返回官网</a><a href="../#download">${icon('down')}下载</a><div id="palette" role="group" aria-label="切换皮肤"></div></header>
 <main><div class="intro"><h1>改一句话，试试 <i>Blue Editor</i>。</h1><p>把秋天换成初雪试试</p></div>${desk}
 <noscript>可用浏览器的页内查找搜索手册。</noscript>
-${catalog({groups,chapter,pages,sample,esc})}
-${renderTools(sections,sizes)}
+${renderCatalog({groups,chapter,pages,sample,esc})}
+${renderTools(chapters,sizes)}
 <details class="volume" open><summary>完整手册 · v${version}</summary><section id="manual" tabindex="-1">${html}</section></details></main>
 <div id="notice" role="status"></div><dialog id="popup" aria-labelledby="popup-title" closedby="any"><button id="close">关闭</button><h1 id="popup-title"></h1><div id="modal-body"></div></dialog></body></html>
 `;
@@ -239,7 +277,7 @@ export function validatePage(html, home, sample) {
     }
   }
   const entries = [...landing.querySelectorAll('a[href^="./guide/"]')].map(a => a.getAttribute('href'));
-  const targets = ['online', 'task-epub', 'task-themes', 'demo-history'];
+  const targets = [...Object.values(desktopSteps).map(step => step.id), 'online', 'task-epub', 'task-themes', 'demo-history'];
   requireValid(entries.length === 3 + targets.length && entries.filter(h => h === './guide/').length === 3 &&
     targets.every(id => entries.includes(`./guide/#${id}`) && document.getElementById(id)), '首页手册入口错误');
   return files;

@@ -26,16 +26,20 @@ afterEach(() => {
 });
 
 describe('F1 帮助卡片快捷键与范围说明', () => {
-  it('四组共 32 卡、23 个入口，搜 EPUB 后先关闭帮助再打开一次文档导出', () => {
+  it('四组共 34 卡、23 个入口，搜 EPUB 后先关闭帮助再打开一次文档导出', () => {
     const dialog = document.querySelector<HTMLDialogElement>('#help-dialog')!;
     const openPublishDialog = vi.fn(() => expect(dialog.open).toBe(false));
     initHelpDialog({ openPublishDialog } as unknown as HelpDialogDeps);
     bindHelpDialogEvents();
     openHelpDialog();
-    expect(Object.values(HELP_GROUPS).map(group => group.length)).toEqual([9, 8, 6, 9]);
-    expect(dialog.querySelectorAll('.help-card')).toHaveLength(32);
+    expect(Object.values(HELP_GROUPS).map(group => group.length)).toEqual([10, 8, 7, 9]);
+    expect(dialog.querySelectorAll('.help-card')).toHaveLength(34);
+    expect(dialog.textContent).toContain('AI 稿件审阅与批注');
     expect(dialog.querySelectorAll('.help-try')).toHaveLength(23);
     const filter = dialog.querySelector<HTMLInputElement>('#help-filter')!;
+    filter.value = '多页图文';
+    filter.dispatchEvent(new Event('input'));
+    expect(dialog.querySelector('#help-pane-publish .help-card-name')?.textContent).toBe('多页 3:4 图文卡片');
     filter.value = 'EPUB';
     filter.dispatchEvent(new Event('input'));
     expect(dialog.querySelectorAll('.help-card')).toHaveLength(1);
@@ -159,6 +163,19 @@ describe('使用手册与 README 快捷键说明一致', () => {
     expect(guide).toContain(`适用于 Blue Editor v${pkg.version}`);
     const settingsParagraph = guide.slice(guide.indexOf('## 6.'), guide.indexOf('## 7.'));
     expect(settingsParagraph).not.toContain('停靠');
+  });
+
+  it('中英文 README 的审稿和图文卡片链接与手册目录一致', () => {
+    for (const [title, en, anchor] of [
+      ['AI 稿件审阅与批注', 'Review and annotate AI drafts', 'ai-稿件审阅与批注'],
+      ['多页 3:4 图文卡片', 'Multi-page 3:4 cards', '多页-34-图文卡片'],
+    ]) {
+      expect(guide).toContain(`[${title}](#${anchor})`);
+      for (const [doc, heading] of [[readme, title], [readmeEn, en]]) {
+        expect(doc).toContain(`[${heading}](docs/USER_GUIDE.md#${anchor})`);
+        expect(doc.split(/\r?\n/)).toContain(`### ${heading}`);
+      }
+    }
   });
 
   it('README 中文快捷键表补齐所需条目与范围', () => {

@@ -26,6 +26,7 @@ import {
 } from './imageUpload';
 import { SKINS, migrateSkinId, type SkinId } from '../styles/skins';
 import { $ } from './dom';
+import { destroyMultiCardPane, initMultiCardPane, mountMultiCardPane, updateMultiCardSource } from './multiCardPane';
 import { sourcePlainText } from './tabSafety';
 import {
   bindArticleImagePaneEvents,
@@ -70,6 +71,26 @@ export function initPublishDialog(next: PublishDialogDeps): void {
   deps = next;
   const stage = document.querySelector('.pub-preview-stage');
   if (stage instanceof HTMLElement) attachOverlayScrollbar(stage);
+  initMultiCardPane({
+    showToast: (msg) => d().showToast(msg),
+    pickExportDir: async () => {
+      if (!isTauri()) {
+        d().showToast('批量导出请用桌面版，浏览器里可以点「保存当前页」逐张下载');
+        return null;
+      }
+      try {
+        return await bridge.pickFolder();
+      } catch {
+        d().showToast('无法打开文件夹选择窗口，请重试');
+        return null;
+      }
+    },
+    listDir: dir => bridge.listDir(dir),
+    createDir: (dir, name) => bridge.createDir(dir, name),
+    writeBinaryFile: (path, bytes) => bridge.writeBinaryFile(path, bytes),
+    copyPngBlob: (blob) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]),
+    pickSavePath: pickExportPath,
+  });
   initArticleImagePane({
     showToast: (msg) => d().showToast(msg),
     pickSavePath: pickExportPath,
@@ -94,13 +115,18 @@ function renderCardSkinPicker(activeCardSkin: SkinId): void {
     btn.title = `${s.name} · ${s.desc}`;
     btn.innerHTML = `<span class="card-skin-swatch" style="background:linear-gradient(135deg, ${s.preview.bg} 50%, ${s.preview.accent} 50%)"></span><span>${s.name}</span>`;
     btn.addEventListener('click', () => {
+      // 多页导出期间分页控件已锁定，外部风格选择器也要避免重排中断写入。
+      if (cardSource && $('multi-card-mount').querySelector('.mc-tools select:disabled')) {
+        d().showToast('请等当前操作完成后再切换卡片风格');
+        return;
+      }
       hidden.value = s.id;
       picker.querySelectorAll<HTMLElement>('.card-skin-opt').forEach((b) => {
         const active = b.dataset.cardSkin === s.id;
         b.classList.toggle('active', active);
         b.setAttribute('aria-checked', String(active));
       });
-      refreshCardCanvas();
+      refreshCardSkin();
     });
     picker.appendChild(btn);
   }
@@ -241,8 +267,10 @@ export function switchPublishTab(name: PublishTab): void {
   document.getElementById('pub-pane-image')?.classList.toggle('hidden', target !== 'image');
   $('pub-pane-export').classList.toggle('hidden', target !== 'export');
   if (target === 'wechat') {
-    // 长图直达时没构建平台稿，真正切到「多平台复制」再补上（仍使用打开时冻结的同一份快照）
+    // 长图、文档导出和多页卡片直达时，切到「多平台复制」再基于同一份快照构建平台稿。
     if (preview && !preview.articleStarted) refreshPublishPreview(preview);
+  } else if (target === 'card' && cardMode === 'multi') {
+    syncMultiCard();
   } else if (target === 'image') {
     if (preview) {
       if (hasLocalCopyCandidates(preview) && aimgLocalCopyChoice === null) showArticleImageChoicePrompt();
@@ -286,6 +314,7 @@ export function invalidatePublish() {
   preview = null;
   resetLocalCopyChoices();
   clearArticleImage();
+  clearMultiCard();
   refreshRemoteImageHint(0);
   refreshUploadBusyTip();
   if (!hadPreview && !dlg?.open) return;
@@ -372,6 +401,69 @@ function refreshPublishPreview(doc: PublishDocument): void {
   });
 }
 
+type CardMode = 'single' | 'multi';
+let cardMode: CardMode = 'single';
+type CardDocument = Pick<PublishDocument, 'tabId' | 'title' | 'filePath' | 'markdown'>;
+let cardSource: (CardDocument & { skin: string }) | null = null;
+let cardTabObserver: MutationObserver | undefined;
+
+function setCardMode(mode: CardMode): void {
+  cardMode = mode;
+  $('pub-pane-card').classList.toggle('is-multi', mode === 'multi');
+  $('multi-card-mount').classList.toggle('hidden', mode !== 'multi');
+  document.querySelectorAll<HTMLButtonElement>('[data-card-mode]').forEach(btn => {
+    const active = btn.dataset.cardMode === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  if (mode === 'multi') syncMultiCard();
+}
+
+function clearMultiCard(): void {
+  cardTabObserver?.disconnect();
+  cardTabObserver = undefined;
+  cardSource = null;
+  destroyMultiCardPane();
+  if (cardMode !== 'single') setCardMode('single');
+}
+
+function syncMultiCard(snapshot?: PublishDocument): void {
+  if (!preview || (cardMode !== 'multi' && !cardSource)) return;
+  // 只在换文档或明确刷新时重取正文，其他发布页签仍沿用打开时的快照。
+  let doc: CardDocument = snapshot ?? cardSource ?? preview;
+  const active = d().getActiveTab();
+  const changed = doc.tabId !== active.id || (active.id == null && (doc.filePath !== active.path || doc.title !== active.title));
+  if (changed) {
+    try {
+      if (blocked()) return clearMultiCard();
+      doc = { tabId: active.id, title: active.title, filePath: active.path, markdown: d().getMarkdown() };
+    } catch {
+      clearMultiCard();
+      d().showToast('暂时无法读取当前文档，请重新打开多页图文');
+      return;
+    }
+  }
+  const skin = $<HTMLInputElement>('card-skin').value;
+  // 重复切换模式时保留页码、署名和正在进行的导出。
+  if (cardSource && cardSource.tabId === doc.tabId && cardSource.filePath === doc.filePath
+    && cardSource.title === doc.title && cardSource.markdown === doc.markdown && cardSource.skin === skin) return;
+  if (!cardSource) {
+    mountMultiCardPane($('multi-card-mount'));
+    const bar = document.getElementById('tabbar');
+    if (bar) {
+      cardTabObserver = new MutationObserver(() => syncMultiCard());
+      cardTabObserver.observe(bar, { attributeFilter: ['data-active-id'] });
+    }
+  }
+  cardSource = { tabId: doc.tabId, title: doc.title, filePath: doc.filePath, markdown: doc.markdown, skin };
+  updateMultiCardSource(cardSource);
+}
+
+function refreshCardSkin(): void {
+  refreshCardCanvas();
+  syncMultiCard();
+}
+
 function refreshCardCanvas(): void {
   const { truncated } = renderQuoteCard(
     $<HTMLCanvasElement>('card-canvas'),
@@ -390,16 +482,17 @@ function refreshCardCanvas(): void {
   hint.textContent = truncated ? '文字较长，卡片已自动精简显示。' : '';
 }
 
-export function openPublishDialog(initialTab: PublishTab = 'wechat', seedText?: string): void {
+export function openPublishDialog(initialTab: PublishTab = 'wechat', seedText?: string, mode: CardMode = 'single'): void {
   if (blocked()) return;
-  openPublishDialogWithSnapshot(initialTab, captureDocument(true), seedText);
+  openPublishDialogWithSnapshot(initialTab, captureDocument(true), seedText, mode);
 }
 
-function openPublishDialogWithSnapshot(initialTab: PublishTab, doc: PublishDocument, seedText?: string): void {
+function openPublishDialogWithSnapshot(initialTab: PublishTab, doc: PublishDocument, seedText?: string, mode: CardMode = 'single'): void {
+  clearMultiCard();
   syncArticleImageAvailability();
   const dlg = $<HTMLDialogElement>('publish-dialog');
   const tab = initialTab === 'image' && !supportsArticleImage() ? 'export' : initialTab;
-  const fastPath = tab === 'image' || tab === 'export';
+  const fastPath = tab === 'image' || tab === 'export' || (tab === 'card' && mode === 'multi');
   // 每次打开都回到未选择状态：有本地副本候选时保持未选择，必须由用户当次明确选择图片方式
   resetLocalCopyChoices();
   refreshExportLocalCopyUi(doc);
@@ -427,6 +520,7 @@ function openPublishDialogWithSnapshot(initialTab: PublishTab, doc: PublishDocum
   dlg.showModal();
   refreshUploadBusyTip();
   if (fastPath) switchPublishTab(tab);
+  if (tab === 'card' && mode === 'multi') setCardMode(mode);
 }
 
 /** 仅当用户明确点击「整理排版」时才重新采集当前文档；其它页签切换一律沿用打开时的冻结快照 */
@@ -434,6 +528,7 @@ export function recapturePublishSnapshot(): void {
   const dlg = $<HTMLDialogElement>('publish-dialog');
   if (!dlg.open || !preview) return;
   const doc = captureDocument(true);
+  syncMultiCard(doc);
   // 换新快照时先清零所有当次同意（哪怕候选数没变），避免把旧稿的同意套给新稿
   resetLocalCopyChoices();
   refreshExportLocalCopyUi(doc);
@@ -842,6 +937,7 @@ export function bindPublishDialogEvents(): void {
     preview = null;
     resetLocalCopyChoices();
     clearArticleImage();
+    clearMultiCard();
     refreshRemoteImageHint(0);
     refreshUploadBusyTip();
     currentTab = 'wechat';
@@ -900,9 +996,13 @@ export function bindPublishDialogEvents(): void {
   });
 
   // 金句卡片实时绘制与导出
+  document.querySelectorAll<HTMLButtonElement>('[data-card-mode]').forEach(btn => {
+    btn.addEventListener('click', () => setCardMode(btn.dataset.cardMode === 'multi' ? 'multi' : 'single'));
+  });
   ['card-text', 'card-author', 'card-skin'].forEach((id) => {
-    $(id).addEventListener('input', refreshCardCanvas);
-    $(id).addEventListener('change', refreshCardCanvas);
+    const refresh = id === 'card-skin' ? refreshCardSkin : refreshCardCanvas;
+    $(id).addEventListener('input', refresh);
+    $(id).addEventListener('change', refresh);
   });
   $('btn-card-copy').addEventListener('click', async () => {
     const canvas = $<HTMLCanvasElement>('card-canvas');

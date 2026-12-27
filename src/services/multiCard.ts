@@ -1,0 +1,370 @@
+import MarkdownIt from 'markdown-it';
+import { drawQuoteMotif } from '../../website/editor.js';
+import { migrateSkinId, type SkinId } from '../styles/skins';
+import { CARD_PALETTES, ellipsize, wrapCanvasLines } from './publish';
+
+export type MultiCardMode = 'auto' | 'heading' | 'hr';
+export interface MultiCardSource {
+  title: string;
+  markdown: string;
+  skin: string;
+}
+export interface MultiCardOptions extends MultiCardSource {
+  mode?: MultiCardMode;
+  includeCover?: boolean;
+  author?: string;
+}
+
+type Kind = 'heading' | 'paragraph' | 'quote' | 'list' | 'hr' | 'hint';
+interface Block {
+  kind: Kind;
+  text: string;
+  level?: number;
+  marker?: string;
+}
+interface Line extends Block {
+  x: number;
+  y: number;
+  font: string;
+  height: number;
+}
+interface Page {
+  kind: 'cover' | 'body';
+  lines: Line[];
+}
+export interface MultiCardPlan {
+  title: string;
+  author: string;
+  date: string;
+  skin: SkinId;
+  hintCount: number;
+  pages: Page[];
+}
+
+const inlineParser = new MarkdownIt({ html: true });
+
+// 只取可见文字，行内代码中的星号、图片语法和换行标签都按字面保留。
+function inlineParts(text: string) {
+  const parts = [''];
+  const tokens = inlineParser.parseInline(text, {})[0].children ?? [];
+  for (const token of tokens) {
+    if (token.type === 'image' || (token.type === 'html_inline' && /^<img\b/i.test(token.content))) {
+      parts.push('');
+    } else if (token.type === 'html_inline' && /^<br\s*\/?>$/i.test(token.content)) {
+      parts[parts.length - 1] += '\n';
+    } else if (token.type === 'text' && token.content.includes('![')) {
+      // 分行解析时没有全篇的链接定义，仍为引用式插图保留占位提示。
+      const [first, ...rest] = token.content.split(/!\[[^\]]*\]\[[^\]]*\]/g);
+      parts[parts.length - 1] += first;
+      parts.push(...rest);
+    } else {
+      parts[parts.length - 1] += token.content;
+    }
+  }
+  return { parts, hardBreak: tokens.at(-1)?.type === 'hardbreak' };
+}
+
+function tableStart(first: string, second = ''): boolean {
+  return first.includes('|') && second.includes('|') && second.replace(/^\||\|$/g, '')
+    .split('|').every(cell => /^:?-+:?$/.test(cell.trim()));
+}
+
+export function parseMultiCardMarkdown(markdown: string, fileTitle = '') {
+  const lines = markdown.split(/\r\n?|\n/);
+  const rows = lines.map(row => row.trim());
+  const blocks: Block[] = [];
+  let titleBlock: Block | undefined;
+  let hintCount = 0;
+  const hint = (subject: string) => {
+    blocks.push({ kind: 'hint', text: `[此处含${subject}，可在原稿查看]` });
+    hintCount++;
+  };
+  let paragraph = '';
+  let pendingBreak: 'slash' | 'spaces' | undefined;
+  const ordered: { indent: number; next: number; delimiter: string }[] = [];
+  const flush = () => {
+    // 到了段尾仍未接上正文，行末反斜杠就是原文的一部分。
+    if (pendingBreak === 'slash') paragraph += '\\';
+    if (paragraph.trim()) blocks.push({ kind: 'paragraph', text: paragraph.trim() });
+    paragraph = '';
+    pendingBreak = undefined;
+  };
+  const append = (raw: string, ending: string, indent: number) => {
+    const heading = raw.match(/^(#{1,4})\s+(.+)/);
+    const item = raw.match(/^([-*+]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.+)/);
+    const quote = raw.startsWith('>');
+    const body = heading ? heading[2].replace(/\s+#+$/, '') : item ? item[3] : quote ? raw.replace(/^>+\s*/, '') : raw;
+    let marker = '•';
+    if (item && item[1].length > 1) {
+      const delimiter = item[1].slice(-1);
+      let counter = ordered.at(-1);
+      if (counter?.indent !== indent || counter.delimiter !== delimiter) {
+        if (counter?.indent === indent) ordered.pop();
+        counter = { indent, next: parseInt(item[1], 10), delimiter };
+        ordered.push(counter);
+      }
+      marker = `${counter.next++}${delimiter}`;
+    }
+    if (item?.[2] != null) marker = item[2] === ' ' ? '☐' : '☑';
+    const standalone = heading || item || quote;
+    if (standalone) flush();
+    else if (pendingBreak) {
+      paragraph += '\n';
+      pendingBreak = undefined;
+    }
+    // 单独一行的反斜杠只有在段内才是强制换行，段首按字面保留。
+    const { parts, hardBreak } = inlineParts(standalone || (!paragraph && body === '\\') ? body : body + ending);
+    parts.forEach((text, i) => {
+      if (i) { flush(); hint('配图'); }
+      if (!text) return;
+      if (!i && heading) {
+        const block: Block = { kind: 'heading', level: heading[1].length, text };
+        if (block.level === 1) titleBlock ??= block;
+        blocks.push(block);
+      } else if (!i && item) blocks.push({ kind: 'list', marker, text });
+      else if (quote) blocks.push({ kind: 'quote', text });
+      else paragraph += (paragraph && !paragraph.endsWith('\n') ? ' ' : '') + text;
+    });
+    if (paragraph && hardBreak) pendingBreak = ending === '\n' ? 'slash' : 'spaces';
+  };
+
+  const tableBody = (row?: string) => row && row.includes('|') && !/^(?:#{1,4}\s|>|!\[|```|~~~|\$\$|(?:[-*+]|\d+[.)])\s)/.test(row);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row) { flush(); continue; }
+    // 等到下一个非空行才判断是否续段。回到外层时只结束更深的列表。
+    let indent = 0;
+    for (const char of lines[i]) {
+      if (char === ' ') indent++;
+      else if (char === '\t') indent += 4 - indent % 4;
+      else break;
+    }
+    const continues = rows[i - 1] !== '' && /^\d+[.)]\s/.test(row);
+    while (ordered.length) {
+      const level = ordered.at(-1)!.indent;
+      if (level < indent || (level === indent && continues)) break;
+      ordered.pop();
+    }
+    const fence = row.match(/^(`{3,}|~{3,})/)?.[1];
+    if (fence || row.startsWith('$$')) {
+      flush();
+      hint(fence ? '代码块' : '公式');
+      if (!fence && row.length > 2 && row.endsWith('$$')) continue;
+      // 只有找到对应结束标记才跳过中间内容，未闭合时保留后文。
+      const end = fence ? new RegExp(`^${fence[0]}{${fence.length},}$`) : /\$\$$/;
+      for (let j = i + 1; j < rows.length; j++) {
+        if (end.test(rows[j])) { i = j; break; }
+      }
+    } else if (tableStart(row, rows[i + 1])) {
+      flush();
+      hint('表格');
+      i++;
+      while (tableBody(rows[i + 1])) i++;
+    } else if (/^(?:-{3,}|\*{3,})$/.test(row)) {
+      flush();
+      blocks.push({ kind: 'hr', text: row });
+    } else {
+      // 交给行内解析器区分强制换行和成对转义的反斜杠，末行没有下一段文字时保留原字符。
+      const ending = !rows[i + 1] ? '' : / {2,}$/.test(lines[i]) ? '  \n' : lines[i].endsWith('\\') ? '\n' : '';
+      append(row, ending, indent);
+    }
+  }
+  flush();
+  const title = titleBlock?.text || fileTitle.trim().replace(/\.(md|markdown)$/i, '') || '未命名';
+  return { title, titleBlock, blocks, hintCount };
+}
+
+const WIDTH = 900, HEIGHT = 1200;
+const LEFT = 104, TEXT_WIDTH = WIDTH - 2 * LEFT;
+const TOP = 138, BOTTOM = 1012, FOOTER = 1084;
+
+function context(canvas: HTMLCanvasElement) {
+  // 预览和编码都使用同一条读回路径，避免渐变在显卡和软件绘制间切换时出现色差。
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('暂时无法绘制卡片');
+  return ctx;
+}
+
+function layoutBlock(ctx: CanvasRenderingContext2D, family: string, block: Block) {
+  const { kind, level, marker } = block;
+  const size = level ? [0, 48, 42, 37, 34][level] : kind === 'hint' ? 26 : 32;
+  const height = kind === 'hr' ? 24 : Math.round(size * (level ? 1.42 : 1.6));
+  const gap = level ? 26 : kind === 'list' ? 8 : 18;
+  ctx.font = `${level ? 700 : 500} ${size}px ${family}`;
+  const indent = marker ? Math.min(250, Math.max(44, ctx.measureText(marker).width + 14))
+    : kind === 'quote' ? 28 : kind === 'hint' ? 16 : 0;
+  const texts = kind === 'hr' || kind === 'hint' ? [block.text]
+    : wrapCanvasLines(ctx, block.text, TEXT_WIDTH - indent, Infinity);
+  return { ...block, texts, font: ctx.font, height, gap, indent };
+}
+
+function coverPage(ctx: CanvasRenderingContext2D, family: string, title: string, intro: string): Page {
+  const lines: Line[] = [];
+  const add = (text: string, kind: Kind, top: number, size: number, limit: number) => {
+    ctx.font = `${kind === 'heading' ? 700 : 500} ${size}px ${family}`;
+    const height = Math.round(size * 1.42);
+    const rows = wrapCanvasLines(ctx, text, TEXT_WIDTH, limit);
+    rows.slice(0, limit).forEach((row, i) => {
+      if (i === limit - 1 && rows.length > limit) row = ellipsize(ctx, row, TEXT_WIDTH);
+      lines.push({ kind, text: row, x: LEFT, y: top + i * height + size, font: ctx.font, height });
+    });
+    return top + Math.min(rows.length, limit) * height;
+  };
+  const end = add(title, 'heading', 246, 68, 5);
+  if (intro) add(intro, 'paragraph', end + 36, 32, 3);
+  return { kind: 'cover', lines };
+}
+
+/** 所有换行、基线和日期只算一次，导出期间翻页也不会改变这批图。 */
+export function buildMultiCardPlan(options: MultiCardOptions): MultiCardPlan {
+  const { title, titleBlock, blocks, hintCount } = parseMultiCardMarkdown(options.markdown, options.title);
+  const skin = migrateSkinId(options.skin);
+  const family = CARD_PALETTES[skin].font;
+  const ctx = context(document.createElement('canvas'));
+  const pages: Page[] = [];
+  if (options.includeCover) {
+    pages.push(coverPage(ctx, family, title, blocks.find(b => b.kind === 'paragraph')?.text || ''));
+  }
+  const body = blocks.filter(b => !options.includeCover || b !== titleBlock).map(b => layoutBlock(ctx, family, b));
+  let lines: Line[] = [];
+  let top = TOP;
+  const finish = () => {
+    if (lines.length) pages.push({ kind: 'body', lines });
+    lines = [];
+    top = TOP;
+  };
+  for (let i = 0; i < body.length; i++) {
+    const b = body[i];
+    if (options.mode === 'hr' && b.kind === 'hr' && b.text.startsWith('-')) { finish(); continue; }
+    if (options.mode === 'heading' && b.level === 2) finish();
+    if (b.kind === 'hr' && (!lines.length || top + b.gap + b.height > BOTTOM || !body[i + 1])) continue;
+    if (b.level && lines.length) {
+      // 连续小标题一起检查，给紧随其后的正文预留至多两行。
+      let required = b.gap + b.height * b.texts.length;
+      for (let j = i + 1; j < body.length && required <= BOTTOM - TOP; j++) {
+        const next = body[j];
+        if (options.mode === 'heading' && next.level === 2) break;
+        required += next.gap + next.height * (next.level ? next.texts.length : Math.min(2, next.texts.length));
+        if (!next.level) break;
+      }
+      if (top + required > BOTTOM) finish();
+    }
+    if (lines.length) top += b.gap;
+    for (const [n, text] of b.texts.entries()) {
+      if (top + b.height > BOTTOM) finish();
+      lines.push({ kind: b.kind, level: b.level, marker: n === 0 ? b.marker : undefined, text,
+        x: LEFT + b.indent, y: top + Math.round(b.height * .74), font: b.font, height: b.height });
+      top += b.height;
+    }
+  }
+  finish();
+  if (!pages.length) {
+    const fallback = coverPage(ctx, family, title, '');
+    pages.push({ kind: 'body', lines: fallback.lines });
+  }
+  return { title, pages, hintCount, skin, author: options.author?.trim() || 'Blue Editor', date: new Date().toLocaleDateString('zh-CN') };
+}
+
+function pageNumber(number: number, total: number) {
+  return String(number).padStart(Math.max(2, String(total).length), '0');
+}
+
+function safeTitle(title: string): string {
+  const clean = title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '').trim();
+  const base = Array.from(clean).slice(0, 60).join('').replace(/[. ]+$/, '') || '未命名';
+  const safe = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(base) ? `_${base}` : base;
+  return safe;
+}
+
+export function multiCardFolderName(title: string, number: number): string {
+  return `${safeTitle(title)}-图文卡片${number > 1 ? `-${number}` : ''}`;
+}
+
+/** 页索引从零开始，文件名和页脚从 01 开始。 */
+export function buildMultiCardFileName(title: string, index: number, total: number): string {
+  return `${safeTitle(title)}-${pageNumber(index + 1, total)}.png`;
+}
+
+export function renderMultiCardPage(canvas: HTMLCanvasElement, plan: MultiCardPlan, pageIndex: number, skin: string = plan.skin): void {
+  const page = plan.pages[pageIndex];
+  if (!page) throw new RangeError('找不到这一页');
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
+  const ctx = context(canvas);
+  const id = migrateSkinId(skin);
+  const pal = CARD_PALETTES[id];
+  ctx.fillStyle = pal.bg;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  if (pal.paperDots) {
+    ctx.fillStyle = 'rgba(130,114,86,0.14)';
+    for (let x = 8; x < WIDTH; x += 28) for (let y = 8; y < HEIGHT; y += 28) ctx.fillRect(x, y, 2, 2);
+  }
+  const pad = 44, w = WIDTH - 2 * pad, h = HEIGHT - 2 * pad;
+  ctx.beginPath();
+  ctx.roundRect(pad, pad, w, h, pal.radius);
+  ctx.save();
+  ctx.shadowColor = pal.shadow;
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = pal.cardBg;
+  if (pal.cardGradient) {
+    const gradient = ctx.createLinearGradient(pad, pad, pad + w, pad + h);
+    gradient.addColorStop(0, pal.cardGradient[0]);
+    gradient.addColorStop(1, pal.cardGradient[1]);
+    ctx.fillStyle = gradient;
+  }
+  ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = pal.borderWidth;
+  ctx.stroke();
+  ctx.save();
+  ctx.clip();
+  const scale = w / 360;
+  ctx.translate(pad, pad + h - 300 * scale);
+  ctx.scale(scale, scale);
+  drawQuoteMotif(ctx, id, 300 - (pad + h - FOOTER) / scale);
+  ctx.restore();
+
+  const cover = page.kind === 'cover';
+  ctx.fillStyle = pal.accent;
+  ctx.fillRect(LEFT, cover ? 194 : 100, cover ? 90 : 58, 6);
+  for (const line of page.lines) {
+    const { x, y, text, kind, marker, height } = line;
+    ctx.font = line.font;
+    ctx.fillStyle = pal.accent;
+    if (kind === 'hr') {
+      ctx.fillRect(LEFT, y - 6, 96, 3);
+      continue;
+    }
+    if (marker) ctx.fillText(marker, LEFT, y, x - LEFT - 12);
+    if (kind === 'quote') ctx.fillRect(LEFT, y - height * .74, 5, height);
+    if (kind === 'hint') {
+      ctx.fillStyle = pal.border;
+      ctx.fillRect(LEFT, y - height * .76, TEXT_WIDTH, height);
+    }
+    ctx.fillStyle = kind === 'quote' || (cover && kind === 'paragraph') ? pal.muted : pal.text;
+    ctx.fillText(text, x, y, WIDTH - LEFT - x);
+  }
+  const total = plan.pages.length;
+  ctx.font = `500 24px ${pal.font}`;
+  ctx.fillStyle = pal.muted;
+  ctx.textAlign = 'right';
+  ctx.fillText(cover ? plan.date : `${pageNumber(pageIndex + 1, total)} / ${pageNumber(total, total)}`, WIDTH - LEFT, FOOTER, 240);
+  ctx.textAlign = 'left';
+  ctx.font = `600 26px ${pal.font}`;
+  const available = TEXT_WIDTH - 260;
+  ctx.fillText(ctx.measureText(plan.author).width > available ? ellipsize(ctx, plan.author, available) : plan.author, LEFT, FOOTER);
+}
+
+export async function renderMultiCardPngBytes(plan: MultiCardPlan, pageIndex: number, skin: string = plan.skin): Promise<Uint8Array<ArrayBuffer>> {
+  const canvas = document.createElement('canvas');
+  try {
+    renderMultiCardPage(canvas, plan, pageIndex, skin);
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+      value => value ? resolve(value) : reject(new Error('图片生成失败')), 'image/png'));
+    return new Uint8Array(await blob.arrayBuffer());
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
