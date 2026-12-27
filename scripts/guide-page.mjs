@@ -71,14 +71,16 @@ const extras = {
   efficiency: [['refresh','外部修改与自动刷新'],['picgo','PicGo / PicList 图床'],['backup','草稿、保存与备份'],['large','大文件保护'],['startup','双击打开与退出'],['privacy','本地隐私与联网']],
 };
 const chapterMap = { wysiwyg:1, split:2, source:2, find:2, mermaid:4, cnFix:5, outline:2, sidebar:2, mac:1, newTab:2, search:2, command:1, history:7, refresh:2, backup:7, large:8, privacy:8 };
-export function catalog({groups, chapter, pages, sample, esc}) {
+export function catalog({groups, chapter, pages, sample, esc, subsectionsByTask}) {
   const groupsHtml = Object.entries(HELP_GROUPS).map(([group,cards],i) => {
     function entry({id,name,desc,shortcutIds}) {
       const scene = id === 'cnFix' ? 'cn-fix' : id;
       const title = id === 'epub' ? '导出 EPUB 3 电子书' : name;
       const keys = shortcutIds?.map(key => formatShortcut(key)).join(' · ') || '';
       const n = chapterMap[id] || [3,6,5,6][i];
-      return `<article data-search data-search-alias="${esc(name)}" id="task-${scene}"${desc ? ` data-card="${id}"` : ''}><h3><a href="#task-${scene}">${esc(title)}</a></h3>${desc ? `<p>${esc(desc)}</p>` : ''}<div><small>${esc(keys)}</small><a href="#${chapter(n)}">展开完整章节</a>${id === 'epub' ? `<a download href="./assets/${sample.filename}">下载 EPUB 样书</a>` : ''}</div></article>`;
+      const section = subsectionsByTask[id];
+      const links = section ? `<a href="#${section.id}">看完整文字步骤</a><a href="#demo-${section.figure}">看桌面实景图解</a>` : `<a href="#${chapter(n)}">展开完整章节</a>`;
+      return `<article data-search data-search-alias="${esc(section?.alias || name)}" id="task-${scene}"${desc ? ` data-card="${id}"` : ''}><h3><a href="#task-${scene}">${esc(title)}</a></h3>${desc ? `<p>${esc(desc)}</p>` : ''}<div><small>${esc(keys)}</small>${links}${id === 'epub' ? `<a download href="./assets/${sample.filename}">下载 EPUB 样书</a>` : ''}</div></article>`;
     }
     return `<section class="shelf"><h2><small>0${i+1}</small>${groups[group]}</h2>${cards.map(entry).join('')}<div class="extra">${extras[group].map(([id,name])=>entry({id,name})).join('')}</div></section>`;
   });

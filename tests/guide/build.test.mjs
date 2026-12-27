@@ -12,7 +12,7 @@ const read = file => readFileSync(file,'utf8');
 const source = read('docs/USER_GUIDE.md');
 const sample = JSON.parse(read('docs/guide-sample.json'));
 const version = JSON.parse(read('package.json')).version;
-const sizes = Object.fromEntries(['picgo','refresh','history','pdf','long-image'].map(id => [id,imageSize(readFileSync(`website/guide/assets/${id}.webp`),id)]));
+const sizes = Object.fromEntries(['review','multi-card','picgo','refresh','history','pdf','long-image'].map(id => [id,imageSize(readFileSync(`website/guide/assets/${id}.webp`),id)]));
 const data = { source, version, tauriVersion: version, sample, sizes };
 const html = buildGuide(data);
 import { HELP_GROUPS, SHORTCUTS } from '../../src/ui/helpCatalog.ts';
@@ -49,28 +49,33 @@ test('首页皮肤文案与手册检索别名', () => {
   assert.match(html, /data-search-alias="左右分屏对照" id="task-split"/);
 });
 
-test('审阅与多页图文从首页、功能卡和目录直达可搜索的操作步骤', () => {
+test('首页和功能卡直达审稿与图文演练，保留文字步骤和桌面图解', () => {
   const doc = new JSDOM(html).window.document;
   const landing = new JSDOM(home).window.document;
   for (const [key,alias,action] of [['review','只读审阅','查看本轮差异'],['multiCard','多页图文卡片','批量导出全部']]) {
     const card = doc.querySelector(`[data-card="${key}"]`);
-    const href = card.querySelector('h3 a').getAttribute('href');
+    assert.equal(card.querySelector('h3 a').hash,`#task-${key}`);
+    assert.ok(card.hasAttribute('data-search') && card.dataset.searchAlias.includes(alias));
+    const href = card.querySelector(':scope > div a').getAttribute('href');
     const section = doc.getElementById(href.slice(1));
     assert.ok(section.matches('#manual h3[data-search]'));
     assert.equal(section.textContent,card.querySelector('h3').textContent);
     assert.ok(section.dataset.searchAlias.includes(alias));
     assert.ok(section.nextElementSibling.nextElementSibling.textContent.includes(action));
-    assert.equal(card.querySelector(':scope > div a').getAttribute('href'),href);
+    assert.equal(card.querySelector(':scope > div a').textContent,'看完整文字步骤');
+    const figure = key==='review' ? key : 'multi-card';
+    assert.equal(card.querySelector(':scope > div a:last-child').hash,`#demo-${figure}`);
+    assert.equal(doc.querySelector(`#demo-${figure} > a`).hash,`#task-${key}`);
     assert.ok(doc.querySelector(`nav a[href="${href}"]`));
-    const entry = landing.querySelector(`.features a[href="./guide/${href}"]`);
-    assert.equal(entry.textContent,`${card.querySelector(':scope > div a').textContent} →`);
+    const entry = landing.querySelector(`.features a[href="./guide/#task-${key}"]`);
+    assert.equal(entry.textContent,key==='review' ? '在线试试审稿 →' : '在线做套卡片 →');
   }
   assert.match(doc.getElementById('part-61').textContent,/找回旧稿/);
 });
 
 test('首页的三个手册入口和六个功能链接缺失、错链都应被拒绝', () => {
   validatePage(html,home,sample);
-  for (const target of ['', '#ai-稿件审阅与批注', '#多页-34-图文卡片', '#online', '#task-epub', '#task-themes', '#demo-history']) {
+  for (const target of ['', '#task-review', '#task-multiCard', '#online', '#task-epub', '#task-themes', '#demo-history']) {
     const bad = home.replace(`href="./guide/${target}"`, 'href="./guide/#task-split"');
     assert.throws(() => validatePage(html,bad,sample), /首页手册入口错误/);
   }
@@ -145,6 +150,20 @@ test('示例按文字显示，拒绝不可信目标、脚本、样书和错误�
   assert.throws(() => verifySample({ ...sample, epubcheck:{...sample.epubcheck, warning:1} },bytes));
   bytes[0] ^= 1;
   assert.throws(() => verifySample(sample,bytes));
+});
+
+test('两张新增桌面实景图都是 900px 静态 WebP，严格小于 80 KiB',()=>{
+  const doc = new JSDOM(html).window.document;
+  for (const id of ['review','multi-card']) {
+    const image = doc.querySelector(`#demo-${id} img`);
+    assert.equal(image.dataset.src,`./assets/${id}.webp`);
+    assert.deepEqual([image.width,image.height],[900,540]);
+    const bytes = readFileSync(`website/guide/assets/${id}.webp`);
+    assert.ok(bytes.length<80*1024);
+    assert.deepEqual(imageSize(bytes,id),{width:900,height:540});
+    const limit = Buffer.alloc(80*1024); bytes.copy(limit);
+    assert.throws(()=>imageSize(limit,id),/图解超限/);
+  }
 });
 
 test('图解尺寸、预算与原文逐段核对', () => {

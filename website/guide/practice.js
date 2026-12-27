@@ -1,4 +1,4 @@
-import { mountEditor } from '../editor.js';
+import { drawQuoteMotif, mountEditor } from '../editor.js';
 
 const $ = selector => document.querySelector(selector);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -622,8 +622,452 @@ function historyDemo(target) {
   bench.addEventListener('draftchange',compare);
   compare();
 }
+// 批注只记录各段的字符范围和当时的摘录，标记不写回正文。
+function review() {
+  const title = '山中来信 · 修订方案';
+  const chapters = ['清晨的渡口','穿过松林','石桥边的回信'];
+  const text = [
+    '清晨的河岸很美。第一班渡船离了岸，船尾拖出一道细细的白线。',
+    '走得慢一点，才能听见竹叶上的雨，落了第二遍。',
+    '我在石桥边坐了很久，挑了一张明信片，把今天的山色寄给你。',
+  ];
+  const revisions = [
+    ['很美','映着一弯浅金色的晨光','浮着一层淡金色的晨雾'],
+    ['走得慢一点','放慢脚步','把脚步放轻'],
+    ['很久','半个钟头','一盏茶的工夫'],
+  ];
+  const notes = [];
+  let baseline, changes = [], current = 0, pending, editing = false, comparing = false, raw = false, sent = false;
+  const paper = node('article',null,'review-paper'), side = node('aside',null,'review-side');
+  const body = node('div',null,'review-body'), markdown = node('pre',null,'review-source');
+  const heading = node('small'), banner = node('div',null,'review-banner row'), count = node('output');
+  const comments = node('div',null,'review-notes'), excerpt = node('small'), opinion = input('写下修改意见，回车保存');
+  const feedback = node('output'), preview = node('details',null,'review-preview'), list = node('pre');
+  const lock = button('只读审阅',()=>setMode(false)), edit = button('顺手编辑',()=>setMode(true));
+  const code = button('看纯 Markdown 源码',()=>{ raw = !raw; render(); });
+  const reset = button('重置演练',()=>{ practice.replaceChildren(); review(); practice.querySelector('button').focus(); });
+  const start = button('给选中文字写批注',()=>{
+    const selection = getSelection();
+    if (!selection.rangeCount || selection.isCollapsed || !body.contains(selection.anchorNode) || !body.contains(selection.focusNode)) {
+      return notify('请先在正文中拖选文字，也可以点下划线句子');
+    }
+    const range = selection.getRangeAt(0), parts = [];
+    for (const [i,p] of [...body.querySelectorAll('p')].entries()) {
+      if (!range.intersectsNode(p)) continue;
+      const prefix = document.createRange();
+      prefix.selectNodeContents(p);
+      function offset(container,pos,fallback) {
+        if (!p.contains(container)) return fallback;
+        prefix.setEnd(container,pos);
+        return prefix.toString().length;
+      }
+      const from = offset(range.startContainer,range.startOffset,0), to = offset(range.endContainer,range.endOffset,text[i].length);
+      if (to>from) parts.push({i,from,to});
+    }
+    if (!parts.length) return notify('请选中一段正文');
+    compose(parts);
+  });
+  start.onpointerdown = e=>e.preventDefault();
+  const quick = button('选一句试试写批注',()=>preset(notes.some(n=>n.parts[0].i===0) ? 1 : 0));
+  const tools = row(start,quick);
+  const save = button('保存批注',()=>{
+    if (!opinion.value.trim()) return opinion.focus();
+    notes.push({...pending, request:opinion.value.trim()});
+    invalidate();
+    closeForm(); render();
+    comments.lastChild.querySelector('button').focus();
+  });
+  const form = node('div',null,'review-form');
+  form.append(excerpt,opinion,row(save,button('取消',()=>{ closeForm(); quick.focus(); })));
+  opinion.onkeydown = e=>{
+    if (e.isComposing) return;
+    if (e.key==='Enter') save.click();
+    if (e.key==='Escape') { closeForm(); quick.focus(); }
+  };
+  function closeForm() {
+    pending = null; form.hidden = true; opinion.value = '';
+  }
+  function preset(i) {
+    const to = text[i].search(/[，。！？]/);
+    if (!text[i]) return notify('这段已清空，试试拖选其他文字');
+    compose([{i,from:0,to:to>0 ? to : text[i].length}]);
+  }
+  function compose(parts) {
+    pending = {parts, quote:parts.map(({i,from,to})=>text[i].slice(from,to)).join('…'), section:parts.map(({i})=>chapters[i]).join(' / ')};
+    excerpt.textContent = `「${pending.quote}」`;
+    form.hidden = false; opinion.focus();
+  }
+  function invalidate() {
+    sent = false; baseline = null; preview.hidden = true; feedback.textContent = ''; simulate.disabled = true;
+  }
+  const copyNotes = button('复制修改意见给 AI', async ()=>{
+    const snapshot = baseline = [...text];
+    const content = ['# 修改意见','文件路径：文稿/山中来信.md',...notes.map((n,i)=>`## ${i+1}. ${n.section}\n- 原文：${n.quote}\n- 修改要求：${n.request}`)].join('\n\n');
+    list.textContent = content; preview.hidden = false; preview.open = true;
+    sent = true; simulate.disabled = false;
+    let result;
+    try { await navigator.clipboard.writeText(content); result = '已复制，已记录上次审阅基准'; }
+    catch { result = '请手动复制下方清单，演练已记下本次原稿'; }
+    if (snapshot===baseline) feedback.textContent = result;
+  });
+  // 演练只替换样稿里的词，保留访客自己写的部分。每轮都与复制时的快照比较。
+  const simulate = button('模拟 Agent 改稿',()=>{
+    closeForm(); raw = false;
+    baseline.forEach((original,i)=>{
+      const [first,second,third] = revisions[i];
+      const [before,after] = original.includes(first) ? [first,second] : original.includes(second) ? [second,third] : [third,second];
+      const from = original.indexOf(before);
+      if (from<0) return;
+      changes.push({i,from,before,after});
+      replace(i,from,before.length,after);
+    });
+    if (!changes.length) return notify('样稿中的示例用词已被改写，重置后可再试');
+    render(); banner.scrollIntoView({block:'nearest'}); toggleDiff.focus();
+  });
+  function replace(i,from,length,after) {
+    const end = from+length, delta = after.length-length;
+    for (const note of notes) for (const part of note.parts) {
+      if (i!==part.i || part.to<=from) continue;
+      if (part.from>=end) { part.from+=delta; part.to+=delta; }
+      else {
+        note.updated = true;
+        part.from = Math.min(part.from,from);
+        part.to = Math.max(part.to,end)+delta;
+      }
+    }
+    text[i] = text[i].slice(0,from)+after+text[i].slice(end);
+  }
+  const handoff = row(copyNotes,simulate);
+  const toggleDiff = button('查看本轮差异',()=>{
+    comparing = raw || !comparing; raw = false; render();
+    if (comparing) locate(0);
+  });
+  const prev = button('上一处',()=>locate(current-1)), next = button('下一处',()=>locate(current+1));
+  const done = button('标为已阅',()=>{
+    sent = false; baseline = [...text]; changes = []; comparing = false; raw = false; preview.open = false;
+    feedback.textContent = '本轮已阅，已更新审阅基准'; render(); lock.focus();
+  });
+  const message = node('span');
+  banner.append(message,toggleDiff,prev,count,next,done);
+  function locate(index) {
+    current = (index+changes.length)%changes.length;
+    count.textContent = `${current+1} / ${changes.length}`;
+    const items = body.querySelectorAll('.review-change');
+    items.forEach((el,i)=>el.classList.toggle('current',i===current));
+    items[current].focus({preventScroll:true});
+    items[current].scrollIntoView({block:'nearest'});
+  }
+  function setMode(value) {
+    if (value!==editing) closeForm();
+    editing = value; raw = false; render();
+    if (editing) body.querySelector('textarea').focus();
+  }
+  function paragraph(i) {
+    if (editing) {
+      const field = node('textarea'); field.value = text[i]; field.setAttribute('aria-label',chapters[i]);
+      field.oninput = ()=>{
+        const old = text[i], value = field.value;
+        let left=0, right=0;
+        while (left<old.length && old[left]===value[left]) left++;
+        while (right<Math.min(old.length,value.length)-left && old.at(-1-right)===value.at(-1-right)) right++;
+        replace(i,left,old.length-left-right,value.slice(left,value.length-right));
+        invalidate(); renderNotes();
+      };
+      return field;
+    }
+    const p = node('p');
+    if (comparing) {
+      const change = changes.find(c=>c.i===i);
+      if (!change) p.textContent = text[i];
+      else {
+        const {from,before,after} = change, diff = node('span',null,'review-change');
+        diff.tabIndex = -1; diff.append(node('del',before),node('ins',after));
+        p.append(text[i].slice(0,from),diff,text[i].slice(from+after.length));
+      }
+      return p;
+    }
+    // 按所有批注边界分段，重叠的摘录也能分别定位。序号由 CSS 显示，不计入选区。
+    const ranges = notes.flatMap((n,index)=>n.parts.filter(part=>part.i===i).map(part=>({...part,index})));
+    const stops = new Set([0,text[i].length,...ranges.flatMap(r=>[r.from,r.to])]);
+    const cut = i<2 && !changes.length ? text[i].search(/[，。！？]/) : -1;
+    const sample = node('span',null,'review-sentence');
+    if (cut>0) {
+      stops.add(cut); p.append(sample);
+      sample.onclick = ()=>{ if (getSelection().isCollapsed) preset(i); };
+    }
+    let start = 0;
+    for (const end of [...stops].sort((a,b)=>a-b)) {
+      if (start===end) continue;
+      const active = ranges.filter(r=>r.from<=start && r.to>=end);
+      const target = end<=cut ? sample : p, piece = text[i].slice(start,end);
+      if (!active.length) target.append(piece);
+      else {
+        const mark = node('mark',piece);
+        mark.dataset.notes = active.map(r=>r.index).join(' ');
+        mark.dataset.number = active.filter(r=>r.to===end && notes[r.index].parts.at(-1).i===i).map(r=>number(r.index)).join('');
+        target.append(mark);
+      }
+      start = end;
+    }
+    return p;
+  }
+  function number(i) { return i<20 ? String.fromCodePoint(0x2460+i) : `(${i+1})`; }
+  function renderNotes() {
+    comments.replaceChildren();
+    if (!notes.length) comments.append(node('small','点正文中有下划线的句子，或拖选几个字，写下你想怎么改。'));
+    notes.forEach((note,index)=>{
+      const card = node('div',null,'review-note');
+      const jump = button('',()=>{
+        if (editing || raw) setMode(false);
+        const change = changes.findIndex(c=>note.parts.some(part=>part.i===c.i && part.from<c.from+c.after.length && part.to>c.from));
+        if (comparing && change>=0) return locate(change);
+        if (comparing) { comparing = false; render(); }
+        for (const mark of body.querySelectorAll('mark')) mark.classList.toggle('selected',mark.dataset.notes.split(' ').includes(String(index)));
+        const target = body.querySelector('mark.selected') || body.querySelectorAll('p')[note.parts[0].i];
+        target.scrollIntoView({block:'nearest'});
+      });
+      jump.append(node('b',`${number(index)} ${note.section}`),node('small','「'+note.quote+'」'),node('span',note.request));
+      if (note.updated) jump.firstChild.append(node('small','原文已更新','review-updated'));
+      const remove = button('删除',()=>{ notes.splice(index,1); invalidate(); render(); });
+      remove.disabled = !!changes.length || editing;
+      card.append(jump,remove); comments.append(card);
+    });
+  }
+  function render() {
+    const changed = changes.length>0;
+    lock.setAttribute('aria-pressed',!editing); edit.setAttribute('aria-pressed',editing);
+    heading.textContent = editing ? '直接改写下方段落，再切回审阅' : '正文已锁定';
+    edit.disabled = changed; code.setAttribute('aria-pressed',raw);
+    banner.hidden = !changed;
+    message.textContent = `外部文件已更新 · 较上次审阅共 ${changes.length} 处变化`;
+    toggleDiff.textContent = comparing && !raw ? '仅看终稿' : '查看本轮差异';
+    for (const el of [prev,next,count]) el.hidden = !comparing || raw;
+    tools.hidden = editing || changed || raw;
+    handoff.hidden = feedback.hidden = changed;
+    simulate.disabled = !sent || changed || editing;
+    copyNotes.disabled = !notes.length || changed || editing;
+    body.hidden = raw; markdown.hidden = !raw;
+    markdown.textContent = `# ${title}\n\n`+chapters.map((name,i)=>`## ${name}\n\n${text[i]}`).join('\n\n');
+    body.replaceChildren(node('h3',title));
+    chapters.forEach((name,i)=>body.append(node('h4',name),paragraph(i)));
+    if (comparing && !raw) body.querySelectorAll('.review-change')[current]?.classList.add('current');
+    renderNotes();
+  }
+  const bar = row(lock,edit,heading,code,reset); bar.classList.add('review-bar');
+  list.tabIndex = markdown.tabIndex = 0;
+  preview.append(node('summary','修改意见预览 · Markdown'),list);
+  paper.append(body,markdown,tools);
+  side.append(node('strong','批注'),form,comments,handoff,feedback,preview);
+  const spread = node('div',null,'review-spread'); spread.append(paper,side);
+  practice.append(bar,banner,spread);
+  closeForm(); invalidate(); render();
+}
+
+const cardExample = `# 山路手记
+
+从渡口到山顶，一路记下十二件小事。下次进山，记得把这张清单带上。
+
+## 沿溪而上
+
+> 好的路线，给迷路也留一点时间。
+
+1. 趁船还没开，先到渡口的小店买一份热腾腾的糯米饭。
+2. 沿石阶向上走，找一找桥墩上去年夏天留下的水印。
+3. 过桥向左，在岔口那棵老樟树下等齐同行的人。
+4. 听见竹林里的水声就停一停，抬头找一找山雀的窝。
+5. 走到茶亭，把随身的水壶添满，再装两片新摘的薄荷叶。
+6. 在亭子里写一张明信片，寄给没能一起来的朋友。
+
+---
+
+## 等风来
+
+7. 雾还没散，先把背包放下，等第一缕阳光照到山脊上。
+8. 找一块平整的石头，坐下来画一画远处的梯田。
+9. 把风吹过松林的声音录下来，回家慢慢听。
+10. 记下石壁上野花的颜色，回去翻翻植物图鉴。
+11. 离开前回头看一眼，把用过的纸和果皮都装进背包。
+12. 赶在最后一班船之前回到渡口，和船夫道一声晚安。`;
+
+// 试写台只提供 Markdown 字符串。先保留段落、列表序号和分页点，再按实际字体量行。
+function cardBlocks(markdown) {
+  const blocks = [];
+  let title, fence, omitted = 0, table = false, ordinal = 0;
+  function placeholder(kind) {
+    omitted++;
+    blocks.push({kind:'reference',text:`〔${kind}，请看原稿〕`});
+  }
+  for (let line of markdown.split('\n')) {
+    line = line.trim();
+    if (fence) { if (line.startsWith(fence)) fence = ''; continue; }
+    if (!line) continue;
+    if (/^(```|~~~|\$\$)/.test(line)) {
+      if (!/^\$\$.+\$\$$/.test(line)) fence = line.startsWith('$$') ? '$$' : line.slice(0,3);
+      placeholder(line.startsWith('$$') ? '公式' : '代码块'); continue;
+    }
+    if (line.startsWith('|')) { if (!table) placeholder('表格'); table = true; continue; }
+    table = false;
+    if (/^---+$/.test(line)) { blocks.push({kind:'break'}); continue; }
+    line = line.replace(/!\[[^\]]*\]\([^)]*\)/g,()=>{ omitted++; return '〔配图，请看原稿〕'; })
+      .replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/\*\*|`/g,'').trim();
+    if (!line) continue;
+    const list = line.match(/^(\d+)[.)]\s+/);
+    if (!list) ordinal = 0;
+    if (!title && /^#\s/.test(line)) { title = line.slice(2); continue; }
+    if (/^#{1,6}\s/.test(line)) blocks.push({kind:'heading',text:line.replace(/^#+\s+/,''),section:line.startsWith('## ')});
+    else if (line.startsWith('>')) blocks.push({kind:'quote',text:line.replace(/^>\s*/, '')});
+    else if (list) {
+      ordinal = ordinal ? ordinal+1 : Number(list[1]);
+      blocks.push({kind:'item',prefix:ordinal+'.',text:line.slice(list[0].length)});
+    } else if (/^[-*+]\s/.test(line)) blocks.push({kind:'item',prefix:'•',text:line.slice(2).replace(/^\[([ xX])\]\s*/,(_,x)=>x===' '?'☐ ':'☑ ')});
+    else blocks.push({kind:'body',text:line});
+  }
+  return {title:title || '山中来信', blocks, omitted};
+}
+
+let skinListener;
+function multiCard() {
+  const canvas = node('canvas'), stage = node('div',null,'card-stage'), pages = row();
+  canvas.width = 900; canvas.height = 1200; canvas.setAttribute('role','img');
+  const ctx = canvas.getContext('2d'), root = document.documentElement;
+  const cover = input('首张封面'), author = input('署名','Blue Editor');
+  cover.type = 'checkbox'; cover.checked = true; author.maxLength = 100;
+  const label = node('label'); label.append(cover,' 首张封面');
+  const signature = node('label','署名 '); signature.append(author);
+  const select = node('select'); select.setAttribute('aria-label','分页方式');
+  for (const name of ['自动分页','按二级标题','按分隔线']) select.append(node('option',name));
+  const method = node('label','分页方式 '); method.append(select);
+  const status = node('output'), info = node('small');
+  let index = 0, example = false, book, sheets, fonts, color;
+  const pad = n=>String(n).padStart(2,'0');
+  const sample = button('换一篇带列表的长文示例',b=>{
+    example = !example; b.textContent = example ? '换回试写台正文' : '换一篇带列表的长文示例'; refresh();
+  });
+  const prev = button('←',()=>show(index-1)), next = button('→',()=>show(index+1));
+  prev.setAttribute('aria-label','上一页'); next.setAttribute('aria-label','下一页');
+  const download = button('下载当前页 PNG',()=>{
+    const name = `图文卡片-${pad(index+1)}.png`;
+    canvas.toBlob(blob=>{
+      if (!blob) return notify('生成失败，请重试');
+      const link = node('a'); link.href = URL.createObjectURL(blob); link.download = name; link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+    },'image/png');
+  });
+  download.className = 'action';
+  const copyImage = button('复制当前页图片',async ()=>{
+    try {
+      if (!navigator.clipboard?.write || !window.ClipboardItem) throw Error();
+      const data = new Promise((resolve,reject)=>canvas.toBlob(blob=>blob ? resolve(blob) : reject(Error()),'image/png'));
+      await navigator.clipboard.write([new ClipboardItem({'image/png':data})]);
+      notify('已复制当前页图片');
+    } catch { notify('浏览器未能复制图片，请下载当前页 PNG'); }
+  });
+  const graphemes = new Intl.Segmenter('zh');
+  function wrap(value,width,limit=Infinity) {
+    const lines = [];
+    let line = '';
+    for (const {segment} of graphemes.segment(value)) {
+      if (line && ctx.measureText(line+segment).width>width) {
+        if (lines.length===limit-1) {
+          const chars = Array.from(graphemes.segment(line),s=>s.segment);
+          while (chars.length && ctx.measureText(chars.join('')+'…').width>width) chars.pop();
+          return [...lines,chars.join('')+'…'];
+        }
+        lines.push(line); line = '';
+      }
+      line+=segment;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+  function layout() {
+    const style = getComputedStyle(root);
+    color = key=>style.getPropertyValue('--ui-'+key).trim();
+    const family = key=>style.getPropertyValue('--font-'+key);
+    fonts = {title:`bold 74px ${family('book')}`,heading:`bold 48px ${family('book')}`,body:`39px ${family('editor')}`,
+      reference:`34px ${family('ui')}`,item:`38px ${family('editor')}`,quote:`40px ${family('book')}`,small:`30px ${family('ui')}`};
+    sheets = [];
+    if (cover.checked) {
+      ctx.font = fonts.title;
+      const lines = wrap(book.title,734,4).map((text,i)=>({kind:'title',text,y:302+98*i}));
+      ctx.font = fonts.body;
+      const intro = book.blocks.find(b=>b.kind==='body')?.text || book.blocks.find(b=>b.kind==='quote')?.text || '';
+      const top = lines.at(-1).y+115;
+      sheets.push([...lines,...wrap(intro,730,4).map((text,i)=>({kind:'body',text,y:top+i*68}))]);
+    }
+    let page = [], y = 150;
+    function flush() {
+      if (page.length) sheets.push(page);
+      page = []; y = 150;
+    }
+    for (const block of book.blocks) {
+      const {kind,text,prefix,section} = block;
+      if ((select.selectedIndex===1 && section) || (select.selectedIndex===2 && kind==='break')) flush();
+      if (kind==='break') continue;
+      ctx.font = fonts[kind];
+      const indent = prefix ? Math.max(64,ctx.measureText(prefix).width+18) : kind==='quote' ? 36 : 0;
+      const lines = wrap(text,740-indent), height = kind==='heading' ? 79 : 65;
+      if (kind==='heading' && y+height*lines.length>966) flush();
+      lines.forEach((line,i)=>{
+        if (y>966) flush();
+        page.push({kind,text:line,y,indent,prefix:i ? null : prefix}); y+=height;
+      });
+      y+=26;
+    }
+    flush();
+    if (!sheets.length) sheets.push([]);
+    pages.replaceChildren(...sheets.map((_,i)=>button(!i && cover.checked ? '封面' : String(i+1),()=>show(i))));
+    show(Math.min(index,sheets.length-1));
+  }
+  function show(n) {
+    index = n;
+    const lines = sheets[n], skin = root.dataset.skin, isCover = !n && cover.checked;
+    prev.disabled = n===0; next.disabled = n===sheets.length-1;
+    [...pages.children].forEach((btn,i)=>btn.setAttribute('aria-pressed',i===n));
+    const position = `${pad(n+1)} / ${pad(sheets.length)}`;
+    status.textContent = `${blueSkin.skins.find(([id])=>id===skin)[1]} · ${position}`;
+    canvas.setAttribute('aria-label',[position,isCover ? '封面' : book.title,...lines.map(l=>(l.prefix || '')+l.text)].join('\n'));
+    ctx.fillStyle = color('bg');
+    if (skin==='midnight') {
+      const night = ctx.createLinearGradient(0,0,900,1200);
+      night.addColorStop(0,'#203150'); night.addColorStop(1,'#101C32'); ctx.fillStyle = night;
+    }
+    ctx.fillRect(0,0,900,1200);
+    ctx.font = fonts.small;
+    const byline = wrap(author.value.trim() || 'Blue Editor',724,1)[0];
+    ctx.save(); ctx.translate(0,450); ctx.scale(2.5,2.5);
+    drawQuoteMotif(ctx,skin,ctx.measureText(byline).width>225 ? 272 : undefined); ctx.restore();
+    ctx.fillStyle = color('accent'); ctx.fillRect(80,isCover ? 174 : 63,84,6);
+    ctx.fillText(position,820-ctx.measureText(position).width,76);
+    if (!isCover) ctx.fillText(wrap(book.title,455,1)[0],190,76);
+    for (const {kind,text,y,indent=0,prefix} of lines) {
+      ctx.font = fonts[kind]; ctx.fillStyle = color('accent');
+      if (kind==='quote') ctx.fillRect(80,y-44,6,65);
+      if (prefix) ctx.fillText(prefix,80,y);
+      ctx.fillStyle = color(({heading:'heading',title:'heading',quote:'accent',reference:'text2'})[kind] || 'text');
+      ctx.fillText(text,80+indent,y);
+    }
+    ctx.fillStyle = color('text2'); ctx.font = fonts.small; ctx.fillText(byline,80,1130);
+  }
+  function refresh() {
+    book = cardBlocks(example ? cardExample : source.value);
+    info.textContent = `${book.omitted ? book.omitted+' 处表格、代码、公式或配图请看原稿。' : ''}桌面版还可一键批量导出整套 PNG 到独立新文件夹。`;
+    index = 0; layout();
+  }
+  author.oninput = ()=>show(index);
+  select.onchange = cover.onchange = refresh;
+  stage.append(prev,canvas,next); pages.classList.add('card-pages');
+  const controls = row(method,label,signature,sample); controls.classList.add('card-controls');
+  const save = row(status,copyImage,download); save.classList.add('card-actions');
+  practice.append(controls,stage,pages,save,info);
+  skinListener = layout; document.addEventListener('skinchange',layout);
+  watchDraft(refresh);
+}
+
 // 按截图内矩形的左、上、宽、高占比定位，图像和标注一起缩放。
 const frames = {
+  review:[['批注栏',.857,.096,.135,.27],['词级差异',.135,.322,.25,.047],['逐处核对',.617,.064,.218,.044]],
+  'multi-card':[['分页与封面',.196,.317,.219,.046],['翻页预览',.414,.77,.17,.043],['批量导出',.706,.819,.1,.046]],
   history:[['选时间',.02,.16,.22,.4],['看红绿差异',.26,.23,.36,.09],['恢复此版本',.77,.91,.21,.07]],
   refresh:[['文件树',.01,.06,.26,.36],['磁盘与当前稿',.30,.28,.35,.10],['保留或加载',.74,.81,.25,.09]],
   picgo:[['打开开关',.87,.21,.08,.11],['核对 36677',.14,.37,.24,.11],['查看连接结果',.04,.54,.52,.10]],
@@ -640,19 +1084,24 @@ const images = new IntersectionObserver(entries=>{
 $('#desktop').parentElement.addEventListener('toggle',event=>{
   if (event.target.open) for (const image of all('.lens img:not([src])')) images.observe(image);
 });
+const lensStyles = new CSSStyleSheet();
+document.adoptedStyleSheets = [...document.adoptedStyleSheets,lensStyles];
 for (const [id,steps] of Object.entries(frames)) {
   const card = $('#demo-'+id), image = card.querySelector('img');
   const view = node('div',null,'lens'), layer = node('div'), marker = node('span');
   image.before(view); layer.append(image,marker); view.append(layer);
+  // 坐标全部来自预置实景图，只切换焦点类，不在元素上写样式。
+  steps.forEach(([,x,y,w,h],i)=>{
+    const width = Number(image.getAttribute('width')), height = Number(image.getAttribute('height'));
+    const scale = Math.min(3.4,.92/w,.43/h*width/height);
+    const cx = 100*(x+w/2), cy = 100*(y+h/2), selector = `#demo-${id} .lens .frame-${i}`;
+    lensStyles.insertRule(`${selector} span {left:${x*100}%;top:${y*100}%;width:${w*100}%;height:${h*100}%}`);
+    lensStyles.insertRule(`${selector} {transform:translate(-${cx}%,-${cy}%) scale(${scale});transform-origin:${cx}% ${cy}%}`);
+  });
   const controls = choices([...steps.map(([name])=>name),'全图'],i=>{
     marker.hidden = i===steps.length;
     view.classList.toggle('full',marker.hidden);
-    if (marker.hidden) { layer.style.transform = '';return; }
-    const [,x,y,w,h] = steps[i];
-    const scale = Math.min(3.4,.92/w,.43/h*image.getAttribute('width')/image.getAttribute('height'));
-    for (const [key,v] of Object.entries({left:x,top:y,width:w,height:h})) marker.style[key]=v*100+'%';
-    layer.style.transform = `translate(-${100*(x+w/2)}%,-${100*(y+h/2)}%) scale(${scale})`;
-    layer.style.transformOrigin = `${100*(x+w/2)}% ${100*(y+h/2)}%`;
+    layer.className = marker.hidden ? '' : `frame-${i}`;
   },steps.length);
   view.before(controls);
   if (id === 'history') historyDemo(card);
@@ -660,6 +1109,7 @@ for (const [id,steps] of Object.entries(frames)) {
   if (id === 'long-image') card.append(node('small','整图上限 12,000 像素，超高时从 2× 逐次降 0.25×，1× 仍超限请改用 PDF。'));
 }
 const demos = {
+  review, multiCard,
   slash,selection,heading,mermaid,math,badges,paste,find,copy,table:()=>practice.append(table()),callout:()=>practice.append(callout()),
   epub:reader,export:exportsDemo,search:workspace,newTab:tabs,css:cssDemo,reset:cssDemo,themes,
   command:(_,restoring)=>{ practice.append(button('打开命令面板',commands));if (!restoring) commands(); },
@@ -697,6 +1147,7 @@ previews();
 export function scene(id,restoring = false) {
   if (draftListener && (id === 'key-strike-example' || /^(task|demo)-/.test(id))) {
     bench.removeEventListener('draftchange',draftListener);
+    if (skinListener) { document.removeEventListener('skinchange',skinListener); skinListener = null; }
     draftListener = null;
     lesson.hidden = true;
   }
@@ -708,7 +1159,7 @@ export function scene(id,restoring = false) {
     $('#related').replaceChildren();practice.replaceChildren();shortcutExample();return lesson;
   }
   if (!/^(task|demo)-/.test(id)) return;
-  if (Object.hasOwn(frames,name) || name==='print') {
+  if ((Object.hasOwn(frames,name) && (id.startsWith('demo-') || !Object.hasOwn(demos,name))) || name==='print') {
     const card = $('#demo-'+(name==='print'?'pdf':name));
     card.closest('details').open = true;
     card.querySelector('button').click();
@@ -718,7 +1169,7 @@ export function scene(id,restoring = false) {
   if (!Object.hasOwn(demos,name)) return openDesk(name);
   const item = document.getElementById(id);
   $('#lesson-title').textContent = item.querySelector('h3').textContent;
-  $('#description').textContent = item.querySelector('p')?.textContent || '';
+  $('#description').textContent = ({review:'选一句写批注，复制意见，再模拟 Agent 改稿。这里用样稿演示，不会发送内容。',multiCard:'卡片跟随试写台正文。点顶栏的颜色圆点，试试六套纸色和底纹。'})[name] || item.querySelector('p')?.textContent || '';
   $('#related').replaceChildren(item.querySelector('div').cloneNode(true));
   practice.replaceChildren(); lesson.hidden = false; lesson.dataset.scene = name;
   demos[name](name,restoring);

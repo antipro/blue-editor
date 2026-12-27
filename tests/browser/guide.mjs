@@ -363,7 +363,7 @@ async function guide(width) {
   await check(`document.querySelectorAll('#manual details').length===22 && !document.querySelector('#search').hidden`);
   await noOverflow();
   await check(`getComputedStyle(document.querySelector('.mist')).backgroundImage.includes('radial-gradient') && document.querySelector('main').getBoundingClientRect().width<=1120`);
-  await check(`document.querySelectorAll('img[loading=lazy][decoding=async]').length===5`);
+  await check(`document.querySelectorAll('img[loading=lazy][decoding=async]').length===7`);
   assert.ok((await send('Page.captureScreenshot',{format:'png'})).data.length > 1000);
   await press('/');
   await check(`document.activeElement.id==='query'`);
@@ -409,22 +409,16 @@ async function guide(width) {
         && getComputedStyle(snippet).color===getComputedStyle(document.body).color;
     })()`);
   }
-  for (const [id,word,alias,action] of [['review','AI 稿件审阅与批注','只读审阅','查看本轮差异'],['multiCard','多页 3:4 图文卡片','多页图文','批量导出全部']]) {
-    const selector = `[data-card="${id}"] h3 a`;
-    const steps = id === 'review' ? '查看审稿步骤' : '查看卡片制作步骤';
-    await check(`document.querySelector('[data-card="${id}"] > div a').innerText.trim()==='${steps}'`);
-    const target = await evaluate(`document.querySelector('${selector}').hash`);
-    await click(selector);
-    await check(`location.hash==='${target}' && document.activeElement.matches('#manual h3') && document.activeElement.textContent==='${word}'`);
+  for (const [id,words,action] of [['review',['AI 稿件审阅与批注','只读审阅','审稿','批注','词级差异'],'查看本轮差异'],['multiCard',['多页 3:4 图文卡片','多页图文','小红书卡片','自动分页'],'批量导出全部']]) {
     await click('#query');
-    await press('Escape');
-    await send('Input.insertText',{text:word});
-    await check(`results.querySelector('a').hash==='${target}' && [...results.querySelector('a').querySelectorAll('mark')].map(m=>m.textContent).join(' ')==='${word}'`);
-    await press('Escape');
-    await send('Input.insertText',{text:alias});
-    await check(`results.querySelector('a').hash==='${target}'`);
+    for (const text of words) {
+      await press('Escape'); await send('Input.insertText',{text});
+      await check(`results.querySelector('a').hash==='#task-${id}' && results.querySelector('.answer a:last-child').hash===document.querySelector('#task-${id} div a').hash`);
+    }
     await press('Enter');
-    await check(`!results.offsetWidth && document.activeElement.matches('#manual h3') && document.activeElement.offsetWidth && document.activeElement.nextElementSibling.nextElementSibling.innerText.includes('${action}')`);
+    await check(`!results.offsetWidth && document.activeElement===lesson && lesson.dataset.scene==='${id}'`);
+    await click('#related a');
+    await check(`document.activeElement.matches('#manual h3') && document.activeElement.textContent==='${words[0]}' && document.activeElement.nextElementSibling.nextElementSibling.innerText.includes('${action}')`);
     await noOverflow();
   }
   console.log(`${width}px 34 张功能卡，审阅与多页图文的卡片、搜索和操作步骤通过`);
@@ -485,7 +479,7 @@ async function homepage(width) {
   await check(`document.querySelectorAll('.actions a[href="./guide/"],.tabs a[href="./guide/"]').length===2 && document.querySelectorAll('#palette button').length===6`);
   await check(`document.querySelectorAll('.features article').length===6 && document.querySelectorAll('.philosophy-grid article').length===4 && document.querySelectorAll('#download .package').length===4`);
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('.features article a')].map(a=>a.getAttribute('href'))`),
-    ['./guide/#ai-稿件审阅与批注','./guide/#多页-34-图文卡片','./guide/#online','./guide/#task-epub','./guide/#task-themes','./guide/#demo-history']);
+    ['./guide/#task-review','./guide/#task-multiCard','./guide/#online','./guide/#task-epub','./guide/#task-themes','./guide/#demo-history']);
   await check(`document.querySelector('.letter table') && document.querySelector('.letter blockquote') && document.querySelector('.letter h2').textContent==='山中来信'`);
   await check(`document.querySelector('.product').getBoundingClientRect().bottom<=innerHeight`);
   if (desktop) await check(`document.querySelector('.outline').getBoundingClientRect().left>document.querySelector('.letter').getBoundingClientRect().right`);
@@ -527,6 +521,146 @@ async function homepage(width) {
   await evaluate(`sessionStorage.removeItem('blue-editor:latest')`);
   await click('.secondary');
   await ready('guide/');
+}
+async function newLessons(width,dir) {
+  const mobile = width===390;
+  await go('?offline');
+  for (const id of ['review','multiCard']) {
+    await click(`.features a[href="./guide/#task-${id}"]`);
+    await ready('guide/#task-'+id);
+    await check(`lesson.dataset.scene==='${id}' && lesson.offsetWidth && document.activeElement===lesson`);
+    if (id==='review') await go('?offline');
+  }
+  // 捕获 ClipboardItem 内的真实 PNG，避免把测试样稿写进用户的系统剪贴板。
+  await evaluate(`Object.defineProperty(navigator,'clipboard',{value:{
+    writeText:async value=>{window.opinions=value; if (${mobile}) throw Error('未授权')},
+    write:async items=>{window.image=await items[0].getType('image/png')}
+  }})`);
+  const original = await evaluate('source.value');
+  await click('#task-review h3 a');
+  await check(`lesson.dataset.scene==='review' && !practice.querySelector('textarea,[contenteditable],[style]') && practice.textContent.includes('正文已锁定')`);
+  await click('.review-bar button:nth-child(2)');
+  await check(`document.activeElement===practice.querySelector('textarea')`);
+  await evaluate('document.activeElement.setSelectionRange(0,0)');
+  await send('Input.insertText',{text:'天刚亮。'});
+  await click('.review-bar button');
+  await check(`practice.querySelector('p').textContent.startsWith('天刚亮。')`);
+  await click('.review-bar button:last-child');
+  if (mobile) {
+    const point = await evaluate(`(()=>{const s=practice.querySelector('.review-sentence');s.scrollIntoView({block:'center'});const r=s.getBoundingClientRect();return {x:r.x+8,y:r.y+r.height/2}})()`);
+    await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+    await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await until('触屏点句',()=>evaluate(`document.activeElement===practice.querySelector('.review-form input')`));
+  } else {
+    const r = await evaluate(`(()=>{const s=practice.querySelector('.review-sentence');s.scrollIntoView({block:'center'});const r=s.getBoundingClientRect();return {x:r.x+1,end:r.right-1,y:r.y+r.height/2}})()`);
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',x:r.x,y:r.y,button:'left',buttons:1,clickCount:1});
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:r.end,y:r.y,button:'left',buttons:1});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:r.end,y:r.y,button:'left',clickCount:1});
+    await check(`getSelection().toString()==='清晨的河岸很美'`);
+    await click('.review-paper > .row button');
+  }
+  await send('Input.insertText',{text:'把「很美」换成看得见的晨光。'}); await press('Enter');
+  await check(`practice.querySelector('mark')?.dataset.number==='①'`);
+  await click('.review-paper > .row button:last-child');
+  await send('Input.insertText',{text:'开头再简短些。'}); await press('Enter');
+  await check(`practice.querySelector('mark[data-number="②"]') && practice.querySelectorAll('.review-note').length===2`);
+  await click('.review-note button');
+  await check(`practice.querySelector('mark.selected').textContent==='清晨的河岸很美'`);
+  await click('.review-side > .row button');
+  await check(`opinions===practice.querySelector('.review-preview pre').textContent && ['文件路径','清晨的渡口','原文：清晨的河岸很美','修改要求：开头再简短些。'].every(t=>opinions.includes(t)) && practice.querySelector('.review-side output').textContent.includes('${mobile?'手动复制':'已复制'}')`);
+  await click('.review-side > .row button:last-child');
+  await check(`practice.querySelector('.review-banner').innerText.includes('3 处变化') && practice.querySelectorAll('.review-updated').length===2`);
+  await click('.review-banner button');
+  await check(`practice.querySelectorAll('del').length===3 && practice.querySelectorAll('ins').length===3 && document.activeElement.querySelector('del').textContent==='很美'`);
+  await click('.review-banner button:nth-of-type(3)');
+  await check(`document.activeElement.querySelector('ins').textContent==='放慢脚步'`);
+  await click('.review-banner button:nth-of-type(2)');
+  await check(`document.activeElement===practice.querySelector('.review-change') && !practice.querySelector('[style]')`);
+  await noOverflow();
+  if (dir) {
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:20,y:15});
+    await evaluate(`lesson.scrollIntoView()`); await snap('09-guide-review-live',dir);
+  }
+  await click('.review-bar button:nth-of-type(3)');
+  await check(`practice.querySelector('.review-source').offsetWidth && !/①|②|很美|开头再简短/.test(practice.querySelector('.review-source').innerText)`);
+  await click('.review-bar button:nth-of-type(3)');
+  await check(`practice.querySelectorAll('.review-change').length===3`);
+  await click('.review-banner button:last-child');
+  await check(`!practice.querySelector('del,ins') && !practice.querySelector('.review-banner').offsetWidth`);
+  await click('.review-bar button:nth-of-type(3)');
+  await check(`(()=>{const s=practice.querySelector('.review-source');return s.offsetWidth && s.innerText.includes('映着一弯浅金色的晨光') && !/①|②|简短|很美|<del>|<ins>/.test(s.innerText)})()`);
+  await check(`practice.querySelector('.review-side > .row button:last-child').disabled`);
+  await click('.review-side > .row button');
+  await click('.review-side > .row button:last-child');
+  await click('.review-banner button');
+  await check(`practice.querySelector('del').textContent==='映着一弯浅金色的晨光' && practice.querySelector('ins').textContent==='浮着一层淡金色的晨雾'`);
+  await click('.review-banner button:last-child');
+  await click('.review-note button:last-child');
+  await check(`practice.querySelectorAll('.review-note').length===1 && source.value===${JSON.stringify(original)}`);
+  await click('#task-multiCard h3 a');
+  const card = `practice.querySelector('.card-stage canvas')`;
+  await check(`lesson.dataset.scene==='multiCard' && ${card}.ariaLabel.includes('山中来信') && !practice.querySelector('[style]')`);
+  const size = await evaluate(`practice.querySelector('.card-pages').childElementCount`);
+  async function paginate(mode) {
+    await evaluate(`(()=>{const s=practice.querySelector('select');s.selectedIndex=${mode};s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  }
+  await paginate(1);
+  await check(`practice.querySelector('.card-pages').childElementCount>${size}`);
+  if (dir) {
+    await evaluate('lesson.scrollIntoView()'); await snap('10-guide-multicard-live',dir);
+  }
+  await click('.card-controls input[type=checkbox]');
+  await check(`!${card}.ariaLabel.includes('封面') && ${card}.ariaLabel.includes('走得慢一点')`);
+  await click('.card-stage button:last-child');
+  await check(`${card}.ariaLabel.includes('今天的手记')`);
+  await click('.card-stage button:first-child');
+  await click('.card-pages button:nth-child(3)');
+  await check(`${card}.ariaLabel.includes('沿途的风景') && ${card}.ariaLabel.includes('表格，请看原稿')`);
+  await click('.card-controls button'); await paginate(2);
+  await check(`${card}.ariaLabel.includes('沿溪而上')`);
+  await paginate(0);
+  const text = await evaluate(`[...practice.querySelectorAll('.card-pages button')].map(b=>{b.click();return ${card}.ariaLabel})`);
+  assert.ok(text.length>=3);
+  assert.deepEqual([...text.join('\n').matchAll(/^(\d+)\./gm)].map(m=>Number(m[1])),Array.from({length:12},(_,i)=>i+1));
+  await click('.card-pages button:nth-child(2)');
+  const colors = new Set();
+  for (const skin of ['paper','editorial','midnight','obsidian','dusk','porcelain']) {
+    await click(`#palette [data-theme=${skin}]`);
+    await check(`document.documentElement.dataset.skin==='${skin}' && ${card}.ariaLabel.startsWith('02 /')`);
+    colors.add(await evaluate(`${card}.getContext('2d').getImageData(0,0,1,1).data.join()`));
+    await check(`(()=>{const data=${card}.getContext('2d').getImageData(470,1010,430,190).data;let edges=0;
+      for(let i=4;i<data.length;i+=4) if(i%1720 && Math.abs(data[i+1]-data[i-3])>3) edges++;return edges>50})()`);
+  }
+  assert.equal(colors.size,6);
+  const before = await evaluate(`${card}.toDataURL()`);
+  await click('.card-controls input[aria-label="署名"]');
+  await send('Input.insertText',{text:'沿着河岸走进松林的旅人'.repeat(5)});
+  assert.notEqual(await evaluate(`${card}.toDataURL()`),before);
+  await click('.card-actions button');
+  await until('剪贴板图片',()=>evaluate(`window.image?.type==='image/png'`));
+  const bytes = await download('.card-actions .action','.png');
+  assert.equal(bytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+  assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)],[900,1200]);
+  assert.equal(bytes.toString('base64'),await evaluate(`${card}.toDataURL().split(',')[1]`));
+  assert.equal(bytes.length,await evaluate(`image.size`));
+  await noOverflow();
+  await click('#desktop');
+  for (const id of ['review','multi-card']) {
+    const selector = `#demo-${id}`;
+    await evaluate(`document.querySelector('${selector}').scrollIntoView()`);
+    await until('桌面图解 '+id,()=>evaluate(`document.querySelector('${selector} img').naturalWidth===900`));
+    for (const i of [1,2,3,4]) {
+      await click(`${selector} .row button:nth-child(${i})`);
+      await check(`document.querySelector('${selector} .lens span').hidden===${i===4} && !document.querySelector('${selector} [style]')`);
+      if (i!==4) await check(`document.querySelector('${selector} .lens span').offsetWidth>0`);
+    }
+  }
+  if (dir) {
+    await until('提示消失',()=>evaluate(`!notice.textContent`));
+    await evaluate(`desktop.scrollIntoView()`); await snap('11-guide-desktop-figures',dir);
+  }
+  await noOverflow();
+  console.log(`${width}px 审稿批注、复制意见、改稿差异、源码、多页卡片、六套底纹、PNG 下载与实景图解通过`);
 }
 async function scenes() {
   await go('?offline');
@@ -617,10 +751,15 @@ try {
     await homepage(width);
     await workshop(width);
     await guide(width);
+    await newLessons(width);
     await scenes();
     console.log(`${width}px 首页双入口、六套皮肤、下载更新、#try 与五个场景跳转、手册搜索及演练通过`);
   }
   assert.equal(requests.filter(path=>path.endsWith('.epub')).length,2);
+  if (process.env.GUIDE_LIVE_SHOTS) {
+    await viewport(1440,900);
+    await newLessons(1440,process.env.GUIDE_LIVE_SHOTS);
+  }
   await viewport(320,844);
   await go('guide/?small');
   await noOverflow();
@@ -637,6 +776,11 @@ try {
   await noOverflow();
   await viewport(320,844,2);
   await check('visualViewport.scale===2');
+  for (const id of ['review','multiCard']) {
+    await evaluate(`document.querySelector('#task-${id} h3 a').click()`);
+    await check(`lesson.dataset.scene==='${id}' && practice.scrollWidth<=practice.clientWidth`);
+    await noOverflow();
+  }
   await noOverflow();
   await evaluate(`sessionStorage.removeItem('blue-editor:latest')`);
   await go('?offline');
@@ -647,7 +791,7 @@ try {
   await until('无脚本页面', () => evaluate(`location.href.endsWith('/guide/') && document.readyState==='complete'`).catch(()=>false));
   await check(`document.querySelector('#search').hidden && document.querySelectorAll('#manual details').length===22`);
   await check(`Array.from(document.querySelectorAll('.shelf article')).every(card=>{
-    const link=card.querySelector('div a');
+    const link=card.querySelector(':scope > div a');
     return link.offsetWidth && document.getElementById(decodeURIComponent(link.hash.slice(1))) && (!card.querySelector('p') || card.querySelector('p').offsetWidth);
   })`);
   await click('#task-epub h3 a');

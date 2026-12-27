@@ -105,6 +105,8 @@ function resultLink({ entry, ranges }) {
 }
 // 只维护说法与原文位置。原文和按键作用域均来自静态手册。
 const intents = [
+  [/审稿|批注|词级差异|只读审阅/,'task-review','task-review'],
+  [/多页(?:3[:：]4)?图文|小红书卡片|自动分页/,'task-multiCard','task-multiCard'],
   [/公众号.*(图片|截图|图没|外链|链接)/,'faq-7','task-wechat'],
   [/^(ctrl\+alt\+c|⌘\+⌥\+c)/,'key-code','task-copy','key-copy','faq-5'],
   [/^(ctrl|⌘)\+shift\+s/,'key-strike','key-strike-example','key-saveAs'],
@@ -140,7 +142,7 @@ function answer(intent) {
   const demo = element('a',action.startsWith('demo-') ? '看操作位置' : '看实际效果');
   demo.href = '#'+action;
   const full = element('a','展开完整章节');
-  full.href = '#'+(faq || (other ? one('#task-heading div a').hash.slice(1) : id === 'task-epub' ? one('#task-epub div a').hash.slice(1) : id));
+  full.href = '#'+(faq || (other ? one('#task-heading div a').hash.slice(1) : id.startsWith('task-') ? first.querySelector(':scope > div a').hash.slice(1) : id));
   box.append(demo,full);
   return box;
 }

@@ -13,12 +13,14 @@ const md = new MarkdownIt({ html: false, linkify: false, typographer: false });
 const esc = md.utils.escapeHtml;
 const requireValid = (ok, message) => { if (!ok) throw new Error(message); };
 const groups = { write: '写作与编辑', focus: '专注与排版', publish: '发布与导出', efficiency: '效率、文件与自定义' };
-const desktopSteps = {
-  review: { id: 'ai-稿件审阅与批注', label: '查看审稿步骤', alias: 'AI 审稿 AI 稿件审阅批注 Agent 只读审阅 词级差异' },
-  multiCard: { id: '多页-34-图文卡片', label: '查看卡片制作步骤', alias: '多页图文卡片 自动分页 批量导出 PNG 小红书' },
+const subsectionsByTask = {
+  review: { id: 'ai-稿件审阅与批注', figure: 'review', alias: 'AI 审稿 AI 稿件审阅批注 Agent 只读审阅 词级差异' },
+  multiCard: { id: '多页-34-图文卡片', figure: 'multi-card', alias: '多页图文卡片 自动分页 批量导出 PNG 小红书' },
 };
 const tools = [['online', '全部功能'], ['desktop', '桌面实景图解'], ['shortcuts', '快捷键速查']];
 const figures = [
+  ['review', 'AI 稿件审阅与批注', '在右侧批注栏核对意见，点「查看改动」跳到原句。用上方的「上一处」「下一处」逐处检查，再标为已阅。', 'task-review'],
+  ['multi-card', '多页 3:4 图文卡片', '在「金句卡」中选「多页图文」，选分页方式和封面。点页码逐张检查，再保存当前页或批量导出。', 'task-multiCard'],
   ['picgo', '本机图床自动上传', '先启动 PicGo 或 PicList，在设置 → 写作与文件 → 图片保存中测试连接。连接成功只表示本机服务有响应。', 'faq-17'],
   ['refresh', '文件变动后自动刷新', '目录新增文件会自动显示。外部修改文稿时，已保存的文稿会自动刷新，有未保存的修改则暂停自动保存，先比较两份稿件。', 'faq-16'],
   ['history', '找回旧稿', '在底栏打开时光机，选一个快照。对照「− 旧稿」与「＋ 当前稿」，确认后恢复。', 7],
@@ -82,12 +84,12 @@ export function parseGuide(source) {
   const [title, toc, ...sections] = headings;
   const list = blocks[blocks.indexOf(toc) + 1];
   const chapters = sections.filter(h => h.tag === 'h2');
-  const expected = 13 + Object.keys(desktopSteps).length;
+  const expected = 13 + Object.keys(subsectionsByTask).length;
   requireValid(title?.tag === 'h1' && toc?.text === '目录' && list?.refs.length === expected && sections.length === expected && chapters.length === 8, `手册目录应有 ${expected} 项`);
   sections.forEach(({ id, line }, i) => requireValid(id === list.refs[i], `手册第 ${line} 行：标题与目录不符`));
   chapters.forEach(({ id, line }, i) => requireValid(id.startsWith(`${i+1}-`), `手册第 ${line} 行：章节编号错误`));
   const subsections = sections.slice(0, sections.indexOf(chapters[7])).filter(h => h.tag === 'h3');
-  requireValid(subsections.length === Object.keys(desktopSteps).length && Object.values(desktopSteps).every(step => subsections.some(h => h.id === step.id)), '手册缺少桌面操作步骤');
+  requireValid(subsections.length === Object.keys(subsectionsByTask).length && Object.values(subsectionsByTask).every(step => subsections.some(h => h.id === step.id)), '手册缺少桌面操作步骤');
   for (const [id, line] of refs) requireValid(list.refs.includes(id), `手册第 ${line} 行：链接不存在 #${id}`);
   let html = '', faq = false, group = false, count = 0, answers = 0, active = false, inGroup = 0, part = 0;
   // 新小节单独编号，保留原有段落书签和「找回旧稿」的 part-61。
@@ -108,9 +110,9 @@ export function parseGuide(source) {
       faq ||= item === chapters[7];
       group = faq && tag === 'h3';
       inGroup = 0;
-      stepName = Object.keys(desktopSteps).find(key => desktopSteps[key].id === id);
+      stepName = Object.keys(subsectionsByTask).find(key => subsectionsByTask[key].id === id);
       stepPart = 0;
-      const alias = stepName ? ` data-search-alias="${esc(desktopSteps[stepName].alias)}"` : '';
+      const alias = stepName ? ` data-search-alias="${esc(subsectionsByTask[stepName].alias)}"` : '';
       html += `<${tag} id="${id}" data-search${alias} tabindex="-1">${esc(text)}</${tag}>\n`;
       continue;
     }
@@ -147,7 +149,7 @@ export function parseGuide(source) {
 
 // 读取 WebP 的画布尺寸，替换图解时同步输出真实宽高。
 export function imageSize(data, file) {
-  requireValid(data.length <= 81920 && data.toString('ascii',0,4) === 'RIFF' && data.toString('ascii',8,12) === 'WEBP', `图解超限或格式错误 ${file}`);
+  requireValid(data.length < 81920 && data.toString('ascii',0,4) === 'RIFF' && data.toString('ascii',8,12) === 'WEBP', `图解超限或格式错误 ${file}`);
   const format = data.toString('ascii',12,16);
   let width, height;
   if (format === 'VP8X') {
@@ -166,25 +168,14 @@ export function imageSize(data, file) {
   return { width, height };
 }
 
-// 桌面专用功能直接打开手册步骤，避免误入网页试写台的默认编辑模式。
 function renderCatalog(options) {
-  const fragment = JSDOM.fragment(catalog(options));
+  const fragment = JSDOM.fragment(catalog({...options, subsectionsByTask}));
   const container = fragment.ownerDocument.createElement('div');
   container.append(fragment);
   const count = container.querySelectorAll('[data-card]').length;
   container.querySelector('#online small').textContent = `· 共 ${count} 项`;
-  for (const [key, {id, label: action}] of Object.entries(desktopSteps)) {
-    const card = container.querySelector(`[data-card="${key}"]`);
-    requireValid(card, `缺少功能卡 ${key}`);
-    // 由小节标题负责检索，功能列表、命令面板和无脚本入口共用同一地址。
-    card.removeAttribute('data-search');
-    card.removeAttribute('data-search-alias');
-    for (const link of card.querySelectorAll('a')) link.setAttribute('href', `#${id}`);
-    const link = card.querySelector('h3 a');
-    const label = fragment.ownerDocument.createElement('strong');
-    label.textContent = link.textContent;
-    link.replaceChildren(label);
-    card.querySelector(':scope > div a').textContent = action;
+  for (const key of Object.keys(subsectionsByTask)) {
+    requireValid(container.querySelector(`[data-card="${key}"]`), `缺少功能卡 ${key}`);
   }
   return container.innerHTML;
 }
@@ -193,7 +184,7 @@ function renderTools(sections, sizes) {
   const chapter = n => sections[n - 1].id;
   const desktop = figures.map(([id, title, desc, target]) => `<article data-search id="demo-${id}"><h3>${title}</h3>
 <img data-src="./assets/${id}.webp" width="${sizes[id].width}" height="${sizes[id].height}" loading="lazy" decoding="async" alt="${title}操作示意"><noscript><a href="./assets/${id}.webp">查看原图</a></noscript><p>${desc}</p>
-<a href="#${typeof target === 'number' ? chapter(target) : target}">看步骤</a>${id === 'refresh' ? ` <a href="#${chapter(2)}">查看文件目录</a>` : ''}</article>`);
+<a href="#${typeof target === 'number' ? chapter(target) : target}">${String(target).startsWith('task-') ? '在线试一试' : '看步骤'}</a>${id === 'refresh' ? ` <a href="#${chapter(2)}">查看文件目录</a>` : ''}</article>`);
   const rows = Object.entries(SHORTCUTS).map(([id, key]) => {
     const cell = platform => `<td data-platform="${platform}">${formatShortcut(id, platform).split(' / ').map(value => `<kbd>${esc(value)}</kbd>`).join(' / ')}</td>`;
     return `<tr id="key-${id}" data-search data-group="${key.group}"><th scope="row">${esc(key.label)} <small>${esc(key.scope)}</small></th>${cell('windows')}${cell('mac')}</tr>`;
@@ -277,7 +268,7 @@ export function validatePage(html, home, sample) {
     }
   }
   const entries = [...landing.querySelectorAll('a[href^="./guide/"]')].map(a => a.getAttribute('href'));
-  const targets = [...Object.values(desktopSteps).map(step => step.id), 'online', 'task-epub', 'task-themes', 'demo-history'];
+  const targets = [...Object.keys(subsectionsByTask).map(key => `task-${key}`), 'online', 'task-epub', 'task-themes', 'demo-history'];
   requireValid(entries.length === 3 + targets.length && entries.filter(h => h === './guide/').length === 3 &&
     targets.every(id => entries.includes(`./guide/#${id}`) && document.getElementById(id)), '首页手册入口错误');
   return files;
