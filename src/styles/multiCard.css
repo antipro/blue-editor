@@ -1,8 +1,15 @@
 .card-mode-switch { align-self: flex-start; }
 
 /* 共用单张卡的风格选择器，切换时保留输入内容和焦点。 */
-#pub-pane-card.is-multi { overflow-y: auto; }
-#pub-pane-card.is-multi .card-studio { display: block; flex: none; }
+#pub-pane-card.is-multi {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow-y: auto;
+}
+/* 单张模式的容器不参与多页排版，皮肤栏和多页面板直接占据两行。 */
+#pub-pane-card.is-multi .card-studio,
+#multi-card-mount { display: contents; }
 #pub-pane-card.is-multi .card-controls {
   flex-direction: row;
   align-items: center;
@@ -13,16 +20,13 @@
 #pub-pane-card.is-multi :is(.card-controls > label, .card-btns, .card-stage, .field-label) { display: none; }
 #pub-pane-card.is-multi .card-skin-field { flex: 1 1 450px; min-width: 0; }
 #pub-pane-card.is-multi .card-skin-picker { grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); }
-#multi-card-mount { display: flex; flex: 1; min-block-size: 0; }
 
 .multi-card {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* 工具栏换行后，预览占满剩余空间。小窗口放不下时可滚动整个面板。 */
+  grid-template-rows: auto minmax(144px, 1fr) auto auto;
   gap: 10px;
-  min-inline-size: 0;
-  min-block-size: 0;
-  block-size: 100%;
   color: var(--ui-text);
   font-size: 13px;
 }
@@ -55,9 +59,6 @@
 }
 
 .mc-stage {
-  /* 预览区占满剩余高度，画布按网格实际大小等比缩放。 */
-  flex: 1 1 0;
-  min-block-size: 144px;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   grid-template-columns: 36px minmax(0, 1fr) 36px;
@@ -105,13 +106,12 @@
 .mc-pages {
   position: relative;
   display: flex;
-  flex: none;
   align-items: center;
   gap: 4px;
   inline-size: fit-content;
   max-inline-size: 100%;
   box-sizing: border-box;
-  align-self: center;
+  justify-self: center;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scroll-snap-type: x proximity;
