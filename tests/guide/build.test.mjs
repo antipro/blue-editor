@@ -109,8 +109,10 @@ test('离线同步首页版本、日期、四个包和全部 MiB 标注', () => 
 });
 
 test('可重复生成，换行和平台不影响内容', () => {
-  assert.equal(html, buildGuide({ ...data, source: source.replaceAll('\n','\r\n') }));
-  assert.equal(html, buildGuide({ ...data, home: home.replaceAll('\n', '\r\n') }));
+  // Windows 检出的原稿可能已有 CRLF，避免把它再转换成 CRCRLF。
+  const crlf = text => text.replace(/\r?\n/g, '\r\n');
+  assert.equal(html, buildGuide({ ...data, source: crlf(source) }));
+  assert.equal(html, buildGuide({ ...data, home: crlf(home) }));
   assert.equal(html, read('website/guide/index.html'));
   assert.match(html, /关闭「上传后自动复制链接」/);
   assert.ok(!html.includes('\r'));

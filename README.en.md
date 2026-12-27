@@ -6,7 +6,7 @@
 
 <p align="center">
   A fast, local Markdown editor for WYSIWYG writing and publishing<br>
-  Tauri 2 + Rust + ProseMirror · 3.35 MiB Windows Installer · Windows &amp; macOS
+  Tauri 2 + Rust + ProseMirror · 3.37 MiB Windows Installer · Windows &amp; macOS
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@
 
 ## Features
 
-Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the Windows installer at 3.35 MiB.
+Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the Windows installer at 3.37 MiB.
 
 ### Review and annotate AI drafts
 
@@ -142,12 +142,12 @@ scoop install betterblueblue/blue-editor
 
 ### Download manually
 
-Download v1.14.1 from [GitHub Releases](https://github.com/betterblueblue/blue-editor/releases/latest):
+Download v1.15.0 from [GitHub Releases](https://github.com/betterblueblue/blue-editor/releases/tag/v1.15.0):
 
 | Platform | Installer |
 | --- | --- |
-| Windows x64 | NSIS installer (3.35 MiB) · portable `.exe` (6.45 MiB) |
-| macOS | Apple Silicon `.dmg` (5.47 MiB) · Intel `.dmg` (5.63 MiB) |
+| Windows x64 | NSIS installer (3.37 MiB) · portable `.exe` (6.47 MiB) |
+| macOS | Apple Silicon `.dmg` (5.49 MiB) · Intel `.dmg` (5.65 MiB) |
 
 > macOS builds are ad-hoc signed and not yet Apple notarized. If Gatekeeper blocks the first launch, try opening the app once and then click **Open Anyway** in **System Settings → Privacy & Security** (or run `xattr -cr "/Applications/Blue Editor.app"` in Terminal). In-app updates do not require re-signing.
 

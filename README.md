@@ -6,7 +6,7 @@
 
 <p align="center">
   轻快的本地 Markdown 编辑器，所见即所得，写完就能排版发布<br>
-  Tauri 2 + Rust + ProseMirror · Windows 安装包 3.35 MiB · Windows &amp; macOS
+  Tauri 2 + Rust + ProseMirror · Windows 安装包 3.37 MiB · Windows &amp; macOS
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@
 
 ## 核心特性
 
-Blue Editor 直接读写本地 Markdown 文件，不用注册，断网也能写。它使用系统自带的浏览器内核，Windows 安装包仅 3.35 MiB。
+Blue Editor 直接读写本地 Markdown 文件，不用注册，断网也能写。它使用系统自带的浏览器内核，Windows 安装包仅 3.37 MiB。
 
 ### AI 稿件审阅与批注
 
@@ -144,12 +144,12 @@ scoop install betterblueblue/blue-editor
 
 ### 手动下载安装包
 
-前往 [GitHub Releases](https://github.com/betterblueblue/blue-editor/releases/latest) 下载 v1.14.1：
+前往 [GitHub Releases](https://github.com/betterblueblue/blue-editor/releases/tag/v1.15.0) 下载 v1.15.0：
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | NSIS 安装包（3.35 MiB） · 免安装绿色版 `.exe`（6.45 MiB） |
-| macOS | Apple Silicon `.dmg`（5.47 MiB） · Intel `.dmg`（5.63 MiB） |
+| Windows x64 | NSIS 安装包（3.37 MiB） · 免安装绿色版 `.exe`（6.47 MiB） |
+| macOS | Apple Silicon `.dmg`（5.49 MiB） · Intel `.dmg`（5.65 MiB） |
 
 > macOS 版本使用本地临时签名，尚未经过 Apple 公证。首次打开若被系统提示「无法验证开发者」，先尝试打开一次，再到「系统设置 → 隐私与安全性」点击「仍要打开」（或在终端执行 `xattr -cr "/Applications/Blue Editor.app"`）即可；应用内自动更新后无需重新签名。
 

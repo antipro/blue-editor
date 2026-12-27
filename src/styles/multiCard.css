@@ -13,8 +13,7 @@
 #pub-pane-card.is-multi :is(.card-controls > label, .card-btns, .card-stage, .field-label) { display: none; }
 #pub-pane-card.is-multi .card-skin-field { flex: 1 1 450px; min-width: 0; }
 #pub-pane-card.is-multi .card-skin-picker { grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); }
-#multi-card-mount { display: flex; flex: 1; }
-#multi-card-mount .mc-stage { flex-basis: auto; }
+#multi-card-mount { display: flex; flex: 1; min-block-size: 0; }
 
 .multi-card {
   display: flex;
@@ -56,10 +55,11 @@
 }
 
 .mc-stage {
-  flex: 1 1 340px;
+  /* 预览区占满剩余高度，画布按网格实际大小等比缩放。 */
+  flex: 1 1 0;
   min-block-size: 144px;
-  container-type: size;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: 36px minmax(0, 1fr) 36px;
   align-items: safe center;
   justify-items: center;
@@ -74,9 +74,8 @@
 .mc-stage::-webkit-scrollbar { display: none; }
 .mc-stage canvas:not([hidden]) {
   display: block;
-  inline-size: min(100%, 360px);
-  inline-size: min(100%, 75cqh, 640px);
-  block-size: auto;
+  max-inline-size: min(100%, 640px);
+  max-block-size: 100%;
   aspect-ratio: 3 / 4;
   border-radius: 5px;
   box-shadow: 0 2px 5px rgb(15 23 42 / 12%), 0 10px 26px -10px rgb(15 23 42 / 28%);
