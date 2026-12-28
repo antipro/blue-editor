@@ -28,7 +28,7 @@ test('四组功能、双端按键、样书与公式都在 HTML 中',()=>{
   assert.equal(doc.querySelector('#manual').previousElementSibling.textContent,`完整手册 · v${version}`);
   assert.equal(doc.querySelectorAll('.shelf').length,4);
   assert.deepEqual(ids('tr[data-group]','id'),Object.keys(SHORTCUTS).map(key=>'key-'+key));
-  for (const name of ['windows','mac']) assert.equal(doc.querySelectorAll(`td[data-platform=${name}]`).length,44);
+  for (const name of ['windows','mac']) assert.equal(doc.querySelectorAll(`td[data-platform=${name}]`).length,Object.keys(SHORTCUTS).length);
   assert.equal(doc.querySelectorAll('math').length,4);
   assert.equal(doc.querySelectorAll('#book section').length,3);
   assert.match(doc.querySelector('#book').textContent,/石桥边/);

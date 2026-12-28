@@ -125,6 +125,7 @@
 <tr id="key-paragraph" data-search data-group="write"><th scope="row">转为正文段落 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Alt+0</kbd></td><td data-platform="mac"><kbd>⌘+Option+0</kbd></td></tr>
 <tr id="key-back" data-search data-group="write"><th scope="row">降低标题级别 <small>标题开头</small></th><td data-platform="windows"><kbd>Backspace</kbd></td><td data-platform="mac"><kbd>Backspace</kbd></td></tr>
 <tr id="key-paste" data-search data-group="write"><th scope="row">粘贴 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+V</kbd></td><td data-platform="mac"><kbd>⌘+V</kbd></td></tr>
+<tr id="key-pastePlain" data-search data-group="write"><th scope="row">粘贴为纯文本 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Shift+V</kbd></td><td data-platform="mac"><kbd>⌘+Shift+V</kbd></td></tr>
 <tr id="key-undo" data-search data-group="write"><th scope="row">撤销 <small>编辑区</small></th><td data-platform="windows"><kbd>Ctrl+Z</kbd></td><td data-platform="mac"><kbd>⌘+Z</kbd></td></tr>
 <tr id="key-open" data-search data-group="efficiency"><th scope="row">打开文件 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+O</kbd></td><td data-platform="mac"><kbd>⌘+O</kbd></td></tr>
 <tr id="key-save" data-search data-group="efficiency"><th scope="row">保存 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+S</kbd></td><td data-platform="mac"><kbd>⌘+S</kbd></td></tr>
@@ -139,7 +140,7 @@
 <tr id="key-enter" data-search data-group="focus"><th scope="row">跳转 <small>大纲目录</small></th><td data-platform="windows"><kbd>Enter</kbd></td><td data-platform="mac"><kbd>Enter</kbd></td></tr>
 <tr id="key-up" data-search data-group="focus"><th scope="row">上一项 <small>大纲目录</small></th><td data-platform="windows"><kbd>↑</kbd></td><td data-platform="mac"><kbd>↑</kbd></td></tr>
 <tr id="key-down" data-search data-group="focus"><th scope="row">下一项 <small>大纲目录</small></th><td data-platform="windows"><kbd>↓</kbd></td><td data-platform="mac"><kbd>↓</kbd></td></tr></tbody></table></div></details>
-<details class="volume" open><summary>完整手册 · v1.15.0</summary><section id="manual" tabindex="-1"><p data-search="" id="part-1">Blue Editor 是一款装在本机的所见即所得 Markdown 写作工具：写完能复制到公众号、知乎，也能导出长图、Word、EPUB 电子书、HTML 和 PDF。多平台复制和 Word、PDF、HTML 导出使用独立排版，发布前请看预览。EPUB 电子书可以离线阅读，排版会跟随阅读器的字体、字号和配色设置。</p>
+<details class="volume" open><summary>完整手册 · v1.15.1</summary><section id="manual" tabindex="-1"><p data-search="" id="part-1">Blue Editor 是一款装在本机的所见即所得 Markdown 写作工具：写完能复制到公众号、知乎，也能导出长图、Word、EPUB 电子书、HTML 和 PDF。多平台复制和 Word、PDF、HTML 导出使用独立排版，发布前请看预览。EPUB 电子书可以离线阅读，排版会跟随阅读器的字体、字号和配色设置。</p>
 <p data-search="" id="part-2">怎么读这份手册？</p>
 <ul>
 <li data-search="" id="part-3">第一次用，从<a href="#1-第一次打开写完并保存一篇文章">第 1 章</a>开始，几分钟就能写完第一篇。</li>
@@ -175,7 +176,7 @@
 <li data-search="" id="part-24">列表与删除线：<code>Ctrl+Shift+7</code> 切换有序列表，<code>Ctrl+Shift+8</code> 切换无序列表，<code>Ctrl+Shift+9</code> 切换任务清单；<code>Ctrl+Shift+S</code> 在正文里是切换删除线，光标不在正文里或切到源码模式后，同一个快捷键是「另存为」。macOS 用 <code>⌘+Shift+7</code> / <code>⌘+Shift+8</code> / <code>⌘+Shift+9</code> / <code>⌘+Shift+S</code>。</li>
 <li data-search="" id="part-25">标题：按 <code>Ctrl+Alt+1～6</code>（macOS 为 <code>⌘+Option+1～6</code>）把当前段落设为对应级别，按 <code>Ctrl+Alt+0</code>（macOS 为 <code>⌘+Option+0</code>）转为普通正文段落。光标在标题最开头按 <code>Backspace</code>，会按 H6→H5→…→H1→正文逐级退回，而不是并进上一段；每退一级单独记一步撤销。光标在中间时，退格照常删字。</li>
 <li data-search="" id="part-26">表格：输入 <code>/table</code> 插入 3×3 表格。点进单元格，上方会出现悬浮条，可加上下行、加左右列、删行、删列；点「删表」需再点一次确认。</li>
-<li data-search="" id="part-27">图片：截图复制后直接粘贴到正文；也可以把图片文件直接拖进编辑区（仅限编辑区收到的图片文件，从系统资源管理器或访达直接把图片拖进窗口仍不支持，请先复制再粘贴）。超过 180 KiB 的普通图片会在本地保存和上传前尝试压缩成 WebP（最宽 1920 像素），压缩后更大或转换失败就保留原图；小图和 GIF、SVG 保持原样。点中图片后拖右下角小手柄可调宽到 80～760 像素。已保存的文档，图片放在同目录的 <code>文档名.assets</code> 文件夹；未命名文档里粘贴仅允许内嵌 PNG、JPEG、GIF、WebP，首次保存后这些图片不会自动搬进 <code>.assets</code> 文件夹。</li>
+<li data-search="" id="part-27">粘贴与图片：从 AI 对话框的复制按钮、记事本、终端或代码编辑器复制 Markdown 贴进正文，会自动排成标题、加粗、行内代码、列表、任务清单、表格、公式、引用和代码块；在代码块、行内代码里，或按 <code>Ctrl/⌘+Shift+V</code> 贴纯文本时保持原样，从网页复制的富文本和单条网址粘贴不受影响。截图复制后直接粘贴到正文，也可以直接从文件夹把图片拖进窗口插入正文。超过 180 KiB 的普通图片会在本地保存和上传前尝试压缩成 WebP（最宽 1920 像素），压缩后更大或转换失败就保留原图；小图和 GIF、SVG 保持原样。点中图片后拖右下角小手柄可调宽到 80～760 像素。已保存的文档，图片放在同目录的 <code>文档名.assets</code> 文件夹；未命名文档里粘贴仅允许内嵌 PNG、JPEG、GIF、WebP，首次保存后这些图片不会自动搬进 <code>.assets</code> 文件夹。</li>
 <li data-search="" id="part-28">徽章横排与居中：同一段里连续放两张或更多小图（纯 Markdown 图片语法，中间只隔一个换行也算），会自动排成一行；想居中，用 <code>&lt;div align=&quot;center&quot;&gt;</code> 和 <code>&lt;/div&gt;</code> 包起来即可。横排行里的小图默认限高 28 像素并保持原始比例，标准小徽章不会被放大；正文里的大图仍独占一行。</li>
 <li data-search="" id="part-29">数学公式：行内写 <code>$...$</code>，独立公式写 <code>$$...$$</code>，也支持 <code>\(...\)</code> 和 <code>\[...\]</code>。点击公式可原地修改，<code>Ctrl+Enter</code>（macOS <code>⌘+Enter</code>）保存，Esc 取消。</li>
 <li data-search="" id="part-30">提示框：输入 <code>/callout</code> 插入提示框，点左上角标题，会在「说明 / 提示 / 注意 / 重点」四种类型间切换；也可以直接写 <code>&gt; [!TIP]</code>。</li>
@@ -247,7 +248,7 @@
 <ul>
 <li data-search="" id="part-56">编辑与保存：「单回车直接换行」和「自动保存」默认开启：按一次回车就换行，停笔 2 秒自动保存，未命名文档只留草稿。</li>
 <li data-search="" id="part-57">启动与关闭：Windows 桌面可选双击 <code>.md</code> 时「在现有窗口新标签页打开」或「在新窗口打开」（macOS 不显示）；还可开启「启动时恢复上次会话」「启动时默认进入沉浸模式」「关闭最后一个标签页时直接退出应用」（默认关闭）。</li>
-<li data-search="" id="part-58">图片保存：选「按文档分开」（默认，每篇文档一个 <code>文档名.assets</code> 文件夹）或「同目录共用」（默认文件夹名 <code>assets</code>，可改）。只对新插入的图片生效，不影响已有图片。下方折叠区「本机图床自动上传（PicGo / PicList）」默认关闭；打开后，已保存文档里新粘贴，或直接拖进编辑区的图片文件，会先按原规则保存到本地并立即显示，再在后台交给本机已启动的 PicGo 或 PicList 上传，成功后把正文里的图片地址换成图床外链，本地副本继续保留。从系统资源管理器或访达直接把图片拖进窗口仍不支持，请先复制再粘贴。端口默认 <code>36677</code>，只连接本机 <code>127.0.0.1</code>；点「测试连接」只会检查本机服务是否有响应，不会触发上传，也不会验证图床账号。输入非法端口时无法开启自动上传，必须填 1024 到 65535 之间的整数；开启和改端口都要等设置保存成功才生效；关闭会立刻停止新的上传，正在上传的图片将继续使用本地地址。未命名文档、源码模式、粘贴 HTML 和已有图片都不会上传。超过 180 KiB 的普通图片会在本地保存和上传前按现有规则先尝试转为 WebP（最宽 1920 像素），压缩失败或更大时保留原图，小图、GIF 和 SVG 保持原样。</li>
+<li data-search="" id="part-58">图片保存：选「按文档分开」（默认，每篇文档一个 <code>文档名.assets</code> 文件夹）或「同目录共用」（默认文件夹名 <code>assets</code>，可改）。只对新插入的图片生效，不影响已有图片。下方折叠区「本机图床自动上传（PicGo / PicList）」默认关闭；打开后，已保存文档里新粘贴，或直接拖进编辑区的图片文件，会先按原规则保存到本地并立即显示，再在后台交给本机已启动的 PicGo 或 PicList 上传，成功后把正文里的图片地址换成图床外链，本地副本继续保留。从文件夹直接把图片拖进窗口即可插入正文。端口默认 <code>36677</code>，只连接本机 <code>127.0.0.1</code>；点「测试连接」只会检查本机服务是否有响应，不会触发上传，也不会验证图床账号。输入非法端口时无法开启自动上传，必须填 1024 到 65535 之间的整数；开启和改端口都要等设置保存成功才生效；关闭会立刻停止新的上传，正在上传的图片将继续使用本地地址。未命名文档、源码模式、粘贴 HTML 和已有图片都不会上传。超过 180 KiB 的普通图片会在本地保存和上传前按现有规则先尝试转为 WebP（最宽 1920 像素），压缩失败或更大时保留原图，小图、GIF 和 SVG 保持原样。</li>
 </ul>
 </li>
 <li data-search="" id="part-59"><strong>更新与关于</strong>：可开关「启动后自动静默检查更新」，点「立即检查更新」手动检查，也能看版本。软件不会主动上传你的文章，文档、设置和主题都在本机；检查更新、加载正文里的网络图片，以及导出 Word、EPUB 或 PDF 时尝试读取网络图片都会联网。</li>
@@ -321,7 +322,7 @@
 <p>这几类命令只在所见即所得视图有效：切到源码模式或在分屏右侧源码里操作时，改标题会提示「请切回左侧正文后再修改标题级别」，引用块会提示「请切回左侧正文后再切换引用块」；光标在表格单元格里时，引用块命令也会提示「表格内暂不支持切换引用块」，先把光标移出表格再试。中文排版在源码模式和大文件下也会被拦下。按 <code>Ctrl+/</code>（macOS <code>⌘+/</code>）切回所见即所得，或点回左侧正文再试。</p>
 </details>
 <details data-search id="faq-15"><summary><strong>15. 文章会上传到哪里？能跨设备同步、自动上传图床吗？</strong></summary>
-<p>软件不会主动上传你的文章：文档、设置、草稿、历史快照和图片默认都在本机，没有账号和云同步。需要图床时，可在「设置 → 写作与文件 → 图片保存」下方展开「本机图床自动上传（PicGo / PicList）」手动开启（默认关闭），开启后只把新粘贴，或直接拖进编辑区的图片文件交给你自己电脑上运行的 PicGo 或 PicList（从系统资源管理器或访达直接拖入图片仍不支持，请先复制再粘贴），由它们按你配置的图床上传，详见<a href="#faq-17">第 17 问</a>。除此之外，检查更新、加载正文里的网络图片，以及导出 Word、EPUB 或 PDF 时尝试读取网络图片都会联网。换设备请按<a href="#7-写错了怎么恢复换电脑怎么备份">第 7 章</a>手动备份。</p>
+<p>软件不会主动上传你的文章：文档、设置、草稿、历史快照和图片默认都在本机，没有账号和云同步。需要图床时，可在「设置 → 写作与文件 → 图片保存」下方展开「本机图床自动上传（PicGo / PicList）」手动开启（默认关闭），开启后只把新粘贴，或直接拖进编辑区的图片文件交给你自己电脑上运行的 PicGo 或 PicList（也可以直接从文件夹拖入图片），由它们按你配置的图床上传，详见<a href="#faq-17">第 17 问</a>。除此之外，检查更新、加载正文里的网络图片，以及导出 Word、EPUB 或 PDF 时尝试读取网络图片都会联网。换设备请按<a href="#7-写错了怎么恢复换电脑怎么备份">第 7 章</a>手动备份。</p>
 </details>
 <details data-search id="faq-16"><summary><strong>16. 我正在写的时候别的软件改了同一个文件，会丢稿吗？会自动弹出对比框吗？</strong></summary>
 <p>不会丢稿。Blue Editor 先只核对文件指纹（内容摘要），发现改了才会处理：当前稿没有未保存改动时，会先把旧正文存进时光机，再安静换成磁盘上的新版本（原稿已属大文件时暂停这次历史备份）；当前稿有未保存改动时，会保留顶部提示并暂停这份文档的自动保存，然后在您正看着这份文档、窗口也在前台且没有输入法组词或弹窗时，自动弹出「外部变更对比」让您选。大文档的例外：从 2 MB（2,000,000 字节）起不做全文对比，只显示顶部横幅和提示，避免卡顿；超过 10 MB 时只提示保留原稿，不载入磁盘版本。同一个磁盘版本只自动弹一次，点「保留当前修改」、按 Esc 或点外面都只关掉对比框，稿子和草稿都还在，顶部横幅也还在；点横幅「忽略」后同一版本不会再打扰，自动保存仍保持暂停，直到您主动保存成功或明确加载磁盘版本。想再看可以点横幅里的「对比差异」，磁盘出现更新的版本才会再自动提醒。对比框里点「加载磁盘版本」前会再核对一次指纹，如果期间磁盘又变了、文件被删除、暂时读不到或您继续打了字，会停下并提示重新对比，不会误载另一版。文件被别的软件删掉时只会提示并暂停自动保存，不会把没有改过的文档标成未保存。</p>
@@ -330,7 +331,7 @@
 <ol>
 <li>先在自己电脑上启动 PicGo（v3.x）或 PicList（v3.x），在客户端里配好图床并确认 HTTP 服务已开启；默认端口是 <code>36677</code>，以客户端日志或设置里实际监听的端口为准。两个客户端同时开着时，心跳测试不能分辨连到的是哪一个，建议只开需要用的那个。</li>
 <li>在 Blue Editor 点「设置 → 写作与文件 → 图片保存」，展开下方「本机图床自动上传（PicGo / PicList）」，打开开关并确认端口，点「测试连接」：提示「连接成功：本机服务有响应，尚未验证图床账号」只代表本机服务在监听，不代表图床账号一定可用，可以粘贴一张测试图试传；提示「没有连上」通常是客户端没启动或端口不对；提示「响应不兼容」说明该端口不是 PicGo / PicList 的服务；提示「超时」请稍后再试。若客户端设置了服务密钥，编辑器不会保存密钥，上传可能会失败并保留本地图片。</li>
-<li>打开一个已经保存过的 <code>.md</code> 文档，在富文本里粘贴，或把图片文件直接拖进编辑区（从系统资源管理器或访达直接拖入图片仍不支持，请先复制再粘贴）：图片会先按现有规则保存到本地并立即显示（超过 180 KiB 的普通图片在本地保存和上传前会先尝试转为 WebP，最宽 1920 像素，压缩失败或更大时保留原图；小图、GIF 和 SVG 保持原样），上传中的图片带虚线框，随后后台逐张上传；成功后正文地址会换成图床外链，本地副本仍然保留，撤销或重做都能正常工作。上传期间可以继续打字、切换文档或关闭窗口，迟到的结果不会写进别的文档。已上传的图片如果被删除、替换或改了地址，就不会再被导出复用。</li>
+<li>打开一个已经保存过的 <code>.md</code> 文档，在富文本里粘贴，或把图片文件直接拖进编辑区（也可以直接从文件夹拖入图片）：图片会先按现有规则保存到本地并立即显示（超过 180 KiB 的普通图片在本地保存和上传前会先尝试转为 WebP，最宽 1920 像素，压缩失败或更大时保留原图；小图、GIF 和 SVG 保持原样），上传中的图片带虚线框，随后后台逐张上传；成功后正文地址会换成图床外链，本地副本仍然保留，撤销或重做都能正常工作。上传期间可以继续打字、切换文档或关闭窗口，迟到的结果不会写进别的文档。已上传的图片如果被删除、替换或改了地址，就不会再被导出复用。</li>
 <li>上传失败、超时、连不上或返回的链接不是正常网页图片时，正文会继续保留本地图片，不会丢图，也不会把失败的图片误换成坏地址；右下角会汇总提示「已上传 X 张，Y 张保留在本地」。如果提示「图床可能已收到未确认的图片，请先查看相册」，表示请求已发出但没等到明确结果，请先到客户端相册确认，避免重复上传。若图片超过上传大小限制、本次上传数量已达上限、图片格式不支持自动上传，或图床服务要求身份验证（需要先在 PicGo / PicList 中完成密钥配置），正文同样会保留本地图片并给出简短的中文说明。</li>
 <li>建议在 PicGo / PicList 里关闭「上传后自动复制链接」，否则每次上传成功可能覆盖您刚复制的内容。上传的图片会保留原始文件，可能带有拍摄信息；外链图片在离线或对方禁止外链时可能无法查看或导出。需要离线交付时，可在发布台选择「使用上传前的本地图片」。Word 与 EPUB 共用本次选择，长图独立选择，关闭发布台后选择失效。有可用的本地副本时必须先明确选择一种图片方式才会导出，这个选项依赖本次打开软件后的上传记录，重开软件、重载文档或改名另存后需要重新上传才会再次出现。</li>
 </ol>
