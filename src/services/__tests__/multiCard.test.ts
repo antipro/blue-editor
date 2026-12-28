@@ -11,6 +11,7 @@ function makeContext() {
     createLinearGradient: () => ({ addColorStop() {} }),
     measureText(text: string) { return { width: Array.from(text).length * Number(this.font.match(/(\d+)px/)![1]) }; },
     fillText: vi.fn(),
+    fillRect: vi.fn(),
     clip: vi.fn(),
   }, { get: (obj, key) => Reflect.get(obj, key) ?? (() => {}) });
 }
@@ -32,6 +33,63 @@ describe('图文卡片排版', () => {
     expect(blocks[4]).toMatchObject({ kind: 'quote', text: '链接 与 文字 ABC' });
     expect(blocks.slice(5, 11).map(b => b.marker)).toEqual(['•', '•', '•', '13.', '☑', '☐']);
     expect(blocks.at(-1)?.kind).toBe('hr');
+  });
+
+  it('Markdown 和 HTML 删除线按片段保留，行内代码按字面显示，图片提示不带删除线', () => {
+    const { blocks } = parseMultiCardMarkdown('~~原价 **99**~~ 现价 49\n<del>甲</del>与<s>乙</s> `~~丙~~`\n\n~~图前![图](a.png)图后~~');
+    expect(blocks[0].text).toBe('原价 99 现价 49 甲与乙 ~~丙~~');
+    expect(blocks[0].strikes?.map(([a, b]) => blocks[0].text.slice(a, b))).toEqual(['原价 99', '甲', '乙']);
+    expect(blocks.slice(1).map(b => b.strikes)).toEqual([[[0, 2]], undefined, [[0, 2]]]);
+    expect(blocks[2].text).toBe('[此处含配图，可在原稿查看]');
+  });
+
+  it.each([
+    ['~~删除线\n继续~~', ['删除线', '继续']],
+    ['<del>第一行\n第二行</del>', ['第一行', '第二行']],
+    ['<s>甲\n乙\n丙</s>', ['甲', '乙', '丙']],
+    ['- ~~甲\n  乙~~', ['甲', '乙']],
+    ['> <del>甲\n> 乙</del>', ['甲', '乙']],
+    ['~~单行~~', ['单行']],
+  ] as const)('源码里的删除线在每行只划掉对应文字 %s', (source, expected) => {
+    const plan = build(`${source} 现价`);
+    const lines = plan.pages[0].lines;
+    expect(lines.map(l => l.text)).toEqual(expected.map((text, i) => i === expected.length - 1 ? `${text} 现价` : text));
+    expect(lines.map(l => l.strikes)).toEqual(expected.map(text => [[0, text.length]]));
+    renderMultiCardPage(document.createElement('canvas'), plan, 0, 'porcelain');
+    expect(ctx.fillRect.mock.calls.filter(([, , , height]) => height === 3))
+      .toEqual(lines.map((line, i) => [line.x, line.y - 11, expected[i].length * 32, 3]));
+  });
+
+  it('段落、列表项和引用之间不串用删除线状态', () => {
+    const { blocks } = parseMultiCardMarkdown('<del>甲\n\n乙\n- <s>丙\n- 丁\n> <del>戊\n>\n> 己');
+    expect(blocks.map(b => b.text)).toEqual(['甲', '乙', '丙', '丁', '戊', '己']);
+    expect(blocks.map(b => !!b.strikes)).toEqual([true, false, true, false, true, false]);
+  });
+
+  it('删除线跨行后按文字位置分段绘制，现价和空白不划线', () => {
+    const plan = build(`前~~${'旧'.repeat(23)}~~ 现价 49`);
+    const [first, second] = plan.pages[0].lines;
+    expect(first.strikes).toEqual([[1, 21]]);
+    expect(second.strikes).toEqual([[0, 3]]);
+    renderMultiCardPage(document.createElement('canvas'), plan, 0, 'porcelain');
+    const strokes = ctx.fillRect.mock.calls.filter(([, , , height]) => height === 3);
+    expect(strokes).toEqual([
+      [first.x + 32, first.y - 11, 20 * 32, 3],
+      [second.x, second.y - 11, 3 * 32, 3],
+    ]);
+  });
+
+  it('封面、手动换行和跨页续排都保留删除线，省略号不划线', () => {
+    const plan = build(`# ~~旧标题~~\n\n~~原价 99<br>${'旧'.repeat(450)}~~ 现价 49`, 'auto', true);
+    const [cover, ...pages] = plan.pages;
+    expect(cover.lines[0].strikes).toEqual([[0, 3]]);
+    expect(cover.lines[1].strikes).toEqual([[0, 5]]);
+    const cut = cover.lines.at(-1)!;
+    expect(cut.text.endsWith('…')).toBe(true);
+    expect(cut.strikes).toEqual([[0, cut.text.length - 1]]);
+    expect(pages.length).toBeGreaterThan(1);
+    const struck = pages.flatMap(p => p.lines.flatMap(l => l.strikes?.map(([a, b]) => l.text.slice(a, b)) ?? []));
+    expect(struck.join('')).toBe('原价 99' + '旧'.repeat(450));
   });
 
   it('M5 行内代码不按强调、图片或标签处理，普通乘法和强制换行保留', () => {

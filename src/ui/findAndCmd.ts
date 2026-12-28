@@ -95,7 +95,7 @@ let findTerm = '';
 let findIdx = -1;
 let foundAt = '';
 const large = () => !!d().isLargeFile?.();
-const version = () => `${d().getActiveTabId?.()}/${d().revision?.()}`;
+const version = () => `${d().getActiveTabId?.()}/${d().revision?.()}/${d().isSourceMode()}`;
 const patternFor = (term: string) => new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
 function findLarge(term: string, step: number, start?: number) {
   const text = $<HTMLTextAreaElement>('source-editor').value;
@@ -194,6 +194,7 @@ export function rebuildFindHits(term: string): void {
   findHits = [];
   findIdx = -1;
   findTerm = term;
+  foundAt = version();
   if (large()) { $('find-count').textContent = ''; return; }
   if (!term) {
     $('find-count').textContent = '0/0';
@@ -220,9 +221,27 @@ export function jumpFind(step: number): void {
   const term = $<HTMLInputElement>('find-input').value;
   if (!term) return;
   if (large()) return findLarge(term, step);
-  if (!findHits.length) rebuildFindHits(term);
+  // 两种编辑视图都在输入时递增版本号，只在用户继续查找时重算位置。
+  const stale = findTerm === term && foundAt !== version();
+  if (stale || findTerm !== term || !findHits.length) rebuildFindHits(term);
   if (!findHits.length) return;
-  findIdx = ((findIdx + step) % findHits.length + findHits.length) % findHits.length;
+  if (stale) {
+    const src = d().isSourceMode() ? $<HTMLTextAreaElement>('source-editor') : null;
+    const selection = src ? null : d().getEditorHost().editor.state.selection;
+    if (step > 0) {
+      const cursor = src ? src.selectionEnd : selection.to;
+      const next = findHits.findIndex(hit => hit.from >= cursor);
+      findIdx = next < 0 ? 0 : next;
+    } else {
+      const cursor = src ? src.selectionStart : selection.from;
+      findIdx = findHits.length - 1;
+      while (findIdx >= 0 && findHits[findIdx].to > cursor) findIdx--;
+      if (findIdx < 0) findIdx = findHits.length - 1;
+    }
+  } else {
+    if (findIdx < 0 && step < 0) findIdx = 0;
+    findIdx = ((findIdx + step) % findHits.length + findHits.length) % findHits.length;
+  }
   const { from, to } = findHits[findIdx];
   showFindMatch({ from, to });
   $('find-count').textContent = `${findIdx + 1}/${findHits.length}`;
@@ -230,7 +249,11 @@ export function jumpFind(step: number): void {
 
 function replaceCurrentHit(): void {
   if (d().blockReviewEdit?.()) return;
-  if (d().prepare?.() === false || (large() && foundAt !== version())) return;
+  if (d().prepare?.() === false) return;
+  if (foundAt !== version()) {
+    if (!large()) jumpFind(1);
+    return;
+  }
   if (findIdx < 0 || findIdx >= findHits.length) return;
   const rep = $<HTMLInputElement>('replace-input').value;
   const hit = findHits[findIdx];

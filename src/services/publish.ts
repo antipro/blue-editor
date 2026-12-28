@@ -219,7 +219,7 @@ function formatPlatformHost(
     host.querySelectorAll('a').forEach((a) => {
       const href = a.getAttribute('href') || '';
       const txt = document.createDocumentFragment();
-      if (a.querySelector('math, .katex, [data-latex]')) {
+      if (a.querySelector('img, math, .katex, [data-latex]')) {
         txt.append(...Array.from(a.childNodes));
       } else {
         const walker = document.createTreeWalker(a, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
@@ -845,15 +845,13 @@ function wordMathParts(element: Element): MathComponent[] {
 
 function wordMath(node: JSONContent) {
   const latex = String(node.attrs?.latex ?? '');
-  if (node.attrs?.delim === 'paren' || node.attrs?.delim === 'bracket') {
-    try {
-      const html = katex.renderToString(latex, {
-        output: 'mathml', displayMode: node.type === 'mathBlock', trust: false, maxSize: 100,
-      });
-      const root = new DOMParser().parseFromString(html, 'text/html').querySelector('semantics')?.firstElementChild;
-      if (root) return new WordMath({ children: wordMathParts(root) });
-    } catch { /* 语法错误或无法完整转换时保留原文。 */ }
-  }
+  try {
+    const html = katex.renderToString(latex, {
+      output: 'mathml', displayMode: node.type === 'mathBlock', trust: false, maxSize: 100,
+    });
+    const root = new DOMParser().parseFromString(html, 'text/html').querySelector('semantics')?.firstElementChild;
+    if (root) return new WordMath({ children: wordMathParts(root) });
+  } catch { /* 语法错误或无法完整转换时保留原文。 */ }
   return new TextRun({ text: latex, italics: true, font: 'Cambria Math' });
 }
 
@@ -1022,7 +1020,7 @@ function wordBlocks(
       );
     } else if (n.type === 'rawHtmlBlock') {
       const raw = n.attrs?.raw || n.attrs?.rawHtml || '';
-      const html = softLineBreaks !== undefined && /^\s*<details\b/i.test(raw)
+      const html = raw.startsWith('---') || (softLineBreaks !== undefined && /^\s*<details\b/i.test(raw))
         ? renderRawHtmlPreview(raw, undefined, softLineBreaks) : raw;
       for (const [index, paragraph] of wordHtmlParagraphs(html).entries()) {
         children.push(new Paragraph({

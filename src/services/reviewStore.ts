@@ -17,6 +17,8 @@ export interface DocumentReviewState {
   annotations: ReviewAnnotation[];
   baselineMarkdown: string | null;
   baselineAt: number | null;
+  /** 同名稿件合并时保留另一份对照原文及其时间。 */
+  otherBaselines?: { baselineMarkdown: string; baselineAt: number }[];
   readOnly: boolean;
 }
 
@@ -24,6 +26,10 @@ export interface ReviewStorageAdapter {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem?(key: string): void;
+  readonly length?: number;
+  key?(index: number): string | null;
+  /** 挂载已打开的标签时，沿用它的只读状态，即使存储暂时不可用。 */
+  readOnlyFor?(docKey: string): boolean | undefined;
 }
 
 const storagePrefix = 'blue_editor_review_v1:';
@@ -31,7 +37,12 @@ const localAdapter: ReviewStorageAdapter = {
   getItem: key => localStorage.getItem(key),
   setItem: (key, value) => localStorage.setItem(key, value),
   removeItem: key => localStorage.removeItem(key),
+  get length() { return localStorage.length; },
+  key: index => localStorage.key(index),
 };
+export function reviewPanelStorage(readOnlyFor: NonNullable<ReviewStorageAdapter['readOnlyFor']>): ReviewStorageAdapter {
+  return { getItem: localAdapter.getItem, setItem: localAdapter.setItem, readOnlyFor };
+}
 const encoder = new TextEncoder();
 // 与大文件模式共用 2 MB 边界。额外给序列化后的引号、换行与批注留出空间。
 const recordLimit = 2_500_000;
@@ -67,8 +78,45 @@ function validAnnotation(a: ReviewAnnotation): boolean {
 function validState(s: DocumentReviewState): boolean {
   return !!s?.docKey && typeof s.readOnly === 'boolean' && Array.isArray(s.annotations)
     && s.annotations.every(validAnnotation) && new Set(s.annotations.map(a => a.id)).size === s.annotations.length
+    && (s.otherBaselines === undefined || (Array.isArray(s.otherBaselines) && s.otherBaselines.every(base =>
+      typeof base?.baselineMarkdown === 'string' && !isLargeReviewText(base.baselineMarkdown) && Number.isFinite(base.baselineAt))))
     && ((s.baselineMarkdown === null && s.baselineAt === null) || (typeof s.baselineMarkdown === 'string'
       && !isLargeReviewText(s.baselineMarkdown) && Number.isFinite(s.baselineAt)));
+}
+
+function parseRecord(raw: string | null, docKey: string): DocumentReviewState | null {
+  if (!raw || reaches(raw, recordLimit)) return null;
+  try {
+    const state: DocumentReviewState = JSON.parse(raw);
+    return state?.docKey === docKey && validState(state) ? state : null;
+  } catch { return null; }
+}
+
+function mergeReviews(source: DocumentReviewState, target: DocumentReviewState): DocumentReviewState {
+  const notes = new Map(target.annotations.map(note => [note.id, note]));
+  for (const note of source.annotations) {
+    const previous = notes.get(note.id);
+    if (!previous || note.updatedAt >= previous.updatedAt) notes.set(note.id, note);
+  }
+  // 正文跟着源文件移动，优先沿用它的对照原文。目标原文另存，不能与另一份时间混用。
+  const merged = { ...target, ...source, docKey: target.docKey, annotations: [...notes.values()],
+    readOnly: source.readOnly || target.readOnly,
+    baselineMarkdown: source.baselineMarkdown ?? target.baselineMarkdown, baselineAt: source.baselineAt ?? target.baselineAt };
+  const others = [...(source.otherBaselines ?? []), ...(target.otherBaselines ?? [])];
+  if (target.baselineMarkdown !== null && target.baselineAt !== null &&
+      (target.baselineMarkdown !== merged.baselineMarkdown || target.baselineAt !== merged.baselineAt)) {
+    others.push({ baselineMarkdown: target.baselineMarkdown, baselineAt: target.baselineAt });
+  }
+  if (others.length) merged.otherBaselines = others;
+  return merged;
+}
+
+function movedRecord(raw: string, source: string, target: string, previous: string | null) {
+  const record = parseRecord(raw, source);
+  if (!record) return null;
+  if (previous === null) return { ...record, docKey: target };
+  const existing = parseRecord(previous, target);
+  return existing && mergeReviews(record, existing);
 }
 
 export function createReviewStore(storage: ReviewStorageAdapter = localAdapter) {
@@ -77,12 +125,12 @@ export function createReviewStore(storage: ReviewStorageAdapter = localAdapter) 
       const docKey = reviewDocKey(path);
       const empty: DocumentReviewState = { docKey, annotations: [], baselineMarkdown: null, baselineAt: null, readOnly: false };
       if (!docKey) return empty;
+      let state = empty;
       try {
-        const raw = storage.getItem(storagePrefix + docKey);
-        if (!raw || reaches(raw, recordLimit)) return empty;
-        const state: DocumentReviewState = JSON.parse(raw);
-        return state?.docKey === docKey && validState(state) ? state : empty;
-      } catch { return empty; }
+        state = parseRecord(storage.getItem(storagePrefix + docKey), docKey) ?? empty;
+      } catch { /* 本机记录暂时不可读，仍须保留标签自身的只读状态。 */ }
+      state.readOnly = storage.readOnlyFor?.(docKey) ?? state.readOnly;
+      return state;
     },
     migrate(from: string, to: string, mode: 'rename' | 'saveAs'): boolean {
       const source = reviewDocKey(from), target = reviewDocKey(to);
@@ -90,16 +138,63 @@ export function createReviewStore(storage: ReviewStorageAdapter = localAdapter) 
       try {
         const raw = storage.getItem(storagePrefix + source);
         if (raw === null) return true;
-        if (reaches(raw, recordLimit)) return false;
-        const record: DocumentReviewState = JSON.parse(raw);
-        if (record.docKey !== source || !validState(record)) return false;
-        if (!this.save({ ...record, docKey: target })) return false;
+        const record = movedRecord(raw, source, target, storage.getItem(storagePrefix + target));
+        if (!record || !this.save(record)) return false;
         if (mode === 'rename') {
           if (!storage.removeItem) return false;
           storage.removeItem(storagePrefix + source);
         }
         return true;
       } catch { return false; }
+    },
+    // 单条损坏或合并后超限时，两边都保留，通知调用方哪些文档仍使用原记录。
+    migrateFolder(from: string, to: string, skipped = new Set<string>()): boolean {
+      if (!from || !to) return false;
+      const source = reviewDocKey(from).replace(/\/+$/, '') + '/';
+      const target = reviewDocKey(to).replace(/\/+$/, '') + '/';
+      if (source === target) return true;
+      if (target.startsWith(source) || source.startsWith(target)) return false;
+      const moves: { oldKey: string; newKey: string; raw: string; next: string; previous: string | null }[] = [];
+      let written = 0, removed = 0;
+      try {
+        if (!storage.key || !storage.removeItem || storage.length === undefined) return false;
+        // 先查完所有记录再写，避免增删键时跳过已关标签的批注。
+        for (let i = 0, count = storage.length; i < count; i++) {
+          const oldKey = storage.key(i);
+          if (!oldKey?.startsWith(storagePrefix + source)) continue;
+          const oldDocKey = oldKey.slice(storagePrefix.length);
+          const docKey = target + oldDocKey.slice(source.length);
+          const newKey = storagePrefix + docKey;
+          const raw = storage.getItem(oldKey), previous = storage.getItem(newKey);
+          const record = raw && movedRecord(raw, oldDocKey, docKey, previous);
+          const next = record && JSON.stringify(record);
+          if (!raw || !next || reaches(next, recordLimit)) {
+            skipped.add(oldDocKey);
+            continue;
+          }
+          moves.push({ oldKey, newKey, raw, next, previous });
+        }
+        // 所有新记录都写好后才删原件。空间不足时撤回这批已写的记录。
+        for (const move of moves) {
+          storage.setItem(move.newKey, move.next);
+          written++;
+        }
+        for (const move of moves) {
+          storage.removeItem(move.oldKey);
+          removed++;
+        }
+        return true;
+      } catch {
+        try {
+          for (let i = 0; i < removed; i++) storage.setItem(moves[i].oldKey, moves[i].raw);
+          for (let i = written - 1; i >= 0; i--) {
+            const { newKey, previous } = moves[i];
+            if (previous === null) storage.removeItem!(newKey);
+            else storage.setItem(newKey, previous);
+          }
+        } catch { /* 本机存储已不可用，交给界面提示迁移失败。 */ }
+        return false;
+      }
     },
     // 失败时保留上一次完整记录。只有写入成功，调用方才应更新已保存的界面状态。
     save(state: DocumentReviewState): boolean {

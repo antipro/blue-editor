@@ -46,6 +46,41 @@ describe('独立保存审阅记录', () => {
     expect(store.save({ ...store.load('副本'), annotations: [] })).toBe(true);
     expect(store.load('A').annotations).toEqual(revised);
   });
+  it('目录改名合并同名稿件，重复 ID 取较新的完整批注，保留两份原文和只读保护', () => {
+    const store = createReviewStore();
+    const shared = note('新版', '新版');
+    const old = { ...shared, comment: '先前的建议', updatedAt: shared.updatedAt - 1 };
+    const source = { ...store.load('D:/Notes/a.md'), annotations: [shared, note('原稿', '原稿')],
+      baselineMarkdown: '原稿', baselineAt: 100 };
+    const target = { ...store.load('D:/Archive/a.md'), annotations: [old, { ...note('目标稿', '目标稿'), detached: true }],
+      baselineMarkdown: '目标稿', baselineAt: 150, readOnly: true };
+    expect(store.save(source)).toBe(true);
+    expect(store.save(target)).toBe(true);
+    expect(store.migrateFolder('D:/NOTES', 'd:/Notes')).toBe(true);
+    expect(store.load(source.docKey)).toEqual(source);
+    expect(store.migrateFolder('D:/Notes', 'd:/archive')).toBe(true);
+    expect(store.load(target.docKey)).toEqual({ ...source, docKey: target.docKey, readOnly: true,
+      annotations: [shared, target.annotations[1], source.annotations[1]],
+      otherBaselines: [{ baselineMarkdown: '目标稿', baselineAt: 150 }] });
+    expect(localStorage.getItem(`blue_editor_review_v1:${source.docKey}`)).toBeNull();
+    localStorage.removeItem(`blue_editor_review_v1:${target.docKey}`);
+  });
+  it('源或目标损坏都只跳过这一对，原始字节不变，其他文档照常迁移', () => {
+    const data = new Map<string, string>();
+    const store = createReviewStore({ getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value),
+      removeItem: key => data.delete(key), get length() { return data.size; }, key: i => [...data.keys()][i] });
+    for (const path of ['/new/bad.md', '/old/conflict.md', '/old/ok.md']) {
+      expect(store.save({ ...store.load(path), annotations: [note('正文', '正文', path)] })).toBe(true);
+    }
+    data.set('blue_editor_review_v1:/old/bad.md', '{');
+    data.set('blue_editor_review_v1:/new/conflict.md', '{"annotations":[]}');
+    const before = new Map(data), skipped = new Set<string>();
+    expect(store.migrateFolder('/old', '/new', skipped)).toBe(true);
+    expect(skipped).toEqual(new Set(['/old/bad.md', '/old/conflict.md']));
+    for (const [key, value] of before) if (!key.endsWith('/ok.md')) expect(data.get(key)).toBe(value);
+    expect(store.load('/new/ok.md').annotations[0].comment).toBe('/old/ok.md');
+    expect(data.has('blue_editor_review_v1:/old/ok.md')).toBe(false);
+  });
   it('工作区内保留子目录，外部或未打开工作区时不泄露绝对路径', () => {
     expect(reviewDisplayPath('D:\\稿件\\章节\\A.md', 'd:/稿件/')).toBe('章节/A.md');
     expect(reviewDisplayPath('/notes2/章节/a.md', '/notes')).toBe('a.md');

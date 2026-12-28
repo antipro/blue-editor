@@ -5,6 +5,7 @@ import { TextSelection } from '@tiptap/pm/state';
 import { findTable, type FindNodeResult } from '@tiptap/pm/tables';
 import { iconSvg, type IconName } from '../utils/icons';
 import { isMac } from '../services/bridge';
+import { plainLeafText } from './extensions';
 
 export class TableToolbarController {
   private el: HTMLElement;
@@ -300,7 +301,7 @@ export class BubbleToolbarController {
         this.hide();
         return;
       }
-      const selected = doc.textBetween(selection.from, selection.to, '\n');
+      const selected = doc.textBetween(selection.from, selection.to, '\n', plainLeafText);
       if (!selected.trim()) {
         this.hide();
         return;

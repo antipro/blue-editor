@@ -1,7 +1,8 @@
 // 斜杠块命令菜单（/）：支持中文、英文、拼音快速检索与全键盘导航
 
 import type { Editor } from '@tiptap/core';
-import { insertMermaid } from './mermaidInsert';
+import { inTableCell, insertMermaid } from './mermaidInsert';
+import { inInlineCode } from './markdownPaste';
 import { iconSvg, type IconName } from '../utils/icons';
 
 interface SlashItem {
@@ -140,7 +141,7 @@ const SLASH_ITEMS: SlashItem[] = [
         .chain()
         .focus()
         .insertContent({
-          type: 'mathBlock',
+          type: inTableCell(ed.state.selection.$from) ? 'mathInline' : 'mathBlock',
           attrs: { latex: 'E = mc^2' },
         })
         .run(),
@@ -194,7 +195,7 @@ export class SlashMenuController {
       return;
     }
     const $pos = selection.$from;
-    if ($pos.parent.type.name !== 'paragraph') {
+    if ($pos.parent.type.name !== 'paragraph' || inInlineCode(state)) {
       this.close();
       return;
     }

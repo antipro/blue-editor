@@ -50,6 +50,54 @@ it('括号公式在分屏、网页、打印、三平台与 Word 中保留数学�
   expect(doc.getElementsByTagName('m:oMath')[1].textContent).toBe('e∼πθ(e∣s)');
 });
 
+it('Word 把美元符号公式写成原生公式，价格、转义美元符号和代码保留原文', async () => {
+  const markdown = [
+    '花费 $5 和 $10，区间 $10-$20，行内 $x^2$。还有 $2^3$4。',
+    '$$a+b$$',
+    '$$\n\\frac{1}{2}\n$$',
+    '行内代码 `$y^3$` 与转义 \\$z\\$',
+    '```text\n$$c+d$$\n$u$\n```',
+  ].join('\n\n');
+  const xml = strFromU8(unzipSync(await exportDocxBytes(markdown))['word/document.xml']);
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const formulas = [...doc.getElementsByTagName('m:oMath')];
+  expect(formulas.map(eq => eq.textContent)).toEqual(['x2', 'a+b', '12']);
+  expect(formulas[0].getElementsByTagName('m:sSup')).toHaveLength(1);
+  expect(formulas[2].getElementsByTagName('m:f')).toHaveLength(1);
+  const text = [...doc.getElementsByTagName('w:t')].map(run => run.textContent).join('');
+  for (const value of ['花费 $5 和 $10', '$10-$20', '$2^3$4', '$y^3$', '$z$', '$$c+d$$', '$u$']) expect(text).toContain(value);
+  expect(text).not.toContain('x^2');
+});
+
+it('Word 仅把价格后面的公式写进 OMML，正文保留完整价格', async () => {
+  const cases = [
+    ['$10-$20（含税），另有$x^2$', '$10-$20（含税），另有', 'x2', true],
+    ['$10-$20 (incl. tax)，另有$x^2$', '$10-$20 (incl. tax)，另有', 'x2', true],
+    ['$10-$20，另有$x^2$', '$10-$20，另有', 'x2', true],
+    ['共有$5!$种排列', '共有种排列', '5!', false],
+    ['花费 $5 和 $10 计算 $a+b$', '花费 $5 和 $10 计算 ', 'a+b', false],
+    ['$2 xy$', '', '2xy', false],
+    ['$2 x + 1$', '', '2x+1', false],
+    ['$3.14 r^2$', '', '3.14r2', true],
+    ['$2 \\times 3$', '', '2×3', false],
+    ['$1+1=2$', '', '1+1=2', false],
+    ['$$a+b$$', '', 'a+b', false],
+    ['\\(x^2\\)', '', 'x2', true],
+  ] as const;
+  const source = cases.map(([markdown]) => markdown).join('\n\n');
+  const xml = strFromU8(unzipSync(await exportDocxBytes(source))['word/document.xml']);
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const paragraphs = [...doc.getElementsByTagName('w:p')];
+  expect(paragraphs).toHaveLength(cases.length);
+  cases.forEach(([markdown, text, formula, hasExponent], i) => {
+    const paragraph = paragraphs[i];
+    expect([...paragraph.getElementsByTagName('w:t')].map(t => t.textContent).join(''), markdown).toBe(text);
+    const equations = [...paragraph.getElementsByTagName('m:oMath')];
+    expect(equations.map(m => m.textContent), markdown).toEqual([formula]);
+    expect(equations[0].getElementsByTagName('m:sSup'), markdown).toHaveLength(hasExponent ? 1 : 0);
+  });
+});
+
 it('Word 原生公式区分数学字母、粗体和正体', async () => {
   const md = String.raw`\(\mathbb{R}=R\) \(\mathbf{v}=v\) \(\mathrm{x}=x\) \(\mathcal{R}\mathfrak{R}\mathsf{R}\mathtt{R}\)`;
   const xml = strFromU8(unzipSync(await exportDocxBytes(md))['word/document.xml']);
@@ -71,6 +119,24 @@ describe('buildPlatformHtml', () => {
     expect(body.querySelector('h3 + p')?.textContent).toBe('[1] https://example.com/<em>x</em>');
     expect(body.querySelector('em')).toBeNull();
   });
+
+  it.each(['![徽章](https://img.example/a.png "图注")', '前**文**![徽章](https://img.example/a.png "图注")后文'])
+    ('公众号把外链改成脚注时完整保留图文顺序和图片属性 %s', content => {
+      const result = buildPlatformHtml(`[${content}](https://example.com/page)`, 'wechat', 'blue');
+      const body = new DOMParser().parseFromString(result.html, 'text/html').body;
+      expect(result.remoteImgCount).toBe(1);
+      expect(result.refCount).toBe(1);
+      expect(body.querySelector('a')).toBeNull();
+      const img = body.querySelector('img')!;
+      expect(img.getAttribute('src')).toBe('https://img.example/a.png');
+      expect(img.alt).toBe('徽章');
+      expect(img.title).toBe('图注');
+      expect(img.style.maxWidth).toBe('100%');
+      expect(img.style.height).toBe('auto');
+      img.replaceWith('【图】');
+      expect(body.querySelector('p')?.textContent).toBe(content.startsWith('!') ? '【图】[1]' : '前文【图】后文[1]');
+      expect(body.querySelector('h3 + p')?.textContent).toBe('[1] https://example.com/page');
+    });
 
   it('公众号去掉外链时保留分数结构和脚注', () => {
     const { html } = buildPlatformHtml(String.raw`[\(\frac{a}{b}\)](https://example.com)`, 'wechat', 'blue');

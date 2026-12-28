@@ -13,7 +13,8 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import { AllSelection, TextSelection } from '@tiptap/pm/state';
 import { createBlueEditor } from './editor/createEditor';
 import { initReviewPanel } from './ui/reviewPanel';
-import { createReviewStore, reviewDisplayPath } from './services/reviewStore';
+import { createReviewStore, reviewDisplayPath, reviewDocKey, reviewPanelStorage } from './services/reviewStore';
+import { base64ToBytes } from './services/exportImageAssets';
 import { lowlight, refreshLineBreakDisplay } from './editor/extensions';
 import {
   bridge,
@@ -80,7 +81,7 @@ import {
   setWorkspaceDir,
   startInlineTreeRename,
   syncWorkspaceEmptyState,
-  type FileTreeDeps,
+  type FileTreeDeps, type FolderReviewMigration,
 } from './ui/fileTree';
 import {
   bindFindAndCmdEvents,
@@ -284,9 +285,12 @@ type DocTab = SyncTab & {
   fileBusy?: boolean;
   writing?: boolean;
   reviewLocked?: boolean;
+  reviewFallbackKey?: string;
+  reviewLockPending?: { failed: boolean };
   reviewExternal?: boolean;
   draftId?: string;
-  draftQueue?: Promise<void>;
+  draftQueue?: Promise<boolean>;
+  queuedDraftRevision?: number;
   /** 仅当前标签页使用的源码视图（复杂文档选择源码打开；不等于大文件模式，不关自动保存） */
   viewMode?: 'source' | 'rich';
   /** 复杂文档打开方式只询问一次：source / rich */
@@ -303,7 +307,7 @@ let closingTab: DocTab | null = null;
 /** 正在关闭中的标签 id 集合：标签或窗口进入关闭态后，阻止并发中的本地保存把新凭据送入上传队列 */
 const closingTabIds = new Set<string>();
 let fileChanges = 0;
-const draftWrites = new Set<Promise<void>>();
+const draftWrites = new Set<Promise<boolean>>();
 let activeTabId = '';
 /** 最近一次成功挂载到编辑器的标签：自动冲突对比只对已挂载的活动页弹出 */
 let mountedTab: DocTab | null = null;
@@ -576,6 +580,193 @@ const blueEd = createBlueEditor({
   onOpenLink: (href) => void handleOpenLink(href),
   onToast: message => showToast(errorText(message)),
 });
+
+function hasJpegFrame(bytes: Uint8Array, view: DataView): boolean {
+  const end = bytes.length;
+  if (end < 16 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[end - 2] !== 0xff || bytes[end - 1] !== 0xd9) return false;
+  let frame = false, scan = false;
+  for (let pos = 2; pos < end;) {
+    if (bytes[pos++] !== 0xff) return false;
+    while (bytes[pos] === 0xff) pos++;
+    const marker = bytes[pos++];
+    if (marker === 0xd9) return scan && pos === end;
+    if (marker === 0x01) continue;
+    if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8) || pos + 2 > end) return false;
+    const size = view.getUint16(pos);
+    if (size < 2 || pos + size > end) return false;
+    // 跳过应用数据和量化表等段，不能把段内嵌的缩略图误当作主图。
+    if (marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (size < 11 || size !== 8 + 3 * bytes[pos + 7] || !view.getUint16(pos + 3) || !view.getUint16(pos + 5)) return false;
+      frame = true;
+    }
+    if (marker !== 0xda) { pos += size; continue; }
+    if (!frame || size < 8 || size !== 6 + 2 * bytes[pos + 2]) return false;
+    pos += size;
+    // 扫描数据中的 FF 00 和重启标记属于当前扫描，渐进式 JPEG 还可能有后续扫描。
+    const start = pos;
+    for (;;) {
+      pos = bytes.indexOf(0xff, pos);
+      if (pos < 0) return false;
+      const next = bytes[pos + 1];
+      if (next !== 0 && !(next >= 0xd0 && next <= 0xd7)) break;
+      pos += 2;
+    }
+    if (pos === start) return false;
+    scan = true;
+  }
+  return false;
+}
+
+function hasGifFrame(bytes: Uint8Array, view: DataView): boolean {
+  if (bytes.length < 14 || !view.getUint16(6, true) || !view.getUint16(8, true) || bytes.at(-1) !== 0x3b) return false;
+  const paletteSize = (flags: number) => flags & 0x80 ? 3 * (2 << (flags & 7)) : 0;
+  let frame = false;
+  for (let pos = 13 + paletteSize(bytes[10]); pos < bytes.length;) {
+    const block = bytes[pos++];
+    if (block === 0x3b) return frame && pos === bytes.length;
+    if (block === 0x21) pos++; // 扩展标签
+    else if (block === 0x2c) {
+      if (pos + 9 > bytes.length || !view.getUint16(pos + 4, true) || !view.getUint16(pos + 6, true)) return false;
+      pos += 9 + paletteSize(bytes[pos + 8]);
+      const codeSize = bytes[pos++];
+      if (codeSize < 2 || codeSize > 8 || !bytes[pos]) return false;
+      frame = true;
+    } else return false;
+    while (bytes[pos]) pos += 1 + bytes[pos];
+    pos++; // 子块链以零长度结束
+  }
+  return false;
+}
+
+function validImageStructure(mime: string, bytes: Uint8Array): boolean {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const length = bytes.length;
+  const ascii = (text: string, offset = 0) => {
+    for (let i = 0; i < text.length; i++) if (bytes[offset + i] !== text.charCodeAt(i)) return false;
+    return true;
+  };
+  switch (mime.toLowerCase()) {
+    case 'image/png': {
+      if (length < 33 || !ascii('\x89PNG\r\n\x1a\n') || view.getUint32(8) !== 13 || !ascii('IHDR', 12)
+        || view.getInt32(16) <= 0 || view.getInt32(20) <= 0) return false;
+      let data = false;
+      for (let pos = 33; pos + 12 <= length;) {
+        const size = view.getUint32(pos), next = pos + 12 + size;
+        if (next > length || ascii('IHDR', pos + 4)) return false;
+        if (ascii('IDAT', pos + 4) && size) data = true;
+        if (ascii('IEND', pos + 4)) return data && !size && next === length && view.getUint32(pos + 8) === 0xae426082;
+        pos = next;
+      }
+      return false;
+    }
+    case 'image/jpeg': case 'image/jpg': return hasJpegFrame(bytes, view);
+    case 'image/gif': return (ascii('GIF87a') || ascii('GIF89a')) && hasGifFrame(bytes, view);
+    case 'image/webp': {
+      if (length < 20 || !ascii('RIFF') || !ascii('WEBP', 8)) return false;
+      const end = 8 + view.getUint32(4, true);
+      if (end < 20 || end > length || !(ascii('VP8 ', 12) || ascii('VP8L', 12) || ascii('VP8X', 12))) return false;
+      // VP8X 只含画布信息。静态图和动画帧都要有真正的图像块。
+      function chunks(pos: number, limit: number, inFrame: boolean): boolean {
+        let image = false;
+        while (pos < limit) {
+          if (pos + 8 > limit) return false;
+          const size = view.getUint32(pos + 4, true), data = pos + 8, next = data + size + (size & 1);
+          if (next > limit) return false;
+          if (ascii('VP8 ', pos)) {
+            if (size <= 10 || !ascii('\x9d\x01\x2a', data + 3) || !(view.getUint16(data + 6, true) & 0x3fff)
+              || !(view.getUint16(data + 8, true) & 0x3fff)) return false;
+            image = true;
+          } else if (ascii('VP8L', pos)) {
+            if (size <= 5 || bytes[data] !== 0x2f || bytes[data + 4] & 0xe0) return false;
+            image = true;
+          } else if (ascii('VP8X', pos)) {
+            if (pos !== 12 || size !== 10) return false;
+          } else if (ascii('ANMF', pos)) {
+            if (inFrame || size <= 16 || !chunks(data + 16, data + size, true)) return false;
+            image = true;
+          }
+          pos = next;
+        }
+        return image;
+      }
+      return chunks(12, end, false);
+    }
+    case 'image/bmp': {
+      if (length < 26 || !ascii('BM')) return false;
+      const size = view.getUint32(2, true), offset = view.getUint32(10, true), header = view.getUint32(14, true);
+      if (size > length || offset >= size || offset < 14 + header) return false;
+      if (header === 12) return view.getUint16(18, true) > 0 && view.getUint16(20, true) > 0;
+      return header >= 40 && view.getInt32(18, true) > 0 && view.getInt32(22, true) !== 0;
+    }
+    case 'image/x-icon': case 'image/ico': case 'image/vnd.microsoft.icon': {
+      if (length < 22 || !ascii('\0\0\x01\0')) return false;
+      const count = view.getUint16(4, true), end = 6 + 16 * count;
+      if (!count || end > length) return false;
+      for (let pos = 6; pos < end; pos += 16) {
+        const size = view.getUint32(pos + 8, true), offset = view.getUint32(pos + 12, true);
+        if (!size || offset < end || offset + size > length) return false;
+      }
+      return true;
+    }
+    case 'image/avif': case 'image/heic': case 'image/heif': {
+      if (length < 16 || !ascii('ftyp', 4)) return false;
+      const size = view.getUint32(0);
+      if (size < 16 || size > length || size % 4) return false;
+      const brands = ['avif', 'avis', 'heic', 'heix', 'mif1', 'msf1'];
+      // 第 12 字节处是次版本号，兼容品牌从第 16 字节开始。
+      for (let pos = 8; pos < size; pos += 4) {
+        if (pos !== 12 && brands.some(brand => ascii(brand, pos))) return true;
+      }
+      return false;
+    }
+    case 'image/svg+xml': {
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+        if (!/^(?:<\?xml\s|<!--|<svg(?=[\s/>]))/.test(text) || text.includes('<!DOCTYPE')) return false;
+        const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+        return doc.documentElement.tagName === 'svg' && !doc.querySelector('parsererror');
+      } catch { return false; }
+    }
+    default: return false;
+  }
+}
+
+async function insertDroppedImages(paths: string[]): Promise<void> {
+  const tab = getActiveTab(), epoch = loadEpoch;
+  const blocked = () => {
+    if (!tab || tab !== getActiveTab() || tab !== mountedTab || epoch !== loadEpoch) return '当前文档已切换，请重新拖入图片';
+    if (tab.reviewLocked) return '请先退出审阅锁定再拖入图片';
+    if (tab.largeFileMode) return '大文件模式下暂时无法插入图片';
+    if (usesSource(tab) || rightOnly) return '请切回富文本视图再拖入图片';
+    if (isClosingWindow || closingTab || tab.fileBusy || restoringDrafts || isComposing() || hasOpenDialog() || hasPendingHtml(tab)) {
+      return '请先完成当前操作再拖入图片';
+    }
+  };
+  const reason = blocked();
+  if (reason) return showToast(reason);
+  const files: File[] = [];
+  let failed = 0, large = 0, invalid = 0;
+  for (const path of paths) {
+    try {
+      const { mime, base64 } = await bridge.readImageBase64(path);
+      const bytes = base64ToBytes(base64);
+      if (!validImageStructure(mime, bytes)) invalid++;
+      else files.push(new File([bytes.buffer as ArrayBuffer], basename(path), { type: mime }));
+    } catch (err) {
+      if (errorCode(err) === 'TOO_LARGE') large++;
+      else failed++;
+    }
+    // 读取期间可能已切换标签或锁定审阅，不能把图片插进另一篇文章。
+    const changed = blocked();
+    if (changed) return showToast(changed);
+  }
+  const notes: string[] = [];
+  if (large) notes.push(`已跳过 ${large} 张超过 10 MB 的图片`);
+  if (invalid) notes.push(`有 ${invalid} 张图片文件已损坏或格式不支持，已跳过`);
+  if (failed) notes.push(`${failed} 张图片未能读取`);
+  if (files.length && !blueEd.insertImageFiles(files)) notes.push('图片未能插入，请重试');
+  if (notes.length) showToast(notes.join('；'));
+}
 
 imageUploadCtrl = createImageUploadController({
   registry: imageUploadRegistry,
@@ -1000,7 +1191,7 @@ function bindStage() {
 }
 
 // 批注按文件路径保存；未命名稿只在本标签内共享审阅记录。
-const reviewKey = (tab: DocTab) => tab.path || `untitled:${tab.id}`;
+const reviewKey = (tab: DocTab) => tab.reviewFallbackKey ?? tab.path ?? `untitled:${tab.id}`;
 const reviewButton = $<HTMLButtonElement>('btn-review');
 const reviewTip = '正在只读审阅，点顶栏小锁即可恢复编辑';
 function blockReviewEdit() {
@@ -1025,20 +1216,25 @@ function openReview() {
   }
   setReviewRail(true);
 }
+function currentReviewText() {
+  const tab = getActiveTab();
+  if (!tab || tab !== mountedTab || tab === closingTab || isClosingWindow) return null;
+  if (tab.saveQueue || tab.fileBusy || isMathPopoverOpen()) { showToast('请先完成当前操作'); return null; }
+  if (!prepareDocument() || tab !== mountedTab) return null;
+  return getCurrentMarkdown();
+}
 const reviewPanel = initReviewPanel({
   panelHost: $('review-host'), bannerHost: $('review-banner-host'), overlayHost: $('review-overlays'),
   getView: () => mountedTab && !usesSource() ? blueEd.editor.view : null,
+  storage: reviewPanelStorage(key => {
+    const tab = getActiveTab();
+    if (tab && tab === mountedTab && reviewDocKey(reviewKey(tab)) === key) return tab.reviewLocked;
+  }),
   onToast: showToast, onOpenPanel: openReview,
   onCount: size => {
     for (const label of document.querySelectorAll('[data-review-count]')) label.textContent = size ? ` · ${size}` : '';
   },
-  currentText: () => {
-    const tab = getActiveTab();
-    if (!tab || tab !== mountedTab || tab === closingTab || isClosingWindow) return null;
-    if (tab.saveQueue || tab.fileBusy || isMathPopoverOpen()) { showToast('请先完成当前操作'); return null; }
-    if (!prepareDocument() || tab !== mountedTab) return null;
-    return getCurrentMarkdown();
-  },
+  currentText: currentReviewText,
   jumpSource: (start, end) => {
     if (!usesSource()) return false;
     selectSourceRange(start, end, primarySource);
@@ -1052,9 +1248,9 @@ const reviewPanel = initReviewPanel({
     const tab = getActiveTab();
     if (!tab || tab !== mountedTab) return;
     const wasLocked = tab.reviewLocked;
+    if (locked && !wasLocked) tab.content = getCurrentMarkdown();
     tab.reviewLocked = locked;
     if (locked) {
-      if (!wasLocked) tab.content = getCurrentMarkdown();
       stopAuto(tab);
       stopDraftTimers(tab);
       if (!wasLocked) {
@@ -1074,8 +1270,53 @@ const reviewPanel = initReviewPanel({
 });
 function toggleReview() {
   if (reviewButton.disabled) return;
-  const lock = !getActiveTab()?.reviewLocked;
-  if (reviewPanel.setReadOnly(lock) && lock) showToast(usesSource() ? '原稿已锁定，切回排版正文即可写批注' : '原稿已锁定，选中文字即可写批注');
+  if (getActiveTab()?.reviewLocked) reviewPanel.setReadOnly(false);
+  else void enterReview();
+}
+
+async function enterReview(afterLock?: () => void) {
+  const tab = getActiveTab(), epoch = loadEpoch;
+  if (!tab || tab.reviewLocked || tab.reviewLockPending || reviewButton.disabled) return;
+  const request = { failed: false };
+  tab.reviewLockPending = request;
+  const current = () => !request.failed && tab === getActiveTab() && tab === mountedTab && epoch === loadEpoch && !tab.reviewLocked && !reviewButton.disabled;
+  try {
+    // 先检查正在写的任务本身是否成功，不能用后一次排队的结果掩盖前一次失败。
+    let savedRevision: number | undefined;
+    while (current()) {
+      if (tab.saveQueue) {
+        if (!await tab.saveQueue) {
+          // 本次锁定没有成功，保留未保存状态，给原稿一次正常的自动保存机会。
+          if (tab.dirty) tab.autoFailed = false;
+          return;
+        }
+        continue;
+      }
+      if (tab.draftQueue && draftWrites.has(tab.draftQueue)) {
+        // 等待旧稿期间，停笔计时器可能已把新稿排到了队尾。
+        savedRevision = tab.queuedDraftRevision;
+        if (!await tab.draftQueue) return;
+        continue;
+      }
+      const content = currentReviewText();
+      if (content === null || !current()) return;
+      if (!tab.dirty || savedRevision === tab.editRevision) break;
+      tab.content = content;
+      savedRevision = tab.editRevision;
+      if (!await saveDraftNow(tab)) return;
+    }
+    if (!current() || !reviewPanel.setReadOnly(true)) return;
+    if (afterLock) afterLock();
+    else showToast(usesSource() ? '原稿已锁定，切回排版正文即可写批注' : '原稿已锁定，选中文字即可写批注');
+  } catch (err) {
+    showToast(`未能进入只读审阅，请先保存正文。${errorText(err)}`);
+  } finally {
+    tab.reviewLockPending = undefined;
+    if (tabs.includes(tab) && !tab.reviewLocked && tab.dirty) {
+      if (!draftTimers.has(tab.id)) scheduleDraftSave(tab);
+      if (tab.autoTimer === undefined) scheduleAuto(tab);
+    }
+  }
 }
 function mountReview(tab: DocTab, text: string) {
   reviewButton.disabled = false;
@@ -1090,15 +1331,21 @@ function resumeReview(token = activationSeq) {
   if (token !== activationSeq || !reviewPanel.suspended || !mountedTab || mountedTab !== getActiveTab() || mountedTab === closingTab) return;
   mountReview(mountedTab, getCurrentMarkdown());
 }
+const reviewMigrationWarning = '批注未能随文件迁移，原记录仍保留在本机';
 // 改名移动记录，另存为保留原稿与副本各自的记录。
-function migrateReview(from: string, to: string, mode: 'rename' | 'saveAs') {
-  const migrated = createReviewStore().migrate(from, to, mode);
-  if (!migrated) showToast('批注未能随文件迁移，原记录仍保留在本机');
-  return migrated;
-}
 function reviewPathChanged(tab: DocTab, previous: string | null, mode: 'rename' | 'saveAs') {
-  migrateReview(previous || `untitled:${tab.id}`, reviewKey(tab), mode);
+  const from = tab.reviewFallbackKey ?? previous ?? `untitled:${tab.id}`;
+  const to = tab.path ?? `untitled:${tab.id}`;
+  const migrated = createReviewStore().migrate(from, to, mode);
+  // 改名失败时原记录仍属于这篇稿子。另存为后原记录归原稿，副本必须改用自己的键。
+  if (!migrated && mode === 'rename') {
+    tab.reviewFallbackKey = from;
+    return false;
+  }
+  tab.reviewFallbackKey = undefined;
+  if (mode === 'saveAs') tab.reviewExternal = false;
   if (tab === mountedTab && tab === getActiveTab()) mountReview(tab, getCurrentMarkdown());
+  return migrated;
 }
 
 // 非编辑态下浏览器可能只更新原生选区，复制和导出统一从当前文档树读取。
@@ -1274,7 +1521,11 @@ initFileTree({
   showConfirmDialog,
   retainWatch,
   releaseWatch,
-  onUnopenedFileRenamed: (from, to) => migrateReview(from, to, 'rename'),
+  onUnopenedFileRenamed: (from, to) => {
+    const migrated = createReviewStore().migrate(from, to, 'rename');
+    if (!migrated) showToast(reviewMigrationWarning);
+    return migrated;
+  },
   onTabsRenamed: (affected) => {
     for (const tab of affected) {
       // 改名后旧路径的上传任务、凭据与会话记录全部作废；活动标签同步递增加载代数并重置待传节点锚点
@@ -2951,7 +3202,7 @@ function stopAuto(tab: DocTab) {
 }
 
 function canAutoSave(tab: DocTab) {
-  return !tab.reviewLocked && !tab.largeFileMode && tab.dirty && !!tab.path && !tab.fileBusy && !tab.autoFailed && !tab.recoveredFromDraft
+  return !tab.reviewLocked && !tab.reviewLockPending && !tab.largeFileMode && tab.dirty && !!tab.path && !tab.fileBusy && !tab.autoFailed && !tab.recoveredFromDraft
     && !tab.externalBlocked && !tab.externalChange && !tab.missingOnDisk && tab.encoding === 'utf8'
     && !isExternalProbePending(tab) && !hasDecodingErrors(tab)
     && (!isTauri() || !!tab.diskFingerprint) && !wasSettingsLoadFailed() && settings.autoSave !== false
@@ -2968,7 +3219,10 @@ function triggerAuto(tab: DocTab) {
 function scheduleAuto(tab: DocTab) {
   stopAuto(tab);
   if (!isClosingWindow && closingTab !== tab && canAutoSave(tab)) {
-    tab.autoTimer = window.setTimeout(() => triggerAuto(tab), 2000);
+    tab.autoTimer = window.setTimeout(() => {
+      tab.autoTimer = undefined;
+      triggerAuto(tab);
+    }, 2000);
   }
 }
 
@@ -3026,13 +3280,19 @@ async function pauseFileChanges(affected: BaseTab[]) {
     stopAuto(tab);
     invalidateExternalReload(tab);
   }
-  const resume = () => {
+  const resume = (folder?: FolderReviewMigration) => {
     fileChanges--;
     targets.forEach((tab, i) => {
       tab.fileBusy = false;
       if (!tabs.includes(tab)) return;
       if (paths[i] !== tab.path) {
-        reviewPathChanged(tab, paths[i], tab.path ? 'rename' : 'saveAs');
+        if (folder && paths[i]) {
+          // 迁移失败时仍从原位置读写批注，切走再回来也不能用空记录解除锁定。
+          if (!folder.migrated || folder.skipped.has(reviewDocKey(paths[i]))) tab.reviewFallbackKey ??= paths[i];
+          else if (tab === mountedTab && tab === getActiveTab()) mountReview(tab, getCurrentMarkdown());
+        } else if (!reviewPathChanged(tab, paths[i], tab.path ? 'rename' : 'saveAs')) {
+          showToast(reviewMigrationWarning);
+        }
         if (!tab.path) {
           tab.diskFingerprint = null;
           tab.missingOnDisk = false;
@@ -3211,6 +3471,7 @@ async function enqueueSave(tab: DocTab, trigger: SaveTrigger): Promise<boolean> 
       if (code === 'LARGE_FILE' && auto && !tab.largeFileMode) {
         if (tab !== getActiveTab() || !isComposing()) enterLarge(tab, tab === getActiveTab() ? draftMarkdown() : tab.content, usesSource(tab) ? primarySource : undefined);
       }
+      if (tab.reviewLockPending) tab.reviewLockPending.failed = true;
       if (auto && revision === tab.editRevision) tab.autoFailed = true;
       if (tab.dirty && code === 'OUTPUT_TOO_LARGE') saveDraftNow(tab);
       else if (tab.dirty) scheduleDraftSave(tab);
@@ -3411,8 +3672,9 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
   }
   tab.path = targetPath;
   tab.title = basename(targetPath);
+  let reviewMigrated = true;
   if (oldPath !== targetPath) {
-    reviewPathChanged(tab, oldPath, oldPath ? 'saveAs' : 'rename');
+    reviewMigrated = reviewPathChanged(tab, oldPath, oldPath ? 'saveAs' : 'rename');
     // 另存为换了文档路径：旧路径下的上传任务、凭据与本地副本记录全部作废，加载代数同步递增
     invalidateImageUploadsForTab(tab.id);
     if (getActiveTab() === tab) blueEd.invalidateImages({ bumpLoadGen: true });
@@ -3461,9 +3723,11 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
     try { await bridge.historySnap(oldSnapshot.path, oldSnapshot.content, 'doc'); }
     catch { oldSnapshotFailed = true; }
   }
-  if (oldSnapshotFailed) showToast(`已保存「${tab.title}」，${result.snapshotStatus === 'failed' ? '新旧文件均未能留档' : '原文件未能留档'}`);
-  else if (result?.snapshotStatus === 'failed') showToast(`「${tab.title}」正文已保存，时光机留档失败，关闭时会重试`);
-  else showToast(tab.dirty ? `已保存「${tab.title}」的上一版，新改动尚未保存` : `已保存 ${tab.title}`);
+  let message = tab.dirty ? `已保存「${tab.title}」的上一版，新改动尚未保存` : `已保存 ${tab.title}`;
+  if (oldSnapshotFailed) message = `已保存「${tab.title}」，${result.snapshotStatus === 'failed' ? '新旧文件均未能留档' : '原文件未能留档'}`;
+  else if (result?.snapshotStatus === 'failed') message = `「${tab.title}」正文已保存，时光机留档失败，关闭时会重试`;
+  if (!reviewMigrated) message += `。${reviewMigrationWarning}`;
+  showToast(message);
   if (!hasWorkspaceDir()) {
     syncWorkspaceEmptyState();
     // 首次保存或另存为拿到真实路径后，按单文件规则临时切到「大纲」（不写偏好、不强行展开隐藏侧栏）
@@ -3478,18 +3742,26 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
 }
 
 // 草稿写入与清理也要按序，避免慢写入在保存成功后又留下旧稿。
-function queueDraft(tab: DocTab, write: (id: string) => Promise<void>, merge = false): void {
+function queueDraft(tab: DocTab, write: (id: string) => Promise<void>, merge = false): Promise<boolean> {
   const id = tab.draftId ?? tab.id;
-  if (merge && tab.pendingDraft) { tab.pendingDraft.run = write; return; }
+  tab.queuedDraftRevision = merge ? tab.editRevision : undefined;
+  if (merge && tab.pendingDraft) { tab.pendingDraft.run = write; return tab.draftQueue!; }
   const job = { run: write };
   tab.pendingDraft = merge ? job : undefined;
-  tab.draftQueue = (tab.draftQueue ?? Promise.resolve()).then(() => {
+  tab.draftQueue = (tab.draftQueue ?? Promise.resolve()).then(async () => {
     if (tab.pendingDraft === job) tab.pendingDraft = undefined;
-    return job.run(id);
-  }).catch(err => showToast(`草稿未能保存，请先复制保留内容。${errorText(err)}`));
+    await job.run(id);
+    return true;
+  }).catch(err => {
+    // 锁定时队尾可能已有更新的草稿，前一笔失败也必须取消这次锁定。
+    if (tab.reviewLockPending) tab.reviewLockPending.failed = true;
+    showToast(`草稿未能保存，请先复制保留内容。${errorText(err)}`);
+    return false;
+  });
   const pending = tab.draftQueue;
   draftWrites.add(pending);
   void pending.finally(() => draftWrites.delete(pending));
+  return pending;
 }
 
 function stopDraftTimers(tab: DocTab): void {
@@ -3507,17 +3779,20 @@ function clearTabDraft(tab: DocTab): void {
   queueDraft(tab, bridge.draftClear);
 }
 
-function saveDraftNow(tab: DocTab): void {
-  stopDraftTimers(tab);
-  if (!tabs.includes(tab) || !tab.dirty || tab.reviewLocked) return;
+function saveDraftNow(tab: DocTab): Promise<boolean> | undefined {
+  if (!tabs.includes(tab) || !tab.dirty || tab.reviewLocked) {
+    stopDraftTimers(tab);
+    return;
+  }
   const content = tab.id === activeTabId ? draftMarkdown() : tab.content;
   const { path, diskFingerprint } = tab;
   if (!tab.largeFileMode && isLargeDocument(content) && (tab !== getActiveTab() || (!isComposing() && !hasPendingHtml(tab)))) {
     enterLarge(tab, content, usesSource(tab) ? primarySource : undefined);
   }
-  queueDraft(tab, async id => {
-    if (!tab.reviewLocked) await bridge.draftSave(id, path, content, diskFingerprint);
-  }, true);
+  // 只在排队前检查锁定，已经排好的最后一版必须按顺序写完。
+  const saved = queueDraft(tab, id => bridge.draftSave(id, path, content, diskFingerprint), true);
+  stopDraftTimers(tab);
+  return saved;
 }
 
 function scheduleDraftSave(tab: DocTab): void {
@@ -4335,6 +4610,30 @@ async function pickAndOpenFolder(): Promise<void> {
 // ---------- 绑定全部 UI 事件与快捷键 ----------
 function bindReviewEvents() {
   reviewButton.addEventListener('click', toggleReview);
+  // 面板的跳转会同步写入只读偏好。先截住跳转，草稿保存成功后再定位到最新的批注或改动。
+  $('review-host').addEventListener('click', event => {
+    if (getActiveTab()?.reviewLocked || !(event.target instanceof Element) || event.target.closest('.review-actions')) return;
+    const card = event.target.closest<HTMLElement>('.review-note');
+    const id = card?.dataset.noteId;
+    if (!id) return;
+    const change = !!event.target.closest('button.review-state');
+    event.stopImmediatePropagation();
+    void enterReview(() => {
+      if (change) {
+        const latest = [...$('review-host').querySelectorAll<HTMLElement>('.review-note')].find(el => el.dataset.noteId === id);
+        const button = latest?.querySelector<HTMLButtonElement>('button.review-state');
+        if (button) return button.click();
+      }
+      reviewPanel.selectAnnotation(id);
+    });
+  }, true);
+  $('review-banner-host').addEventListener('click', event => {
+    if (getActiveTab()?.reviewLocked || !(event.target instanceof Element)) return;
+    const button = event.target.closest<HTMLButtonElement>('.review-banner .review-accent, .review-banner .review-row button');
+    if (!button) return;
+    event.stopImmediatePropagation();
+    void enterReview(() => button.click());
+  }, true);
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-rail]')) {
     btn.addEventListener('click', event => {
       setReviewRail(btn.dataset.rail === 'review');
@@ -5998,6 +6297,8 @@ async function bootstrap(): Promise<void> {
     void initNativeFileDrop({
       openFileByPath,
       openWorkspaceDir: dir => openWorkspaceFolder(dir, { persist: false }),
+      insertDroppedImages,
+      getImageTarget: () => loadEpoch,
       showToast,
     }).then(destroy => {
       // 用户取消关闭时仍需保留拖放功能。

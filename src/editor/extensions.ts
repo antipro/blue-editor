@@ -6,11 +6,13 @@ import CodeBlock, { type CodeBlockOptions } from '@tiptap/extension-code-block';
 import Heading from '@tiptap/extension-heading';
 import { codeHighlight } from './codeHighlight';
 import { inTableCell } from './mermaidInsert';
+import { inInlineCode, isVsCodeSource } from './markdownPaste';
 import { isMermaidLanguage } from '../services/mermaid';
 import { createDiagramBlock, type DiagramBlock, type DiagramOptions } from './mermaidView';
 import Image, { type ImageOptions } from '@tiptap/extension-image';
 import { closeHistory, redo, undo } from '@tiptap/pm/history';
 import { AllSelection, NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { liftTarget } from '@tiptap/pm/transform';
 import { DOMSerializer, type Node as PMNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import katex from 'katex';
@@ -573,6 +575,48 @@ export function selectionHasImageInTextblock(state: EditorState): boolean {
   return selection.ranges.some(range => rangeHasImageInTextblock(doc, range.$from.pos, range.$to.pos));
 }
 
+export function plainLeafText(node: PMNode): string {
+  switch (node.type.name) {
+    case 'mathInline': return `$${node.attrs.latex ?? ''}$`;
+    case 'mathBlock': return `$$${node.attrs.latex ?? ''}$$`;
+    case 'rawHtmlBlock': return String(node.attrs.raw ?? '');
+    default: return '\n';
+  }
+}
+
+// 列表项的首段不能直接改成代码块。先把这一项的内容提升一层，保留同级的
+// 前后项和本项的子列表，再按事务中更新后的选区查找公式，避免重复映射位置。
+function prepareCodeBlock(tr: Transaction) {
+  const { $from, $to } = tr.selection;
+  if ($from.sameParent($to) && $from.depth >= 2 && !$from.index(-1)
+    && ['listItem', 'taskItem'].includes($from.node(-1).type.name)) {
+    const range = $from.blockRange(tr.doc.resolve($from.end(-1)));
+    const target = range && liftTarget(range);
+    if (target == null) return false;
+    tr.lift(range, target);
+  }
+  preserveInlineMath(tr);
+  return true;
+}
+
+// 命令和围栏输入规则都会转换整个段落，包括光标或选区以外的公式。
+function preserveInlineMath(tr: Transaction) {
+  const formulas = new Map<number, PMNode>();
+  for (const { $from, $to } of tr.selection.ranges) {
+    tr.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+      if (!node.isTextblock) return true;
+      node.forEach((child, offset) => {
+        if (child.type.name === 'mathInline') formulas.set(pos + 1 + offset, child);
+      });
+      return false;
+    });
+  }
+  for (const pos of [...formulas.keys()].sort((a, b) => b - a)) {
+    const node = formulas.get(pos)!;
+    tr.replaceWith(pos, pos + node.nodeSize, tr.doc.type.schema.text(plainLeafText(node)));
+  }
+}
+
 /** 含图片段落拒绝转代码块时的轻提示事件，由编辑器宿主统一转成提示条 */
 export const codeBlockImageBlockedEvent = 'blue-codeblock-image-blocked';
 
@@ -589,7 +633,8 @@ export const EnhancedCodeBlock = CodeBlock.extend<CodeBlockOptions & DiagramOpti
       setCodeBlock: attributes => props => {
         // 转成代码块会丢掉段落里的图片，先拒绝并完整保留原文。
         if (selectionHasImageInTextblock(props.state)) return refuse(props.editor, !!props.dispatch);
-        return parent.setCodeBlock?.(attributes)?.(props) ?? false;
+        if (props.dispatch && !prepareCodeBlock(props.tr)) return false;
+        return props.chain().setNode(this.name, attributes).run();
       },
       toggleCodeBlock: attributes => props => {
         // 多范围选区（如表格多格）不视为已在代码块内，仍需按全部选中文本块检查图片；
@@ -597,13 +642,22 @@ export const EnhancedCodeBlock = CodeBlock.extend<CodeBlockOptions & DiagramOpti
         const { $from, $to, ranges } = props.state.selection;
         const inCodeBlock = ranges.length === 1 && $from.parent.type.name === 'codeBlock' && $from.sameParent($to);
         if (!inCodeBlock && selectionHasImageInTextblock(props.state)) return refuse(props.editor, !!props.dispatch);
-        return parent.toggleCodeBlock?.(attributes)?.(props) ?? false;
+        if (!inCodeBlock && props.dispatch && !prepareCodeBlock(props.tr)) return false;
+        return props.chain().toggleNode(this.name, 'paragraph', attributes).run();
       },
     };
   },
   addKeyboardShortcuts() {
     return {
       ...this.parent?.(),
+      ArrowUp: () => {
+        const { state, view } = this.editor;
+        const { $from, empty } = state.selection;
+        if (!view.editable || !empty || $from.pos !== 1 || $from.parent.type !== this.type) return false;
+        const tr = closeHistory(state.tr).setTime(0).insert(0, state.schema.nodes.paragraph.create());
+        view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 1)).scrollIntoView());
+        return true;
+      },
       'Mod-a': () => {
         const { state, view } = this.editor;
         const { $from, $to, from, to } = state.selection;
@@ -618,7 +672,13 @@ export const EnhancedCodeBlock = CodeBlock.extend<CodeBlockOptions & DiagramOpti
     };
   },
   addProseMirrorPlugins() {
-    return [...(this.parent?.() ?? []), codeHighlight(lowlight)];
+    const plugins = this.parent?.() ?? [];
+    for (const plugin of plugins) {
+      const pasteCode = plugin.props.handlePaste;
+      if (pasteCode) plugin.props.handlePaste = (view, event, slice) =>
+        isVsCodeSource(event) && pasteCode.call(plugin, view, event, slice);
+    }
+    return [...plugins, codeHighlight(lowlight)];
   },
   addInputRules() {
     // 内建围栏规则只认全小写语言名（```([a-z]+)? 与 ~~~([a-z]+)?），已完整覆盖小写 mermaid；
@@ -640,6 +700,8 @@ export const EnhancedCodeBlock = CodeBlock.extend<CodeBlockOptions & DiagramOpti
           this.editor?.view?.dom.dispatchEvent(new Event(codeBlockImageBlockedEvent));
           return null;
         }
+        // 围栏在段首，后面的公式替换成文字不改变围栏的坐标。
+        preserveInlineMath(props.state.tr);
         return rule.handler(props);
       },
     }));
@@ -1370,6 +1432,7 @@ export const RawHtmlBlock = Node.create<RawHtmlBlockOptions>({
         });
         textarea.addEventListener('keydown', (e) => {
           e.stopPropagation();
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key === 'Enter')) {
             e.preventDefault();
             if (e.key === 'Escape') discard();
@@ -1524,24 +1587,11 @@ export const SmartClipboard = Extension.create({
               }
 
               // 2. 单范围选区完全落在行内代码 mark 内 → 仅写纯文本，不加反引号
-              const codeMark = state.schema.marks.code;
-              if (singleRange && codeMark && state.doc.rangeHasMark(from, to, codeMark) && $from.sameParent($to)) {
-                let allCode = true;
-                state.doc.nodesBetween(from, to, (n) => {
-                  if (!n.isInline) return true;
-                  // 只有带 code mark 的文本才算行内代码；图片、换行等节点立即退回富文本分支。
-                  if (!n.isText || !codeMark.isInSet(n.marks)) {
-                    allCode = false;
-                    return false;
-                  }
-                });
-                if (allCode) {
-                  const text = state.doc.textBetween(from, to, '\n', '\n');
-                  event.clipboardData.setData('text/plain', text);
-                  event.clipboardData.setData('text/html', '');
-                  event.preventDefault();
-                  return true;
-                }
+              if (inInlineCode(state)) {
+                event.clipboardData.setData('text/plain', state.doc.textBetween(from, to, '\n', '\n'));
+                event.clipboardData.setData('text/html', '');
+                event.preventDefault();
+                return true;
               }
 
               // 3. 普通富文本 / 跨块 / 多范围选区（如表格多格）→ 干净纯文本 + 语义 HTML
@@ -1552,8 +1602,8 @@ export const SmartClipboard = Extension.create({
               const html = box.innerHTML;
               // 多范围选区的 from/to 只覆盖主选区，纯文本改从完整选区内容生成，避免丢失其它单元格。
               const plain = singleRange
-                ? state.doc.textBetween(from, to, '\n\n', '\n')
-                : slice.content.textBetween(0, slice.content.size, '\n\n', '\n');
+                ? state.doc.textBetween(from, to, '\n\n', plainLeafText)
+                : slice.content.textBetween(0, slice.content.size, '\n\n', plainLeafText);
               event.clipboardData.setData('text/plain', plain);
               event.clipboardData.setData('text/html', html);
               event.preventDefault();

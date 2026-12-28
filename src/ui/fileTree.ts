@@ -1,6 +1,7 @@
 // 侧栏文件树：目录加载、原地新建/重命名/删除、右键菜单与全文件夹搜索
 
 import { bridge, isTauri, type DirEntryItem, type ListDirResp } from '../services/bridge';
+import { createReviewStore } from '../services/reviewStore';
 import { iconSvg } from '../utils/icons';
 import type { ConfirmDialogOptions } from './dialogs';
 import { $ } from './dom';
@@ -12,10 +13,15 @@ import type { DocTab } from './types';
 /** 侧栏页签切换选项：byUser 标记用户亲手切页（即使不写入偏好），后台恢复收尾不得再改回旧页签 */
 export type FileTreeSidebarOptions = SidebarOptions & { byUser?: boolean };
 
+export interface FolderReviewMigration {
+  migrated: boolean;
+  skipped: Set<string>;
+}
+
 export interface FileTreeDeps {
   onSessionChange: () => void;
   onTabRemoved?: (tab: DocTab) => void;
-  pauseFileChanges: (affected: DocTab[]) => Promise<(() => void) | null>;
+  pauseFileChanges: (affected: DocTab[]) => Promise<((folder?: FolderReviewMigration) => void) | null>;
   clearTabDraft: (tab: DocTab) => void;
   getTabs: () => DocTab[];
   getActiveTab: () => DocTab | null;
@@ -1297,9 +1303,10 @@ export function startInlineTreeRename(itemPath: string, kind: 'file' | 'dir'): v
       releaseRename();
       return;
     }
-    let watchesRestored = false;
+    let watchesRestored = false, folder: FolderReviewMigration | undefined;
     try {
       const newPath = await bridge.renameItem(itemPath, nextName);
+      let migrated = true;
       if (kind === 'file') {
         for (const tab of tabs) {
           if (isSamePath(tab.path, itemPath)) {
@@ -1308,6 +1315,11 @@ export function startInlineTreeRename(itemPath: string, kind: 'file' | 'dir'): v
           }
         }
       } else {
+        folder = { migrated: false, skipped: new Set() };
+        folder.migrated = createReviewStore().migrateFolder(itemPath, newPath, folder.skipped);
+        migrated = folder.migrated && !folder.skipped.size;
+        if (!folder.migrated) d().showToast('文件夹已改名，批注未能迁移，原记录仍保留在本机');
+        else if (folder.skipped.size) d().showToast(`文件夹已改名，${folder.skipped.size} 份批注记录损坏或过大，已保留在原路径`);
         const nextExpanded = new Set<string>();
         for (const p of expandedDirs) {
           nextExpanded.add(isPathInside(p, itemPath) ? replacePathPrefix(p, itemPath, newPath) : p);
@@ -1324,7 +1336,7 @@ export function startInlineTreeRename(itemPath: string, kind: 'file' | 'dir'): v
       watchesRestored = true;
       // 改名成功：立即作废受影响标签的图片上传任务、凭据与会话记录，并递增加载代数（改回原名也不能复活）
       d().onTabsRenamed?.(affected);
-      const migrated = kind === 'file' && !affected.length ? d().onUnopenedFileRenamed?.(itemPath, newPath) : true;
+      if (kind === 'file' && !affected.length) migrated = d().onUnopenedFileRenamed?.(itemPath, newPath) !== false;
       d().onSessionChange();
       d().renderTabBar();
       if (!stillCurrent()) return;
@@ -1340,7 +1352,7 @@ export function startInlineTreeRename(itemPath: string, kind: 'file' | 'dir'): v
       input.replaceWith(nameSpan);
       if (stillCurrent()) d().showToast(`重命名失败: ${renameErr}`);
     } finally {
-      resume();
+      resume(folder);
       releaseRename();
     }
   };

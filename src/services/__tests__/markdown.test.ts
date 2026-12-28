@@ -43,6 +43,54 @@ describe('Issue #12 括号公式', () => {
     });
   }
 
+  it.each([
+    ['$10-$20（含税），另有$x^2$', '$10-$20（含税），另有', 'x^2'],
+    ['$10-$20，另有$x^2$', '$10-$20，另有', 'x^2'],
+    ['$10~$20 元，另有$x$', '$10~$20 元，另有', 'x'],
+    ['$10–$20 USD（含税），另有$x^2$', '$10–$20 USD（含税），另有', 'x^2'],
+    ['$10～$20（含税）$a+b$', '$10～$20（含税）', 'a+b'],
+    ['花费 $5 和 $10 计算 $a+b$', '花费 $5 和 $10 计算 ', 'a+b'],
+    ['$1,000.50–$2,000.25, see$x$', '$1,000.50–$2,000.25, see', 'x'],
+    ['$20 配合$x^2$', '$20 配合', 'x^2'],
+    ['$20，另有$1+1=2$', '$20，另有', '1+1=2'],
+    ['$20，另有\\(x^2\\)', '$20，另有', 'x^2'],
+    ['$20,$x$', '$20,', 'x'],
+    ['$1 + 1 = 2$', '', '1 + 1 = 2'],
+    ['$5!$', '', '5!'],
+    ['$1,2,3$', '', '1,2,3'],
+    ['$2 x$', '', '2 x'],
+    ['$2 xy$', '', '2 xy'],
+    ['$2 x + 1$', '', '2 x + 1'],
+    ['$3.14 r^2$', '', '3.14 r^2'],
+    ['$2 \\times 3$', '', '2 \\times 3'],
+    ['$$a+b$$', '', 'a+b'],
+  ])('价格和数学公式保存重开时保持分开 %s', (source, text, latex) => {
+    const host = createMathEditor();
+    try {
+      host.setMarkdown(source);
+      for (const input of [source, host.getMarkdown()]) {
+        const root = parseFragment(markdownToEditorHtml(input));
+        expect(root.textContent?.trimEnd()).toBe(text.trimEnd());
+        expect([...root.querySelectorAll('[data-latex]')].map(el => el.getAttribute('data-latex'))).toEqual([latex]);
+      }
+    } finally { host.destroy(); }
+  });
+
+  it.each(['$ x$', '$x $', '$2^3$4', '$x$1', '$10-$20'])('不合规的美元界定符留在正文 %s', source => {
+    const root = parseFragment(markdownToEditorHtml(source));
+    expect(root.querySelector('[data-latex]')).toBeNull();
+    expect(root.textContent?.trim()).toBe(source);
+  });
+
+  it('编辑器里已有的公式紧跟数字，保存重开仍保留公式和数字', () => {
+    const saved = editorJsonToMarkdown({ type: 'doc', content: [{ type: 'paragraph', content: [
+      { type: 'mathInline', attrs: { latex: '2^3' } }, { type: 'text', text: '4' },
+    ] }] });
+    const root = parseFragment(markdownToEditorHtml(saved));
+    expect(root.querySelector('[data-latex]')?.getAttribute('data-latex')).toBe('2^3');
+    expect(root.textContent?.trim()).toBe('4');
+  });
+
   it('未闭合方括号遇到单行公式就停止查找结束符', () => {
     const root = parseFragment(markdownToEditorHtml('\\[\n正文\n\n\\[x\\]\n\n后文\n\\]'));
     expect([...root.querySelectorAll('[data-latex]')].map(el => el.getAttribute('data-latex'))).toEqual(['x']);

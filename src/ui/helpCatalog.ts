@@ -39,6 +39,7 @@ export const SHORTCUTS = {
   paragraph: { group: 'write', label: '转为正文段落', scope: '富文本正文', chords: [['Mod', 'Alt', '0']] },
   back: { group: 'write', label: '降低标题级别', scope: '标题开头', chords: [['Backspace']] },
   paste: { group: 'write', label: '粘贴', scope: '富文本正文', chords: [['Mod', 'V']] },
+  pastePlain: { group: 'write', label: '粘贴为纯文本', scope: '富文本正文', chords: [['Mod', 'Shift', 'V']] },
   undo: { group: 'write', label: '撤销', scope: '编辑区', chords: [['Mod', 'Z']] },
   open: { group: 'efficiency', label: '打开文件', scope: '全局', chords: [['Mod', 'O']] },
   save: { group: 'efficiency', label: '保存', scope: '全局', chords: [['Mod', 'S']] },

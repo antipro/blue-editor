@@ -25,6 +25,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('后续计划说明多标签独立撤销和光标保留的取舍', () => {
+  const roadmap = readFileSync('ROADMAP.md', 'utf8');
+  const planned = roadmap.split('## 后续按反馈热度评估')[1].split('\n## ')[0];
+  expect(planned).toContain('多标签切换保留各标签的独立撤销历史与光标位置');
+  expect(planned).toMatch(/共用一个编辑器.*滚动位置.*撤销记录会清空.*内存.*外部文件刷新/);
+});
+
 describe('F1 帮助卡片快捷键与范围说明', () => {
   it('四组共 34 卡、23 个入口，搜 EPUB 后先关闭帮助再打开一次文档导出', () => {
     const dialog = document.querySelector<HTMLDialogElement>('#help-dialog')!;

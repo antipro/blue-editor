@@ -16,9 +16,12 @@ export interface MultiCardOptions extends MultiCardSource {
 }
 
 type Kind = 'heading' | 'paragraph' | 'quote' | 'list' | 'hr' | 'hint';
-interface Block {
-  kind: Kind;
+interface CardText {
   text: string;
+  strikes?: [number, number][];
+}
+interface Block extends CardText {
+  kind: Kind;
   level?: number;
   marker?: string;
 }
@@ -44,24 +47,46 @@ export interface MultiCardPlan {
 const inlineParser = new MarkdownIt({ html: true });
 
 // 只取可见文字，行内代码中的星号、图片语法和换行标签都按字面保留。
-function inlineParts(text: string) {
-  const parts = [''];
+function inlineParts(text: string, kind: Kind) {
+  const parts: (CardText & { afterImage?: boolean })[] = [{ text: '' }];
+  let strikeDepth = 0;
+  function append(value: string) {
+    const part = parts.at(-1)!;
+    const start = part.text.length;
+    part.text += value;
+    if (!strikeDepth || !value) return;
+    const ranges = part.strikes ??= [];
+    const last = ranges.at(-1);
+    if (last?.[1] === start) last[1] = part.text.length;
+    else ranges.push([start, part.text.length]);
+  }
   const tokens = inlineParser.parseInline(text, {})[0].children ?? [];
   for (const token of tokens) {
-    if (token.type === 'image' || (token.type === 'html_inline' && /^<img\b/i.test(token.content))) {
-      parts.push('');
-    } else if (token.type === 'html_inline' && /^<br\s*\/?>$/i.test(token.content)) {
-      parts[parts.length - 1] += '\n';
+    const html = token.type === 'html_inline' ? token.content : '';
+    if (token.type === 's_open' || /^<(?:del|s)(?:\s[^>]*)?>$/i.test(html)) {
+      strikeDepth++;
+    } else if (token.type === 's_close' || /^<\/(?:del|s)\s*>$/i.test(html)) {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+    } else if (token.type === 'image' || /^<img\b/i.test(html)) {
+      parts.push({ text: '', afterImage: true });
+    } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
+      // 引用逐行排版，列表续行不重复画编号。拆行时保留同一段里的删除线状态。
+      if (kind === 'quote' || (kind === 'list' && parts.length === 1)) parts.push({ text: '' });
+      else if (token.type === 'hardbreak' || strikeDepth) append('\n');
+      else if (!parts.at(-1)!.text.endsWith('\n')) append(' ');
+    } else if (/^<br\s*\/?>$/i.test(html)) {
+      append('\n');
     } else if (token.type === 'text' && token.content.includes('![')) {
-      // 分行解析时没有全篇的链接定义，仍为引用式插图保留占位提示。
-      const [first, ...rest] = token.content.split(/!\[[^\]]*\]\[[^\]]*\]/g);
-      parts[parts.length - 1] += first;
-      parts.push(...rest);
+      // 段内解析时没有全篇的链接定义，仍为引用式插图保留占位提示。
+      token.content.split(/!\[[^\]]*\]\[[^\]]*\]/g).forEach((value, i) => {
+        if (i) parts.push({ text: '', afterImage: true });
+        append(value);
+      });
     } else {
-      parts[parts.length - 1] += token.content;
+      append(token.content);
     }
   }
-  return { parts, hardBreak: tokens.at(-1)?.type === 'hardbreak' };
+  return parts;
 }
 
 function tableStart(first: string, second = ''): boolean {
@@ -79,15 +104,24 @@ export function parseMultiCardMarkdown(markdown: string, fileTitle = '') {
     blocks.push({ kind: 'hint', text: `[此处含${subject}，可在原稿查看]` });
     hintCount++;
   };
-  let paragraph = '';
-  let pendingBreak: 'slash' | 'spaces' | undefined;
+  const pending: string[] = [];
+  let current: Pick<Block, 'kind' | 'level' | 'marker'> = { kind: 'paragraph' };
   const ordered: { indent: number; next: number; delimiter: string }[] = [];
   const flush = () => {
-    // 到了段尾仍未接上正文，行末反斜杠就是原文的一部分。
-    if (pendingBreak === 'slash') paragraph += '\\';
-    if (paragraph.trim()) blocks.push({ kind: 'paragraph', text: paragraph.trim() });
-    paragraph = '';
-    pendingBreak = undefined;
+    if (!pending.length) return;
+    // 先配对整段的行内标记，再按图片、引用和列表续行拆成卡片文字。
+    const parts = inlineParts(pending.join('\n').trimEnd(), current.kind);
+    parts.forEach((part, i) => {
+      if (part.afterImage) hint('配图');
+      const text = part.text.trim();
+      if (!text) return;
+      const style = !i || current.kind === 'quote' ? current : { kind: 'paragraph' as const };
+      const block = { ...style, ...sliceCardText(part, part.text.indexOf(text), text) };
+      if (block.level === 1) titleBlock ??= block;
+      blocks.push(block);
+    });
+    pending.length = 0;
+    current = { kind: 'paragraph' };
   };
   const append = (raw: string, ending: string, indent: number) => {
     const heading = raw.match(/^(#{1,4})\s+(.+)/);
@@ -106,26 +140,14 @@ export function parseMultiCardMarkdown(markdown: string, fileTitle = '') {
       marker = `${counter.next++}${delimiter}`;
     }
     if (item?.[2] != null) marker = item[2] === ' ' ? '☐' : '☑';
-    const standalone = heading || item || quote;
-    if (standalone) flush();
-    else if (pendingBreak) {
-      paragraph += '\n';
-      pendingBreak = undefined;
-    }
-    // 单独一行的反斜杠只有在段内才是强制换行，段首按字面保留。
-    const { parts, hardBreak } = inlineParts(standalone || (!paragraph && body === '\\') ? body : body + ending);
-    parts.forEach((text, i) => {
-      if (i) { flush(); hint('配图'); }
-      if (!text) return;
-      if (!i && heading) {
-        const block: Block = { kind: 'heading', level: heading[1].length, text };
-        if (block.level === 1) titleBlock ??= block;
-        blocks.push(block);
-      } else if (!i && item) blocks.push({ kind: 'list', marker, text });
-      else if (quote) blocks.push({ kind: 'quote', text });
-      else paragraph += (paragraph && !paragraph.endsWith('\n') ? ' ' : '') + text;
-    });
-    if (paragraph && hardBreak) pendingBreak = ending === '\n' ? 'slash' : 'spaces';
+    if (heading || item || quote !== (current.kind === 'quote') || !body) flush();
+    if (!body) return;
+    if (heading) current = { kind: 'heading', level: heading[1].length };
+    else if (item) current = { kind: 'list', marker };
+    else if (quote) current = { kind: 'quote' };
+    // 段首单独一行的反斜杠按字面保留；其余交给行内解析器判断转义和强制换行。
+    pending.push((!pending.length && body === '\\' ? '\\\\' : body) + ending);
+    if (heading) flush();
   };
 
   const tableBody = (row?: string) => row && row.includes('|') && !/^(?:#{1,4}\s|>|!\[|```|~~~|\$\$|(?:[-*+]|\d+[.)])\s)/.test(row);
@@ -164,9 +186,7 @@ export function parseMultiCardMarkdown(markdown: string, fileTitle = '') {
       flush();
       blocks.push({ kind: 'hr', text: row });
     } else {
-      // 交给行内解析器区分强制换行和成对转义的反斜杠，末行没有下一段文字时保留原字符。
-      const ending = !rows[i + 1] ? '' : / {2,}$/.test(lines[i]) ? '  \n' : lines[i].endsWith('\\') ? '\n' : '';
-      append(row, ending, indent);
+      append(row, / {2,}$/.test(lines[i]) ? '  ' : '', indent);
     }
   }
   flush();
@@ -185,6 +205,34 @@ function context(canvas: HTMLCanvasElement) {
   return ctx;
 }
 
+// 换行会去掉行首、行尾空格。按保留下来的文字裁剪区间，跨行的删除线分开画。
+function sliceCardText(source: CardText, start: number, text: string, first = 0): CardText {
+  const part: CardText = { text };
+  const ranges = source.strikes;
+  if (!ranges) return part;
+  for (let i = first; i < ranges.length; i++) {
+    const [from, to] = ranges[i];
+    if (from >= start + text.length) break;
+    if (to > start && text) (part.strikes ??= []).push([Math.max(0, from - start), Math.min(text.length, to - start)]);
+  }
+  return part;
+}
+
+function wrapCardText(ctx: CanvasRenderingContext2D, source: CardText, width: number, limit = Infinity) {
+  const rows = wrapCanvasLines(ctx, source.text, width, limit);
+  let cursor = 0, first = 0;
+  return rows.slice(0, limit).map((row, index) => {
+    const start = source.text.indexOf(row, cursor);
+    cursor = start + row.length;
+    while (source.strikes?.[first]?.[1] <= start) first++;
+    const cut = index === limit - 1 && rows.length > limit;
+    const visible = cut ? ellipsize(ctx, row, width).slice(0, -1) : row;
+    const part = sliceCardText(source, start, visible, first);
+    if (cut) part.text += '…';
+    return part;
+  });
+}
+
 function layoutBlock(ctx: CanvasRenderingContext2D, family: string, block: Block) {
   const { kind, level, marker } = block;
   const size = level ? [0, 48, 42, 37, 34][level] : kind === 'hint' ? 26 : 32;
@@ -193,22 +241,21 @@ function layoutBlock(ctx: CanvasRenderingContext2D, family: string, block: Block
   ctx.font = `${level ? 700 : 500} ${size}px ${family}`;
   const indent = marker ? Math.min(250, Math.max(44, ctx.measureText(marker).width + 14))
     : kind === 'quote' ? 28 : kind === 'hint' ? 16 : 0;
-  const texts = kind === 'hr' || kind === 'hint' ? [block.text]
-    : wrapCanvasLines(ctx, block.text, TEXT_WIDTH - indent, Infinity);
+  const texts = kind === 'hr' || kind === 'hint' ? [{ text: block.text }]
+    : wrapCardText(ctx, block, TEXT_WIDTH - indent);
   return { ...block, texts, font: ctx.font, height, gap, indent };
 }
 
-function coverPage(ctx: CanvasRenderingContext2D, family: string, title: string, intro: string): Page {
+function coverPage(ctx: CanvasRenderingContext2D, family: string, title: CardText, intro?: CardText): Page {
   const lines: Line[] = [];
-  const add = (text: string, kind: Kind, top: number, size: number, limit: number) => {
+  const add = (source: CardText, kind: Kind, top: number, size: number, limit: number) => {
     ctx.font = `${kind === 'heading' ? 700 : 500} ${size}px ${family}`;
     const height = Math.round(size * 1.42);
-    const rows = wrapCanvasLines(ctx, text, TEXT_WIDTH, limit);
-    rows.slice(0, limit).forEach((row, i) => {
-      if (i === limit - 1 && rows.length > limit) row = ellipsize(ctx, row, TEXT_WIDTH);
-      lines.push({ kind, text: row, x: LEFT, y: top + i * height + size, font: ctx.font, height });
+    const rows = wrapCardText(ctx, source, TEXT_WIDTH, limit);
+    rows.forEach((row, i) => {
+      lines.push({ kind, ...row, x: LEFT, y: top + i * height + size, font: ctx.font, height });
     });
-    return top + Math.min(rows.length, limit) * height;
+    return top + rows.length * height;
   };
   const end = add(title, 'heading', 246, 68, 5);
   if (intro) add(intro, 'paragraph', end + 36, 32, 3);
@@ -223,7 +270,7 @@ export function buildMultiCardPlan(options: MultiCardOptions): MultiCardPlan {
   const ctx = context(document.createElement('canvas'));
   const pages: Page[] = [];
   if (options.includeCover) {
-    pages.push(coverPage(ctx, family, title, blocks.find(b => b.kind === 'paragraph')?.text || ''));
+    pages.push(coverPage(ctx, family, titleBlock ?? { text: title }, blocks.find(b => b.kind === 'paragraph')));
   }
   const body = blocks.filter(b => !options.includeCover || b !== titleBlock).map(b => layoutBlock(ctx, family, b));
   let lines: Line[] = [];
@@ -252,14 +299,14 @@ export function buildMultiCardPlan(options: MultiCardOptions): MultiCardPlan {
     if (lines.length) top += b.gap;
     for (const [n, text] of b.texts.entries()) {
       if (top + b.height > BOTTOM) finish();
-      lines.push({ kind: b.kind, level: b.level, marker: n === 0 ? b.marker : undefined, text,
+      lines.push({ kind: b.kind, level: b.level, marker: n === 0 ? b.marker : undefined, ...text,
         x: LEFT + b.indent, y: top + Math.round(b.height * .74), font: b.font, height: b.height });
       top += b.height;
     }
   }
   finish();
   if (!pages.length) {
-    const fallback = coverPage(ctx, family, title, '');
+    const fallback = coverPage(ctx, family, { text: title });
     pages.push({ kind: 'body', lines: fallback.lines });
   }
   return { title, pages, hintCount, skin, author: options.author?.trim() || 'Blue Editor', date: new Date().toLocaleDateString('zh-CN') };
@@ -345,6 +392,11 @@ export function renderMultiCardPage(canvas: HTMLCanvasElement, plan: MultiCardPl
     }
     ctx.fillStyle = kind === 'quote' || (cover && kind === 'paragraph') ? pal.muted : pal.text;
     ctx.fillText(text, x, y, WIDTH - LEFT - x);
+    for (const [from, to] of line.strikes ?? []) {
+      const left = ctx.measureText(text.slice(0, from)).width;
+      const right = ctx.measureText(text.slice(0, to)).width;
+      ctx.fillRect(x + left, y - Math.round(height * .22), right - left, Math.max(2, Math.round(height / 20)));
+    }
   }
   const total = plan.pages.length;
   ctx.font = `500 24px ${pal.font}`;

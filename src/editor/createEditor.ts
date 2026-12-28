@@ -5,7 +5,7 @@ import { closeHistory, isHistoryTransaction, redoDepth, undoDepth } from '@tipta
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { isBulkEdit } from './codeHighlight';
 import { AddMarkStep, AttrStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform';
-import { EditorState, Plugin, PluginKey, Selection, type Transaction } from '@tiptap/pm/state';
+import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
 import Link, { isAllowedUri as defaultLinkIsAllowedUri } from '@tiptap/extension-link';
@@ -33,6 +33,7 @@ import {
   codeBlockImageBlockedEvent,
 } from './extensions';
 import { inTableCell } from './mermaidInsert';
+import { createMarkdownPaste, editorMarkdownHtml } from './markdownPaste';
 import { isMermaidLanguage } from '../services/mermaid';
 import { readDiagramTheme } from '../services/mermaidTheme';
 import type { DiagramBlock } from './mermaidView';
@@ -40,12 +41,60 @@ import { createReviewDecorationsPlugin } from './reviewDecorations';
 import { SlashMenuController } from './slash';
 import { BubbleToolbarController, TableToolbarController } from './table-bar';
 import { bridge, type AppSettings, type SavedAssetForUpload } from '../services/bridge';
-import { isAllowedImage, editorJsonToMarkdown, markdownToEditorHtml, type BlockLine, type PreviewAnchor } from '../services/markdown';
+import { isAllowedImage, editorJsonToMarkdown, type BlockLine, type PreviewAnchor } from '../services/markdown';
 import { withImageValidationScope } from '../services/htmlSanitizer';
 
 // 按原文读取图片属性和标题，避免把 001、false 等内容转成数字或布尔值。
 function textAttribute(name: string) {
   return { default: null, parseHTML: (element: HTMLElement) => element.getAttribute(name) };
+}
+
+function normalizeAlign(value: unknown): 'left' | 'center' | 'right' | null {
+  const align = String(value ?? '').trim().toLowerCase();
+  return align === 'left' || align === 'center' || align === 'right' ? align : null;
+}
+
+const cellAlignment = {
+  default: null,
+  parseHTML: (element: HTMLElement) => normalizeAlign(element.style.textAlign || element.getAttribute('align')),
+  renderHTML(attrs: Record<string, unknown>) {
+    const align = normalizeAlign(attrs.textAlign);
+    return align ? { style: `text-align: ${align}` } : {};
+  },
+};
+
+function indentCode(view: EditorView, outdent: boolean): boolean {
+  const { selection, tr } = view.state;
+  const { $from, $to, empty, anchor, head } = selection;
+  if (!(selection instanceof TextSelection) || $from.parent.type.name !== 'codeBlock' || !$from.sameParent($to)) return false;
+  if (empty && !outdent) {
+    view.dispatch(tr.insertText('  ').scrollIntoView());
+    return true;
+  }
+  const text = $from.parent.textContent;
+  const start = $from.start();
+  const first = $from.parentOffset ? text.lastIndexOf('\n', $from.parentOffset - 1) + 1 : 0;
+  // 正好选到下一行的行首时，下一行不参与缩进。
+  const end = text.indexOf('\n', Math.max($from.parentOffset, $to.parentOffset - 1));
+  const last = end < 0 ? text.length : end;
+  const lines = text.slice(first, last).split('\n');
+  let offset = start + first;
+  let nextAnchor = anchor, nextHead = head;
+  // 一次替换整段，避免长代码逐行修改时反复复制整块文本。
+  const updated = lines.map(line => {
+    const remove = outdent ? line.match(/^(?: {1,2}|\t)/)?.[0].length ?? 0 : 0;
+    const shift = (pos: number) => pos <= offset ? 0 : outdent ? -Math.min(remove, pos - offset) : 2;
+    nextAnchor += shift(anchor);
+    nextHead += shift(head);
+    offset += line.length + 1;
+    return outdent ? line.slice(remove) : `  ${line}`;
+  }).join('\n');
+  if (updated !== text.slice(first, last)) {
+    closeHistory(tr).setTime(0).insertText(updated, start + first, start + last);
+    tr.setSelection(TextSelection.create(tr.doc, nextAnchor, nextHead));
+    view.dispatch(tr.scrollIntoView());
+  }
+  return true;
 }
 
 const LOCAL_DOC_LINK_RE = /\.(?:md|markdown|mdown|txt)(?:[?#].*)?$/i;
@@ -445,6 +494,10 @@ export function createBlueEditor(opts: EditorHostOptions) {
         targetError = new Error('文档已切换，请回到原文重新插入图片');
         throw targetError;
       }
+      if (!editor.isEditable) {
+        targetError = new Error('文档已切换为只读，未插入图片');
+        throw targetError;
+      }
       const pos = imageAnchorKey.getState(editor.state)?.get(id);
       if (pos === undefined) {
         targetError = new Error('原插入位置已删除，请重新插入图片');
@@ -614,8 +667,9 @@ export function createBlueEditor(opts: EditorHostOptions) {
     }
   }
 
-  function handleImageFiles(editor: Editor, files: File[], pos: number) {
-    if (opts.canInsertImage?.() === false) return;
+  function handleImageFiles(editor: Editor, files: File[], pos: number): boolean {
+    if (editor.isDestroyed || !editor.isEditable || !Number.isInteger(pos) || pos < 0
+      || pos > editor.state.doc.content.size || opts.canInsertImage?.() === false) return false;
     const id = Symbol();
     editor.view.dispatch(editor.state.tr.setMeta(imageAnchorKey, { id, pos }));
     const task = insertImages(editor, files, id).then(() => true, err => {
@@ -629,6 +683,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
         editor.view.dispatch(editor.state.tr.setMeta(imageAnchorKey, { id }));
       }
     });
+    return true;
   }
 
   function refreshImages() {
@@ -640,6 +695,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
     opts.onOpenLink(href.startsWith('//') ? `https:${href}` : href);
   };
 
+  const markdownPaste = createMarkdownPaste();
   const editor = new Editor({
     element: opts.element,
     extensions: [
@@ -721,8 +777,12 @@ export function createBlueEditor(opts: EditorHostOptions) {
         renderWrapper: true,
       }),
       TableRow,
-      TableHeader,
-      TableCell,
+      TableHeader.extend({
+        addAttributes() { return { ...this.parent?.(), textAlign: cellAlignment }; },
+      }),
+      TableCell.extend({
+        addAttributes() { return { ...this.parent?.(), textAlign: cellAlignment }; },
+      }),
       TaskList,
       TaskItem.configure({ nested: true }),
       ResizableImage.extend({
@@ -757,6 +817,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
       SmartClipboard,
     ],
     editorProps: {
+      clipboardTextParser: markdownPaste.clipboardTextParser,
       handleDOMEvents: {
         keydown(_view, event) {
           // 输入法组词期间的按键（部分浏览器只给出 keyCode 229）可能先于 view.composing 更新到达。
@@ -796,13 +857,17 @@ export function createBlueEditor(opts: EditorHostOptions) {
           return true;
         },
         paste(view, event) {
+          markdownPaste.take(event);
           const data = event.clipboardData;
-          if (!opts.onLargePaste || !view.editable || !data?.getData || event.target instanceof HTMLInputElement
+          if (!view.editable || !data?.getData || event.target instanceof HTMLInputElement
             || event.target instanceof HTMLTextAreaElement || Array.from(data.files ?? []).some(f => f.type.startsWith('image/'))) return false;
           const text = data.getData('text/plain');
-          if (!text || !opts.onLargePaste(text, view)) return false;
-          event.preventDefault();
-          return true;
+          if (text && opts.onLargePaste?.(text, view)) {
+            event.preventDefault();
+            return true;
+          }
+          markdownPaste.prepare(event);
+          return false;
         },
         beforeinput(view, event): boolean {
           // 浏览器菜单触发的撤销和重做也走同一套 HTML 提交检查。
@@ -812,16 +877,10 @@ export function createBlueEditor(opts: EditorHostOptions) {
           return event.inputType === 'historyUndo' ? editor.commands.undo() : editor.commands.redo();
         },
       },
-      handleKeyDown(_view, event) {
+      handleKeyDown(view, event) {
         // 输入法组词期间的按键已在 handleDOMEvents.keydown 中跳过整个 ProseMirror 按键派发。
         if (slashCtrl?.handleKeyDown(event)) return true;
-        // 代码块内按 Tab 插入两个空格，不再切走焦点
-        if (event.key === 'Tab' && editor.isActive('codeBlock')) {
-          event.preventDefault();
-          editor.commands.insertContent('  ');
-          return true;
-        }
-        return false;
+        return event.key === 'Tab' && view.editable && indentCode(view, event.shiftKey);
       },
       handleClick(_view, _pos, event) {
         const target = event.target as HTMLElement | null;
@@ -834,7 +893,8 @@ export function createBlueEditor(opts: EditorHostOptions) {
         }
         return false;
       },
-      handlePaste(view, event) {
+      handlePaste(view, event, slice) {
+        const current = markdownPaste.take(event);
         if (!view.editable) return true;
         const { $from, $to } = view.state.selection;
         if ((inTableCell($from) || inTableCell($to)) && event.clipboardData?.getData && containsDiagram(event.clipboardData)) {
@@ -848,7 +908,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
           handleImageFiles(editor, files, view.state.selection.from);
           return true;
         }
-        return false;
+        return !files.length && markdownPaste.handlePaste(view, event, slice, current);
       },
       handleDrop(view, event, _slice, moved) {
         if (!view.editable) return true;
@@ -1114,6 +1174,11 @@ export function createBlueEditor(opts: EditorHostOptions) {
     cancelScroll,
     pauseDiagrams,
     refreshImages,
+    insertImageFiles(files: File[], pos?: number): boolean {
+      if (editor.isDestroyed || !files.length) return false;
+      const imageFiles = files.filter(file => file.type.startsWith('image/'));
+      return !!imageFiles.length && handleImageFiles(editor, imageFiles, pos ?? editor.state.selection.from);
+    },
     hasPendingRawHtmlEdit: () => [...rawHtmlEdits].some(edit => edit.hasChanges()),
     commitPendingRawHtmlEdits: () => [...rawHtmlEdits].every(edit => edit.commit()),
     cancelPendingRawHtmlEdits,
@@ -1187,7 +1252,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
       let doc = cachedDoc;
       if (!doc || doc.type.schema !== editor.schema) {
         // Markdown 解析与 TipTap 建树共用一次图片校验作用域，同一 data:image 不重复扫描，结束后立即释放。
-        const parsed = withImageValidationScope(() => createDocument(markdownToEditorHtml(md), editor.schema, {}, {
+        const parsed = withImageValidationScope(() => createDocument(editorMarkdownHtml(md), editor.schema, {}, {
           errorOnInvalidContent: editor.options.enableContentCheck,
         }));
         // 只在内存中修表、补链接，避免高亮和历史插件处理整篇替换。
@@ -1227,7 +1292,7 @@ export function createBlueEditor(opts: EditorHostOptions) {
       cancelPendingRawHtmlEdits();
       beginDocumentLoad();
       try {
-        const doc = withImageValidationScope(() => createDocument(markdownToEditorHtml(md), editor.schema));
+        const doc = withImageValidationScope(() => createDocument(editorMarkdownHtml(md), editor.schema));
         cancelScroll();
         // 单独记录这一次整篇替换，不和前后紧挨着的输入合并。
         const tr = closeHistory(editor.state.tr).setTime(0);
