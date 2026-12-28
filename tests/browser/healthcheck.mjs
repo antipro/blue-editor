@@ -945,24 +945,96 @@ async function checkNoHorizontalStretch(cdp, stageLabel) {
   };
 }
 
+// Issue #29：同一篇文档进出沉浸模式，等外层滑块真正隐藏后再检查内部滚动条。
 async function checkWideBlocks(cdp) {
+  const normal = await measureWideBlocks(cdp, false);
+  const f11 = { key: 'F11', code: 'F11', vk: 122 };
+  await pressCdpKey(cdp, f11);
+  try {
+    await waitForPanEndAndSettle(cdp);
+    await waitFor('沉浸模式主滚动条静止', () => cdp.evaluate(
+      `!!document.querySelector('.immersive-mode #wysiwyg-scroll:not(.is-scrolling)')`
+    ));
+    const immersive = await measureWideBlocks(cdp, true);
+    const stretch = await checkNoHorizontalStretch(cdp, '沉浸模式');
+    const problems = [...normal.problems, ...[...immersive.problems, ...stretch.problems].map(p => `[沉浸] ${p}`)];
+    return {
+      pass: problems.length === 0,
+      problems,
+      summary: `${normal.summary}；沉浸模式复测通过，表格和代码滑块静止可见`,
+      details: { normal: normal.details, immersive: immersive.details, stretch: stretch.details },
+    };
+  } finally {
+    if (await cdp.evaluate(`document.body.classList.contains('immersive-mode')`)) {
+      await pressCdpKey(cdp, f11);
+      await waitForPanEndAndSettle(cdp);
+    }
+  }
+}
+
+async function measureWideBlocks(cdp, immersive) {
   const data = await cdp.evaluate(`(() => {
     const paper = document.querySelector('.editor-sheet');
     const editor = document.querySelector('.ProseMirror');
     if (!paper || !editor) return { missing: true };
-    const paperRect = paper.getBoundingClientRect();
-    const wrap = editor.querySelector('.tableWrapper');
-    const table = wrap ? wrap.querySelector('table') : null;
+    const tables = [...editor.querySelectorAll('.tableWrapper > table')];
+    const byColumns = count => tables.find(t => t.rows[0]?.cells.length === count);
+    const table = byColumns(16);
+    const wrap = table?.parentElement;
     const pre = editor.querySelector('pre');
+    const ordinary = [3, 6].map(columns => {
+      const t = byColumns(columns);
+      if (!t) return { columns, missing: true };
+      const box = t.parentElement;
+      const cells = t.rows[1].cells;
+      const wraps = el => {
+        if (!el) return false;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const lines = range.getClientRects();
+        return lines.length > 1 && lines[0].top < lines[lines.length - 1].top;
+      };
+      return {
+        columns, clientWidth: box.clientWidth, scrollWidth: box.scrollWidth,
+        fits: Math.abs(t.getBoundingClientRect().width - editor.getBoundingClientRect().width) < 1,
+        wrapped: columns === 3 ? wraps(cells[1].querySelector('p')) && wraps(cells[2].querySelector('a'))
+          : wraps(cells[5].querySelector('p')),
+      };
+    });
+    const scrollbar = el => ({
+      color: getComputedStyle(el).scrollbarColor,
+      thumb: getComputedStyle(el, '::-webkit-scrollbar-thumb').backgroundColor,
+      height: parseFloat(getComputedStyle(el, '::-webkit-scrollbar').height),
+    });
     const rect = (el) => {
       if (!el) return null;
       const r = el.getBoundingClientRect();
       return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
     };
+    const outerScroll = document.getElementById('wysiwyg-scroll');
+    let outerIdleThumb = '';
+    let outerActiveThumb = '';
+    if (outerScroll) {
+      outerIdleThumb = getComputedStyle(outerScroll, '::-webkit-scrollbar-thumb').backgroundColor;
+      const had = outerScroll.classList.contains('is-scrolling');
+      outerScroll.classList.add('is-scrolling');
+      outerActiveThumb = getComputedStyle(outerScroll, '::-webkit-scrollbar-thumb').backgroundColor;
+      if (!had) outerScroll.classList.remove('is-scrolling');
+    }
+    const rawTable = editor.querySelector('.raw-html-block-preview table');
     return {
       paper: rect(paper),
+      ordinary,
+      idle: !!document.querySelector('.immersive-mode #wysiwyg-scroll:not(.is-scrolling)'),
+      outerScrollbar: outerScroll ? { idleThumb: outerIdleThumb, activeThumb: outerActiveThumb } : null,
+      rawTable: rawTable ? {
+        rect: rect(rawTable),
+        cellMinWidth: getComputedStyle(rawTable.querySelector('td, th')).minWidth,
+      } : null,
       wideBlocks: !!document.getElementById('panes')?.classList.contains('wide-blocks'),
       tableWrapper: wrap ? {
+        scrollbar: scrollbar(wrap),
+        minColumn: Math.min(...[...table.rows[0].cells].map(cell => cell.getBoundingClientRect().width)),
         rect: rect(wrap),
         clientWidth: wrap.clientWidth,
         scrollWidth: wrap.scrollWidth,
@@ -971,6 +1043,7 @@ async function checkWideBlocks(cdp) {
         rows: table ? table.querySelectorAll('tr').length : 0,
       } : null,
       pre: pre ? {
+        scrollbar: scrollbar(pre),
         rect: rect(pre),
         clientWidth: pre.clientWidth,
         scrollWidth: pre.scrollWidth,
@@ -986,10 +1059,40 @@ async function checkWideBlocks(cdp) {
   const paperRight = data.paper.right;
   const wrap = data.tableWrapper;
   const pre = data.pre;
+  for (const t of data.ordinary) {
+    if (t.missing) problems.push(`找不到 ${t.columns} 列普通表格`);
+    else if (!t.fits || !t.wrapped || t.scrollWidth > t.clientWidth) {
+      problems.push(`${t.columns} 列表格应贴合正文并自动换行：${JSON.stringify(t)}`);
+    }
+  }
+  if (immersive) {
+    if (!data.idle) problems.push('测量时未处于沉浸静止态');
+    if (!data.outerScrollbar || data.outerScrollbar.idleThumb !== 'rgba(0, 0, 0, 0)'
+      || !data.outerScrollbar.activeThumb || data.outerScrollbar.activeThumb === 'rgba(0, 0, 0, 0)') {
+      problems.push(`外层主滚动条沉浸下应静止隐藏、滚动显现：${JSON.stringify(data.outerScrollbar)}`);
+    }
+    for (const [name, block] of [['.tableWrapper', wrap], ['pre', pre]]) {
+      if (!block) continue;
+      const { color, thumb, height } = block.scrollbar;
+      if (color !== 'auto' || !(height > 0) || !thumb || thumb === 'rgba(0, 0, 0, 0)') {
+        problems.push(`${name} 静止时应保留 WebKit 滑块：${JSON.stringify(block.scrollbar)}`);
+      }
+    }
+  }
+  if (!data.rawTable) {
+    problems.push('找不到原生 HTML 表格 .raw-html-block-preview table');
+  } else {
+    if (data.rawTable.rect.right > paperRight + 1) {
+      problems.push(`原生 HTML 表格右边界 ${data.rawTable.rect.right.toFixed(1)} 超出白纸右边界 ${paperRight.toFixed(1)}`);
+    }
+    if (data.rawTable.cellMinWidth !== '0px' && data.rawTable.cellMinWidth !== 'auto') {
+      problems.push(`原生 HTML 表格单元格不应命中最小列宽规则：minWidth=${data.rawTable.cellMinWidth}`);
+    }
+  }
   if (!wrap) {
     problems.push('找不到宽表格容器 .tableWrapper');
   } else {
-    if (wrap.columns !== 16) problems.push(`表格应为 16 列，实际 ${wrap.columns} 列`);
+    if (wrap.minColumn < 72) problems.push(`16 列表格最窄列仅 ${wrap.minColumn}px`);
     if (wrap.rect.right > paperRight + 1) problems.push(`表格容器右边界 ${wrap.rect.right.toFixed(1)} 超出白纸右边界 ${paperRight.toFixed(1)}`);
     if (!['auto', 'scroll'].includes(wrap.overflowX)) problems.push(`表格容器 overflow-x=${wrap.overflowX}，无法在自身内部横滚`);
     if (!(wrap.scrollWidth > wrap.clientWidth)) problems.push(`宽表格没有在 .tableWrapper 内横滚：scrollWidth=${wrap.scrollWidth} ≤ clientWidth=${wrap.clientWidth}`);
@@ -1017,7 +1120,7 @@ async function checkWideBlocks(cdp) {
   return {
     pass: problems.length === 0,
     problems,
-    summary: wrap && pre ? `白纸右边界=${paperRight.toFixed(1)}；${tableSummary}；${codeSummary}` : undefined,
+    summary: wrap && pre ? `白纸右边界=${paperRight.toFixed(1)}；3/6 列自动换行；${tableSummary}；${codeSummary}` : undefined,
     details: data,
   };
 }

@@ -1205,6 +1205,12 @@ body.is-resizing-col {
   .split-preview .table-scroll {
     max-width: 100%;
     overflow-x: auto;
+    container-type: inline-size;
+  }
+  /* 按表格外框留列宽：仅作用于受外框保护的 Markdown 表格，不误伤原生 HTML 表格。 */
+  :is(.ProseMirror .tableWrapper, .split-preview .table-scroll) :is(th, td) {
+    min-width: clamp(72px, 16cqi, 84px);
+    overflow-wrap: anywhere;
   }
   .ProseMirror .math-inline,
   .split-preview .katex-display,
@@ -5311,9 +5317,19 @@ dialog::backdrop {
   .immersive-mode #tabbar { pointer-events: none; }
   .immersive-mode #btn-width-label { display: inline; }
   .immersive-mode #topbar :is(.pill-btn, .icon-btn):not(:hover, .active) { color: var(--ui-muted); }
-  /* 沉浸模式不滚动时隐藏滚动条滑块，保留轨道占位零抖动；滚动或悬停轨道时显现 */
-  .immersive-mode :is(#wysiwyg-scroll, #source-editor, #split-source, #split-preview):not(.is-scrolling) {
-    scrollbar-color: transparent transparent;
+  /* 只淡出外层滑块。Chromium 中非 auto 的 scrollbar-color 会继承并覆盖 WebKit 伪元素。 */
+  .immersive-mode :is(#wysiwyg-scroll, #split-preview) > * {
+    --scrollbar-thumb: color-mix(in srgb, var(--ui-text) 62%, transparent);
+    --scrollbar-thumb-hover: color-mix(in srgb, var(--ui-text) 82%, transparent);
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    .immersive-mode :is(#wysiwyg-scroll, #source-editor, #split-source, #split-preview):not(.is-scrolling) {
+      scrollbar-color: transparent transparent;
+    }
+    /* 在正文入口恢复颜色，表格、代码和公式都从这里继承。 */
+    .immersive-mode :is(#wysiwyg-scroll, #split-preview) > * {
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
   }
   .immersive-mode :is(#wysiwyg-scroll, #source-editor, #split-source, #split-preview):not(.is-scrolling)::-webkit-scrollbar-thumb {
     background-color: transparent;
@@ -5372,11 +5388,6 @@ dialog::backdrop {
     width: max-content;
     white-space: pre;
   }
-  #panes.wide-blocks .ProseMirror > .tableWrapper > table {
-    width: max-content;
-    min-width: 100% !important;
-  }
-  #panes.wide-blocks .ProseMirror > .tableWrapper :is(th, td) { padding-inline: 12px; }
 
   /* 大纲目录独立于正文滚动层。 */
   #immersive-peek-host { position: absolute; inset: var(--peek-top, 0px) 0 0; pointer-events: none; }
