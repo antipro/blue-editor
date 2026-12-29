@@ -1975,6 +1975,10 @@ body.is-resizing-col {
   --callout-tone: var(--callout-important);
   --symbol: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2L2 12l10 10 10-10zM12 8v5m0 3v.1'/%3E%3C/svg%3E");
 }
+.callout-box[data-kind="caution"] {
+  --callout-tone: var(--callout-caution);
+  --symbol: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2h8l6 6v8l-6 6H8l-6-6V8zM12 8v5m0 3v.1'/%3E%3C/svg%3E");
+}
 
 .callout-head {
   display: flex;

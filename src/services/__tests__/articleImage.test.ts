@@ -187,6 +187,9 @@ describe('六套内置皮肤配色', () => {
     '> [!IMPORTANT]',
     '> 重点内容',
     '',
+    '> [!CAUTION]',
+    '> 警示内容',
+    '',
     '| 列一 | 列二 |',
     '| --- | --- |',
     '| 甲 | 乙 |',
@@ -218,13 +221,16 @@ describe('六套内置皮肤配色', () => {
       expect(contrast(v[`hl-${token}`], v['code-bg']), token).toBeGreaterThanOrEqual(4.5);
     }
     expect(contrast(v['inline-code-text'], v['inline-code-bg'])).toBeGreaterThanOrEqual(4.5);
-    // 引用块与 4 种 Callout
+    // 引用块与 5 种 Callout
     expect(contrast(v['quote-text'], v['quote-bg'])).toBeGreaterThanOrEqual(7);
     expect(contrast(v['quote-border'], v['quote-bg'])).toBeGreaterThanOrEqual(3);
-    for (const kind of ['note', 'tip', 'warning', 'important']) {
+    for (const kind of ['note', 'tip', 'warning', 'important', 'caution']) {
       expect(contrast(v[`callout-${kind}`], v[`callout-${kind}-bg`]), kind).toBeGreaterThanOrEqual(4.5);
       expect(contrast(v.text, v[`callout-${kind}-bg`]), `${kind}-text`).toBeGreaterThanOrEqual(7);
     }
+    expect(v['callout-caution']).not.toBe(v['callout-important']);
+    expect(result.css).toContain('.callout-box[data-kind="caution"]');
+    expect(result.body).toContain('data-kind="caution"');
     // 表格、卡片、占位、任务勾选框
     expect(contrast(v.heading, v['table-head-bg'])).toBeGreaterThanOrEqual(4.5);
     expect(contrast(v.text, v['table-zebra'])).toBeGreaterThanOrEqual(7);

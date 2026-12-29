@@ -7,8 +7,8 @@ import {
   buildPlatformArticle,
   buildPlatformHtml,
   type PlatformArticle,
-  buildPrintHtml,
-  buildStandaloneHtml,
+  buildPrintHtmlWithReport,
+  buildStandaloneHtmlWithReport,
   copyRichHtml,
   countExternalImages,
   exportDocxBytes,
@@ -404,7 +404,7 @@ function refreshPublishPreview(doc: PublishDocument): void {
 type CardMode = 'single' | 'multi';
 let cardMode: CardMode = 'single';
 type CardDocument = Pick<PublishDocument, 'tabId' | 'title' | 'filePath' | 'markdown'>;
-let cardSource: (CardDocument & { skin: string }) | null = null;
+let cardSource: (CardDocument & { skin: string; docKey?: string }) | null = null;
 let cardTabObserver: MutationObserver | undefined;
 
 function setCardMode(mode: CardMode): void {
@@ -444,8 +444,10 @@ function syncMultiCard(snapshot?: PublishDocument): void {
     }
   }
   const skin = $<HTMLInputElement>('card-skin').value;
+  const docKey = doc.filePath || doc.tabId;
   // 重复切换模式时保留页码、署名和正在进行的导出。
   if (cardSource && cardSource.tabId === doc.tabId && cardSource.filePath === doc.filePath
+    && cardSource.docKey === docKey
     && cardSource.title === doc.title && cardSource.markdown === doc.markdown && cardSource.skin === skin) return;
   if (!cardSource) {
     mountMultiCardPane($('multi-card-mount'));
@@ -455,7 +457,7 @@ function syncMultiCard(snapshot?: PublishDocument): void {
       cardTabObserver.observe(bar, { attributeFilter: ['data-active-id'] });
     }
   }
-  cardSource = { tabId: doc.tabId, title: doc.title, filePath: doc.filePath, markdown: doc.markdown, skin };
+  cardSource = { tabId: doc.tabId, title: doc.title, filePath: doc.filePath, markdown: doc.markdown, skin, docKey };
   updateMultiCardSource(cardSource);
 }
 
@@ -714,7 +716,50 @@ let printRunSeq = 0;
 let activePrintRunId = 0;
 
 // 系统打印读取整个页面。打印期间只显示快照，编辑器仍可正常切换标签。
-async function printSnapshot(tab: PublishDocument): Promise<void> {
+interface PrintSnapshotNotice {
+  /** 打印前提示的开头，例如 macOS 另存 PDF 的操作指引 */
+  lead?: string;
+  /** 需要一并展示的其它提示，例如外链图片数量 */
+  extra?: string[];
+}
+
+function missingLocalImagesNote(count: number): string {
+  return `有 ${count} 张本地图片未能嵌入（文件不存在或超过 10 MB）`;
+}
+
+function externalImagesNote(count: number): string {
+  return `有 ${count} 张外链图片需要联网才能显示`;
+}
+
+function joinExportNotes(base: string, separator: string, notes: string[]): string {
+  return notes.length ? `${base}${separator}${notes.join('；')}` : base;
+}
+
+/** rAF 在绘制前执行，等到第二帧再打印，给浏览器留出一次绘制提示的机会。 */
+function waitForNextPaintFrame(): Promise<void> {
+  // 假定时器不会自行推进，缺少 rAF 时也直接放行。
+  if (Object.prototype.hasOwnProperty.call(window.setTimeout, 'clock') || typeof requestAnimationFrame !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const requestFrame = (callback: FrameRequestCallback) => {
+      if (settled) return;
+      try { requestAnimationFrame(callback); } catch { finish(); }
+    };
+    // 后台窗口可能暂停绘制，两帧共用一次超时。
+    const timer = window.setTimeout(finish, 160);
+    requestFrame(() => requestFrame(finish));
+  });
+}
+
+async function printSnapshot(tab: PublishDocument, notice?: PrintSnapshotNotice): Promise<void> {
   // 新一轮打印开始前先作废上一轮还没收尾的任务：立刻清理旧快照并让旧等待返回，避免旧任务迟到调起系统打印。
   cancelPrintRun?.('superseded');
   const runId = ++printRunSeq;
@@ -758,11 +803,12 @@ async function printSnapshot(tab: PublishDocument): Promise<void> {
   try {
     // 整个准备阶段共用一个 10 秒超时：构建打印稿、插入快照到所有图片解码完成，任何一步卡住都能及时收尾。
     prepareTimer = window.setTimeout(() => abort('timeout'), PRINT_PREPARE_TIMEOUT_MS);
-    const html = await Promise.race([
-      buildPrintHtml(tab.title, tab.markdown, tab.filePath, tab.editorDom, ...breakArgs(tab)),
+    const printResult = await Promise.race([
+      buildPrintHtmlWithReport(tab.title, tab.markdown, tab.filePath, tab.editorDom, ...breakArgs(tab)),
       cancelled,
     ]);
     if (aborted || runId !== printRunSeq) return;
+    const { html, missingLocalImages } = printResult;
     const page = new DOMParser().parseFromString(html, 'text/html');
     const next = document.createElement('section');
     next.id = 'publish-print';
@@ -781,6 +827,21 @@ async function printSnapshot(tab: PublishDocument): Promise<void> {
       cancelled,
     ]);
     if (aborted || runId !== printRunSeq || !next.isConnected) return;
+    // 调起系统打印前，把未能内嵌的本地图片张数与其它提示合并告知用户
+    let toastShown = Boolean(notice?.lead || (notice?.extra && notice.extra.length > 0));
+    if (missingLocalImages > 0) {
+      const parts = [notice?.lead, missingLocalImagesNote(missingLocalImages), ...(notice?.extra ?? [])]
+        .filter((part): part is string => Boolean(part));
+      if (parts.length) {
+        d().showToast(parts.join('；'));
+        toastShown = true;
+      }
+    }
+    if (toastShown) {
+      // 提示缺图、外链或 macOS 操作指引后，等到第二帧再调起系统打印。
+      await Promise.race([waitForNextPaintFrame(), cancelled]);
+      if (aborted || runId !== printRunSeq || !next.isConnected) return;
+    }
     // 准备完成，系统打印窗口可能停留任意长时间，不再受准备超时约束。
     window.clearTimeout(prepareTimer);
     prepareTimer = undefined;
@@ -850,20 +911,20 @@ export async function handleExportPdf(): Promise<void> {
   const tab = exportDocument(true);
   // 外链图片仍需联网渲染，只提前告知数量，不把它们误算成缺图
   const remoteCount = countExternalImages(tab.markdown, tab.softLineBreaks);
-  const remoteNote = remoteCount > 0 ? `有 ${remoteCount} 张外链图片需要联网才能显示` : '';
+  const remoteNote = remoteCount > 0 ? externalImagesNote(remoteCount) : '';
   const pubDlg = $<HTMLDialogElement>('publish-dialog');
   if (pubDlg.open) pubDlg.close();
 
   // macOS 无 Windows 专属的离屏 WebView2 打印能力，改走系统打印面板另存 PDF
   if (isMac() || !isTauri()) {
-    if (isMac()) {
-      const macTip = '请在打印窗口左下角选择「PDF → 存储为 PDF」（建议取消页眉页脚）';
-      d().showToast(remoteNote ? `${macTip}；${remoteNote}` : macTip);
-    } else if (remoteNote) {
-      d().showToast(remoteNote);
-    }
+    const macTip = '请在打印窗口左下角选择「PDF → 存储为 PDF」（建议取消页眉页脚）';
+    const preNote = [isMac() ? macTip : '', remoteNote].filter(Boolean).join('；');
+    if (preNote) d().showToast(preNote);
     try {
-      await printSnapshot(tab);
+      await printSnapshot(tab, {
+        lead: isMac() ? macTip : undefined,
+        extra: remoteNote ? [remoteNote] : [],
+      });
     } catch (err) {
       const timeout = err instanceof PrintAbortedError && err.reason === 'timeout';
       d().showToast(timeout ? PRINT_TIMEOUT_MESSAGE : PRINT_FAILED_MESSAGE);
@@ -879,23 +940,29 @@ export async function handleExportPdf(): Promise<void> {
 
   showExportProgress('正在导出 PDF', 12, '正在整理正文、代码高亮与公式…');
   let unlisten: (() => void) | null = null;
+  let savedMessage = '';
   try {
     unlisten = await bridge.onExportProgress((p) => {
       showExportProgress('正在导出 PDF', p.percent, p.text);
     });
     await new Promise((r) => setTimeout(r, 40));
-    const html = await buildPrintHtml(tab.title, tab.markdown, tab.filePath, tab.editorDom, ...breakArgs(tab));
+    const { html, missingLocalImages } = await buildPrintHtmlWithReport(tab.title, tab.markdown, tab.filePath, tab.editorDom, ...breakArgs(tab));
     await bridge.exportPdf(html, picked);
     showExportProgress('正在导出 PDF', 100, 'PDF 导出完成');
     await new Promise((r) => setTimeout(r, 260));
     const name = picked.replace(/\\/g, '/').split('/').pop() || defName;
-    d().showToast(`无页眉页脚 PDF 已保存：${name}`);
+    const notes: string[] = [];
+    if (missingLocalImages > 0) notes.push(missingLocalImagesNote(missingLocalImages));
+    if (remoteCount > 0) notes.push(remoteNote);
+    savedMessage = joinExportNotes(`无页眉页脚 PDF 已保存：${name}`, '；', notes);
   } catch {
     d().showToast('PDF 文件未保存，请检查保存位置后重试');
   } finally {
     hideExportProgress();
     unlisten?.();
   }
+  // 进度框关闭后再提示最终结果，避免被进度条或保存框挡住
+  if (savedMessage) d().showToast(savedMessage);
 }
 
 export async function handleExportHtml(): Promise<void> {
@@ -905,12 +972,13 @@ export async function handleExportHtml(): Promise<void> {
   const picked = await pickExportPath(defName, 'HTML 网页', 'html');
   if (!picked) return;
   try {
-    const html = await buildStandaloneHtml(tab.title, tab.markdown, tab.filePath, ...breakArgs(tab));
+    const { html, missingLocalImages } = await buildStandaloneHtmlWithReport(tab.title, tab.markdown, tab.filePath, ...breakArgs(tab));
     await bridge.writeBinaryFile(picked, new TextEncoder().encode(html));
     const remoteCount = countExternalImages(tab.markdown, tab.softLineBreaks);
-    d().showToast(remoteCount > 0
-      ? `单文件 HTML 导出完成：有 ${remoteCount} 张外链图片需要联网才能显示`
-      : '单文件 HTML 导出完成');
+    const notes: string[] = [];
+    if (missingLocalImages > 0) notes.push(missingLocalImagesNote(missingLocalImages));
+    if (remoteCount > 0) notes.push(externalImagesNote(remoteCount));
+    d().showToast(joinExportNotes('单文件 HTML 导出完成', '：', notes));
   } catch {
     d().showToast('网页未保存，请检查保存位置后重试');
   }

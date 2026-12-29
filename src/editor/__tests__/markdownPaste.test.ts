@@ -62,6 +62,19 @@ it.each([
   if (type === 'taskList') expect(editor.state.doc.firstChild.lastChild.attrs.checked).toBe(true);
 });
 
+it.each(['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION'])('空段落粘贴 > [!%s]（单独或带正文）识别为对应提示框', (kind) => {
+  expect(looksLikeMarkdown(`> [!${kind}]`)).toBe(true);
+  for (const source of [`> [!${kind}]`, `> [!${kind}]\n> 正文内容`, `> [!${kind.toLowerCase()}]\n> 小写标记`]) {
+    const { editor, paste } = setup();
+    expect(paste(source)).toBe(true);
+    expect(editor.state.doc.childCount).toBe(1);
+    const node = editor.state.doc.firstChild;
+    expect(node.type.name).toBe('callout');
+    expect(node.attrs.kind).toBe(kind.toLowerCase());
+    expect(node.textContent).toBe(source.includes('正文') ? '正文内容' : source.includes('小写') ? '小写标记' : '');
+  }
+});
+
 it.each([
   ['**粗体**', 'strong', '粗体'], ['__粗体__', 'strong', '粗体'], ['~~删除~~', 's', '删除'],
   ['*斜体*', 'em', '斜体'], ['`npm test`', 'code', 'npm test'],

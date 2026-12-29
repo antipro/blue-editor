@@ -65,6 +65,7 @@ const PUBLISH_LAYOUT: StyleRule[] = [
   { s: '.callout-box[data-kind="tip"] > .callout-head', c: 'color:#3c7361' },
   { s: '.callout-box[data-kind="warning"] > .callout-head', c: 'color:#89581b' },
   { s: '.callout-box[data-kind="important"] > .callout-head', c: 'color:#74568c' },
+  { s: '.callout-box[data-kind="caution"] > .callout-head', c: 'color:#a63446' },
   { s: 'p,li,blockquote,a', c: TEXT_LAYOUT },
   { s: 'table', c: 'border-collapse:collapse;width:100%;margin:0;font-size:14px' },
   { s: 'th,td', c: 'box-sizing:content-box;min-width:8em;overflow-wrap:anywhere' },
@@ -188,7 +189,7 @@ function formatPlatformHost(
   let remoteImgCount = 0;
   host.querySelectorAll('img').forEach((img) => {
     const src = img.getAttribute('src') || '';
-    if (/^https?:/i.test(src)) {
+    if (isExternalHttpUrl(src)) {
       remoteImgCount++;
     } else {
       localImgCount++;
@@ -935,13 +936,13 @@ export async function exportDocxBytes(
   });
 }
 
-/** 统计正文里需要联网才能显示的外链图片张数（本地与 data 图片不计入，也不当成缺图） */
+/** 统计正文里需要联网才能显示的外链图片张数（本地、data 与 asset.localhost 资源不计入，也不当成缺图） */
 export function countExternalImages(markdown: string, softLineBreaks?: boolean): number {
   const host = document.createElement('div');
   host.innerHTML = markdownToCleanHtml(markdown, { renderMath: false, softLineBreaks });
   let count = 0;
   host.querySelectorAll('img[src]').forEach((img) => {
-    if (/^https?:\/\//i.test(img.getAttribute('src') || '')) count += 1;
+    if (isExternalHttpUrl(img.getAttribute('src') || '')) count += 1;
   });
   return count;
 }
@@ -983,6 +984,19 @@ function wordHtmlParagraphs(raw: string) {
 }
 
 const wordWidth = Math.floor((sectionPageSizeDefaults.WIDTH - sectionMarginDefaults.LEFT - sectionMarginDefaults.RIGHT) / 15);
+
+const WORD_CALLOUT_LABELS: Record<string, string> = {
+  note: '说明',
+  tip: '提示',
+  warning: '注意',
+  important: '重点',
+  caution: '警示',
+};
+
+function wordCalloutTitle(kind: unknown): string {
+  const key = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
+  return Object.prototype.hasOwnProperty.call(WORD_CALLOUT_LABELS, key) ? WORD_CALLOUT_LABELS[key] : '说明';
+}
 
 function wordBlocks(
   parent: JSONContent, images: Map<JSONContent, ImageRun | TextRun>, diagrams: Map<JSONContent, WordDiagram>,
@@ -1060,8 +1074,21 @@ function wordBlocks(
           ]),
         })
       );
-    } else if (n.type === 'blockquote' || n.type === 'callout') {
-      children.push(...wordBlocks(n, images, diagrams, softLineBreaks, depth + 1, '', containerWidth, n.type === 'blockquote'));
+    } else if (n.type === 'blockquote') {
+      children.push(...wordBlocks(n, images, diagrams, softLineBreaks, depth + 1, '', containerWidth, true));
+    } else if (n.type === 'callout') {
+      // Word 没有原生的提示框节点：先写一条加粗中文标题段落，再沿用引用块的左边框、底纹与缩进渲染内部子块。
+      const title = wordCalloutTitle(n.attrs?.kind);
+      children.push(
+        new Paragraph({
+          indent: { left: (depth + 1) * 360 },
+          shading: { type: ShadingType.CLEAR, fill: 'F4F6F9' },
+          border: { left: { style: BorderStyle.SINGLE, size: 18, color: '71839A' } },
+          children: [new TextRun({ text: title, bold: true, font: 'Microsoft YaHei' })],
+          spacing: { before: 120, after: 80, line: 340 },
+        })
+      );
+      children.push(...wordBlocks(n, images, diagrams, softLineBreaks, depth + 1, '', containerWidth, true));
     } else if (n.type === 'bulletList' || n.type === 'orderedList' || n.type === 'taskList') {
       (n.content || []).forEach((li, idx) => {
         const prefix =
@@ -1143,35 +1170,103 @@ const lightHljsCss = `
   .hljs-built_in, .hljs-type { color: #953800; }
   .hljs-meta { color: #6f42c1; }`;
 
-export async function buildStandaloneHtml(
+type CellAlign = 'left' | 'center' | 'right';
+
+function normalizeCellAlign(value: string | null | undefined): CellAlign | null {
+  const align = String(value ?? '').trim().toLowerCase();
+  return align === 'left' || align === 'center' || align === 'right' ? align : null;
+}
+
+function readCellAlign(el: HTMLElement): CellAlign | null {
+  return normalizeCellAlign(el.style.textAlign) ?? normalizeCellAlign(el.getAttribute('align'));
+}
+
+// 单文件 HTML：旧式 align 属性也转成内联对齐，避免被默认的 th, td 左对齐规则覆盖。
+function preserveStandaloneTableAlign(host: HTMLElement): void {
+  host.querySelectorAll<HTMLElement>('th, td').forEach((cell) => {
+    const align = readCellAlign(cell);
+    cell.removeAttribute('align');
+    if (align) cell.style.textAlign = align;
+  });
+}
+
+function parseImageUrl(src: string): URL | null {
+  try {
+    return new URL(src.trim());
+  } catch {
+    return null;
+  }
+}
+
+/** 应用内置的本地资源地址：asset:// 或 Tauri 的 http(s)://asset.localhost（完整主机名精确匹配） */
+function isAssetProtocolUrl(src: string): boolean {
+  const url = parseImageUrl(src);
+  if (!url) return false;
+  const protocol = url.protocol.toLowerCase();
+  return protocol === 'asset:' || ((protocol === 'http:' || protocol === 'https:') && url.hostname.toLowerCase() === 'asset.localhost');
+}
+
+/** 需要联网才能加载的普通外链图片；asset.localhost 属于本地受控资源，不算外链 */
+function isExternalHttpUrl(src: string): boolean {
+  const url = parseImageUrl(src);
+  if (!url) return false;
+  const protocol = url.protocol.toLowerCase();
+  return (protocol === 'http:' || protocol === 'https:') && url.hostname.toLowerCase() !== 'asset.localhost';
+}
+
+/** 相对路径、绝对路径、file:// 等本地图片引用；外链、data、blob、asset 与锚点不算 */
+function isLocalImageSrc(src: string): boolean {
+  const value = src.trim();
+  if (!value || value.startsWith('#')) return false;
+  if (/^(?:https?|data|blob|asset):/i.test(value)) return false;
+  if (/^\/\//.test(value)) return false;
+  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:[a-z]:[\\/]|file:\/\/)/i.test(value)) return false;
+  return true;
+}
+
+export interface ExportHtmlReport {
+  html: string;
+  /** 未能内嵌的本地图片张数（外链与 data 图片不计入） */
+  missingLocalImages: number;
+}
+
+async function renderStandaloneHtmlReport(
   title: string,
   markdown: string,
   docPath: string | null,
   softLineBreaks?: boolean,
-): Promise<string> {
+): Promise<ExportHtmlReport> {
   const host = document.createElement('div');
   host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks, decorateTasks: true, highlightCode: true });
   await embedDiagramSvgs(host, 'html', Date.now());
+  preserveStandaloneTableAlign(host);
   const mathStyle = host.querySelector('.katex')
     ? `${await collectInlineKatexCss()}\n.katex { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }` : '';
 
-  // 本地图片内嵌为 data URI
+  // 本地图片内嵌为 data URI，并统计未能内嵌的本地图片
+  let missingLocalImages = 0;
   const imgs = [...host.querySelectorAll('img')];
   await Promise.all(
     imgs.map(async (img) => {
-      const local = resolveLocalFilePath(img.getAttribute('src') || '', docPath);
-      if (!local) return;
+      const src = img.getAttribute('src') || '';
+      const local = resolveLocalFilePath(src, docPath);
+      if (!local) {
+        // 未保存文档的相对路径、无法解析的本地路径以及未能内嵌的 asset 资源同样算缺图（与 Word / 长图 / PDF 口径一致）
+        if (isLocalImageSrc(src) || isAssetProtocolUrl(src)) missingLocalImages += 1;
+        return;
+      }
       try {
         const res = await bridge.readImageBase64(local);
         img.setAttribute('src', `data:${res.mime};base64,${res.base64}`);
       } catch {
         // 读取不到保留原引用
+        missingLocalImages += 1;
       }
     })
   );
 
   const safeTitle = title.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] || c));
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -1192,6 +1287,7 @@ export async function buildStandaloneHtml(
   .callout-box[data-kind="tip"] { --callout-tone: #3c7361; }
   .callout-box[data-kind="warning"] { --callout-tone: #9c6c2d; }
   .callout-box[data-kind="important"] { --callout-tone: #74568c; }
+  .callout-box[data-kind="caution"] { --callout-tone: #a63446; }
   .callout-head { display: flex; align-items: center; gap: 6px; font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: color-mix(in srgb, var(--callout-tone) 78%, #181d27); margin-bottom: 6px; }
   .callout-head::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--callout-tone); opacity: 0.85; flex-shrink: 0; }
   table { border-collapse: collapse; width: 100%; margin: 16px 0; }
@@ -1208,6 +1304,25 @@ export async function buildStandaloneHtml(
 </head>
 <body>${host.innerHTML}</body>
 </html>`;
+  return { html, missingLocalImages };
+}
+
+export async function buildStandaloneHtml(
+  title: string,
+  markdown: string,
+  docPath: string | null,
+  softLineBreaks?: boolean,
+): Promise<string> {
+  return (await renderStandaloneHtmlReport(title, markdown, docPath, softLineBreaks)).html;
+}
+
+export async function buildStandaloneHtmlWithReport(
+  title: string,
+  markdown: string,
+  docPath: string | null,
+  softLineBreaks?: boolean,
+): Promise<ExportHtmlReport> {
+  return renderStandaloneHtmlReport(title, markdown, docPath, softLineBreaks);
 }
 
 // ---------- 无页眉页脚离屏 PDF 印刷版 HTML（白底 + 代码高亮 + KaTeX 字体内联 + 本地图片内嵌） ----------
@@ -1417,13 +1532,13 @@ async function collectInlineKatexCss(): Promise<string> {
   return css;
 }
 
-export async function buildPrintHtml(
+async function renderPrintHtmlReport(
   title: string,
   markdown: string,
   docPath: string | null,
   editorDom?: HTMLElement | null,
   softLineBreaks?: boolean,
-): Promise<string> {
+): Promise<ExportHtmlReport> {
   const host = document.createElement('div');
   let useMarkdown = !editorDom;
   if (editorDom) {
@@ -1462,12 +1577,17 @@ export async function buildPrintHtml(
   }
   if (useMarkdown) host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks, decorateTasks: true, highlightCode: true });
   await embedDiagramSvgs(host, 'print', Date.now());
-  host.querySelectorAll('table, col, th, td').forEach(el => {
+  host.querySelectorAll<HTMLElement>('table, col, th, td').forEach((el) => {
+    const isCell = el.tagName === 'TH' || el.tagName === 'TD';
+    const align = isCell ? readCellAlign(el) : null;
     el.removeAttribute('width');
     el.removeAttribute('style');
+    el.removeAttribute('align');
+    if (isCell && align) el.style.textAlign = align;
   });
 
-  // 把图片内嵌成 data URI（兼容原始相对路径与 asset:// URL）
+  // 把图片内嵌成 data URI（兼容原始相对路径与 asset:// URL），统计最终仍未内嵌的本地图片
+  let missingLocalImages = 0;
   const imgs = [...host.querySelectorAll('img')];
   await Promise.all(
     imgs.map(async (img) => {
@@ -1483,22 +1603,30 @@ export async function buildPrintHtml(
           // 继续尝试从当前 WebView 拉取
         }
       }
-      if (/^https?:\/\/asset\.localhost|^asset:/i.test(src)) {
+      if (isAssetProtocolUrl(src)) {
         try {
           const r = await fetch(src);
-          if (!r.ok) return;
-          const blob = await r.blob();
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onerror = reader.onabort = () => reject(reader.error ?? new Error('图片读取已中止'));
-            reader.onload = () => resolve(String(reader.result || ''));
-            reader.readAsDataURL(blob);
-          });
-          if (dataUrl) img.setAttribute('src', dataUrl);
+          if (r.ok) {
+            const blob = await r.blob();
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onerror = reader.onabort = () => reject(reader.error ?? new Error('图片读取已中止'));
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.readAsDataURL(blob);
+            });
+            if (dataUrl) {
+              img.setAttribute('src', dataUrl);
+              return;
+            }
+          }
         } catch {
           // 忽略无法内联的图片
         }
+        missingLocalImages += 1;
+        return;
       }
+      // 未保存文档的相对路径或无法解析的本地路径同样算缺图；外链与 data 不计入
+      if (isLocalImageSrc(src)) missingLocalImages += 1;
     })
   );
 
@@ -1506,7 +1634,7 @@ export async function buildPrintHtml(
   const katexCss = hasMath ? await collectInlineKatexCss() : '';
   const safeTitle = title.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] || c));
 
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -1546,6 +1674,7 @@ export async function buildPrintHtml(
   .callout-box[data-kind="tip"] { --callout-tone: #3c7361; }
   .callout-box[data-kind="warning"] { --callout-tone: #9c6c2d; }
   .callout-box[data-kind="important"] { --callout-tone: #74568c; }
+  .callout-box[data-kind="caution"] { --callout-tone: #a63446; }
   .callout-head { display: flex; align-items: center; gap: 6px; font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: color-mix(in srgb, var(--callout-tone) 78%, #181d27); margin-bottom: 6px; }
   .callout-head::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--callout-tone); opacity: 0.85; flex-shrink: 0; }
   table { border-collapse: collapse; width: 100%; table-layout: auto; max-width: 100%; margin: 1em 0; font-size: 13.5px; break-inside: avoid; page-break-inside: avoid; }
@@ -1573,4 +1702,25 @@ export async function buildPrintHtml(
 </head>
 <body><div class="doc">${host.innerHTML}</div></body>
 </html>`;
+  return { html, missingLocalImages };
+}
+
+export async function buildPrintHtml(
+  title: string,
+  markdown: string,
+  docPath: string | null,
+  editorDom?: HTMLElement | null,
+  softLineBreaks?: boolean,
+): Promise<string> {
+  return (await renderPrintHtmlReport(title, markdown, docPath, editorDom, softLineBreaks)).html;
+}
+
+export async function buildPrintHtmlWithReport(
+  title: string,
+  markdown: string,
+  docPath: string | null,
+  editorDom?: HTMLElement | null,
+  softLineBreaks?: boolean,
+): Promise<ExportHtmlReport> {
+  return renderPrintHtmlReport(title, markdown, docPath, editorDom, softLineBreaks);
 }

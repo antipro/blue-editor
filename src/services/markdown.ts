@@ -26,6 +26,21 @@ const mdHtmlParser = new MarkdownIt({
   breaks: false,
 });
 
+// 普通引用块首段若是源码里显式转义的 `\[!KIND]`，给该引用块加临时属性，
+// 后续 DOM 后处理据此保留为普通引用块，不误升级为提示框。
+mdHtmlParser.core.ruler.before('text_join', 'literal_callout_marker', (state) => {
+  const tokens = state.tokens;
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i].type !== 'blockquote_open') continue;
+    if (tokens[i + 1].type !== 'paragraph_open' || tokens[i + 2].type !== 'inline') continue;
+    const first = tokens[i + 2].children?.[0];
+    // markdown-it v14 在 text_join 之前把源码里的 `\[` 转义与 `&#91;` 等实体都解析成 text_special（content 为 `[`）。
+    if (first?.type === 'text_special' && first.content === '[') {
+      tokens[i].attrSet('data-literal-callout', '1');
+    }
+  }
+});
+
 const imageExt = /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
 const documentExt = /\.(?:md|markdown|mdown|txt)$/i;
 
@@ -984,12 +999,17 @@ function buildEditorHtml(markdown: string): string {
 }
 
 function upgradeCallouts(root: DocumentFragment, editor: boolean) {
-  const labels: Record<string, string> = { note: '说明', tip: '提示', warning: '注意', important: '重点' };
+  const labels: Record<string, string> = { note: '说明', tip: '提示', warning: '注意', important: '重点', caution: '警示' };
   // 从内往外移动原节点，标题只吃掉紧挨着它的一个分隔符。
   for (const bq of [...root.querySelectorAll('blockquote')].reverse()) {
+    // 源码里显式转义的字面 `\[!KIND]` 是普通引用块，去掉临时属性并跳过，保留原始内容。
+    if (bq.hasAttribute('data-literal-callout')) {
+      bq.removeAttribute('data-literal-callout');
+      continue;
+    }
     const p = bq.firstElementChild;
     const first = p?.firstChild;
-    const match = first?.nodeValue?.match(/^\[!(NOTE|TIP|WARNING|IMPORTANT)\]/i);
+    const match = first?.nodeValue?.match(/^\[!(NOTE|TIP|WARNING|IMPORTANT|CAUTION)\]/i);
     if (!p || p.tagName !== 'P' || first?.nodeType !== Node.TEXT_NODE || !match) continue;
     const kind = match[1].toLowerCase();
     const rest = first.nodeValue!.slice(match[0].length);
@@ -1350,14 +1370,25 @@ function serializeBlocks(nodes?: JSONContent[], indent = '', blockLines?: BlockL
       }
       case 'blockquote': {
         const inner = serializeBlocks(n.content, '').split('\n');
+        // Markdown 会忽略开头的空段。首个非空行的字面标记要转义，链接 [!KIND](地址) 则要保留。
+        const first = inner.findIndex(Boolean);
+        if (first >= 0 && /^\[!(?:NOTE|TIP|WARNING|IMPORTANT|CAUTION)\](?!\()/i.test(inner[first])) {
+          inner[first] = `\\${inner[first]}`;
+        }
         parts.push(inner.map((line) => (line ? `> ${line}` : '>')).join('\n'));
         break;
       }
       case 'callout': {
         const kind = String(n.attrs?.kind || 'note').toUpperCase();
         const inner = serializeBlocks(n.content, '').split('\n');
-        // 下划线标题会把紧邻的提示框标签也读成标题正文。
-        if (n.content?.[0]?.type === 'heading' && !/^#{1,6} /.test(inner[0])) inner.unshift('');
+        // 下划线标题会把紧邻的提示框标签也读成标题正文；分隔线（或形态相同的首行）也要空一行隔开，
+        // 否则 `> ---` 紧贴标签会被当成 Setext 下划线标题，提示框和分隔线一起消失。
+        // 有序列表作为提示框首块（含首项为空或非 1 起始）同样补空引用行隔开，避免重开时退化成普通段落。
+        const first = n.content?.[0];
+        const firstType = first?.type;
+        if ((firstType === 'heading' && !/^#{1,6} /.test(inner[0])) ||
+            firstType === 'horizontalRule' || /^\s*(?:-+|=+)\s*$/.test(inner[0] ?? '') ||
+            firstType === 'orderedList') inner.unshift('');
         parts.push([`> [!${kind}]`, ...inner.map((line) => (line ? `> ${line}` : '>'))].join('\n'));
         break;
       }
@@ -1863,6 +1894,7 @@ function cleanTemplate(markdown: string, opts: CleanOptions, anchors?: PreviewAn
     if (opts.epub) collapseEpubTasks(tpl.content);
   }
   if (mode !== 'legacy') upgradeCallouts(tpl.content, false);
+  else tpl.content.querySelectorAll('blockquote[data-literal-callout]').forEach((bq) => bq.removeAttribute('data-literal-callout'));
   applyAlignRegions(tpl.content);
   const byElement = new Map<Element, PreviewAnchor>();
   if (anchors) for (const anchor of takeAnchors(tpl.content)) {

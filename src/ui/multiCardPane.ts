@@ -17,15 +17,22 @@ export interface MultiCardPaneDeps {
 
 let deps: MultiCardPaneDeps | undefined;
 let source: MultiCardSource | undefined;
-let mounted: { root: HTMLElement; refresh: () => void } | undefined;
+let mounted: { root: HTMLElement; refresh: (keepPage?: boolean) => void } | undefined;
 
 export function initMultiCardPane(next: MultiCardPaneDeps): void {
   deps = next;
 }
 
 export function updateMultiCardSource(next: MultiCardSource): void {
+  // 同一份稿件只切换皮肤（或重复刷新）时保留当前页；换了标题、正文或文档标识则回到第 1 页。
+  // 两边都传了 docKey 时优先按它区分不同目录下的同名同内容稿件，未传时沿用标题 + 正文兼容旧调用。
+  const bothHaveDocKey = source?.docKey != null && next.docKey != null;
+  const sameDocument = !!source
+    && source.title === next.title
+    && source.markdown === next.markdown
+    && (!bothHaveDocKey || source.docKey === next.docKey);
   source = { ...next };
-  mounted?.refresh();
+  mounted?.refresh(sameDocument);
 }
 
 export function destroyMultiCardPane(): void {
@@ -100,7 +107,8 @@ export function mountMultiCardPane(container: HTMLElement): void {
     const label = `第 ${index + 1} 页，共 ${plan.pages.length} 页`;
     canvas.hidden = false;
     canvas.setAttribute('aria-label', `${label}，${plan.pages[index].lines.map(line => line.text).join(' ')}`);
-    status.textContent = label + (plan.hintCount ? ` · ${plan.hintCount} 处内容请看原稿` : '');
+    status.textContent = label + (plan.hintCount ? ` · ${plan.hintCount} 处内容请看原稿` : '')
+      + (plan.coverTitleTruncated ? ' · 封面标题过长，已省略部分文字' : '');
     const active = pages.children[index] as HTMLElement;
     active.setAttribute('aria-current', 'page');
     pages.scrollLeft = active.offsetLeft - (pages.clientWidth - active.offsetWidth) / 2;
@@ -109,7 +117,8 @@ export function mountMultiCardPane(container: HTMLElement): void {
     if (focused === prev && prev.disabled && !next.disabled) next.focus();
   }
 
-  function refresh() {
+  function refresh(keepPage = false) {
+    const prevIndex = index;
     pages.replaceChildren();
     canvas.hidden = true;
     plan = undefined;
@@ -128,7 +137,8 @@ export function mountMultiCardPane(container: HTMLElement): void {
           fragment.append(marker);
         });
         pages.append(fragment);
-        showPage(0);
+        const target = keepPage ? Math.min(prevIndex, plan.pages.length - 1) : 0;
+        showPage(Math.max(0, target));
       } catch {
         plan = undefined;
         pages.replaceChildren();
@@ -203,8 +213,8 @@ export function mountMultiCardPane(container: HTMLElement): void {
     }
   }
 
-  mode.addEventListener('change', refresh);
-  cover.addEventListener('change', refresh);
+  mode.addEventListener('change', () => refresh());
+  cover.addEventListener('change', () => refresh());
   author.addEventListener('input', () => {
     if (!plan) return;
     plan = { ...plan, author: author.value.trim() || 'Blue Editor' };

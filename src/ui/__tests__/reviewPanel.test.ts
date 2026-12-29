@@ -294,3 +294,223 @@ describe('批注面板', () => {
     expect(panel.getState().annotations).toHaveLength(0);
   });
 });
+
+describe('写批注弹窗未保存保护', () => {
+  function selectFirstParagraph() {
+    // 保存批注后段落开头会插入编号，不能再假设段落首个子节点是纯文本。
+    const walker = document.createTreeWalker(get('.ProseMirror'), NodeFilter.SHOW_TEXT);
+    let node: Text | null = null;
+    while (walker.nextNode()) {
+      if (walker.currentNode.textContent?.includes('第一句')) {
+        node = walker.currentNode as Text;
+        break;
+      }
+    }
+    expect(node).not.toBeNull();
+    const range = document.createRange();
+    range.setStart(node!, 0);
+    range.setEnd(node!, 3);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    node!.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  }
+  function openComposer() {
+    selectFirstParagraph();
+    button('写批注').click();
+    return get<HTMLDialogElement>('.review-composer');
+  }
+  function draftArea() {
+    return get<HTMLTextAreaElement>('.review-composer textarea');
+  }
+  function typeDraft(value: string) {
+    const draft = draftArea();
+    draft.value = value;
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  function cancelButton() {
+    return document.querySelector<HTMLButtonElement>('.review-composer .review-bottom button')!;
+  }
+  function outsideClick(dlg: HTMLDialogElement, init: PointerEventInit = {}) {
+    const base = { bubbles: true, cancelable: true, isPrimary: true, button: 0, pointerId: 1, clientX: 100, clientY: 100 };
+    dlg.dispatchEvent(new PointerEvent('pointerdown', { ...base, ...init }));
+    dlg.dispatchEvent(new PointerEvent('pointerup', { ...base, ...init }));
+  }
+
+  it('新建批注没写字时点外部、点取消、按 Esc 都直接关闭，只打空格也不算写了内容', () => {
+    setup();
+    let dlg = openComposer();
+    expect(dlg.open).toBe(true);
+    expect(dlg.getAttribute('closedby')).toBe('any');
+    outsideClick(dlg);
+    expect(dlg.open).toBe(false);
+
+    dlg = openComposer();
+    cancelButton().click();
+    expect(dlg.open).toBe(false);
+
+    dlg = openComposer();
+    dlg.dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(dlg.open).toBe(false);
+
+    dlg = openComposer();
+    typeDraft('   ');
+    expect(dlg.getAttribute('closedby')).toBe('any');
+    outsideClick(dlg);
+    expect(dlg.open).toBe(false);
+  });
+
+  it('旧内核兜底外点关闭只认左键', () => {
+    setup();
+    const dlg = openComposer();
+    expect(dlg.getAttribute('closedby')).toBe('any');
+    outsideClick(dlg, { button: 2 });
+    expect(dlg.open).toBe(true);
+    outsideClick(dlg, { button: 1 });
+    expect(dlg.open).toBe(true);
+    outsideClick(dlg);
+    expect(dlg.open).toBe(false);
+  });
+
+  it('写了内容后点外部不关闭、不丢文字', () => {
+    setup();
+    const dlg = openComposer();
+    typeDraft('写了一半');
+    expect(dlg.getAttribute('closedby')).toBe('closerequest');
+    outsideClick(dlg);
+    expect(dlg.open).toBe(true);
+    expect(draftArea().value).toBe('写了一半');
+    outsideClick(dlg, { button: 2 });
+    expect(dlg.open).toBe(true);
+    expect(draftArea().value).toBe('写了一半');
+  });
+
+  it('有未保存内容时点取消要确认两次，继续输入会撤掉确认提示', () => {
+    setup();
+    const dlg = openComposer();
+    typeDraft('第一版');
+    cancelButton().click();
+    expect(dlg.open).toBe(true);
+    expect(draftArea().value).toBe('第一版');
+    expect(cancelButton().textContent).toBe('放弃批注？');
+    expect(get('.review-composer .review-error').textContent).toContain('未保存');
+
+    typeDraft('第一版补充');
+    expect(cancelButton().textContent).toBe('取消');
+    expect(get('.review-composer .review-error').textContent).toBe('');
+
+    cancelButton().click();
+    expect(dlg.open).toBe(true);
+    cancelButton().click();
+    expect(dlg.open).toBe(false);
+  });
+
+  it('有未保存内容时按 Esc 首次提示不关闭，再按一次才放弃关闭', () => {
+    setup();
+    const dlg = openComposer();
+    typeDraft('第二版');
+    const esc = () => {
+      const event = new Event('cancel', { cancelable: true });
+      dlg.dispatchEvent(event);
+      return event;
+    };
+    expect(esc().defaultPrevented).toBe(true);
+    expect(dlg.open).toBe(true);
+    expect(draftArea().value).toBe('第二版');
+    expect(cancelButton().textContent).toBe('放弃批注？');
+    expect(esc().defaultPrevented).toBe(true);
+    expect(dlg.open).toBe(false);
+  });
+
+  it('有未保存内容时点关闭按钮同样先提示再关闭', () => {
+    setup();
+    const dlg = openComposer();
+    typeDraft('内容');
+    const close = dlg.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!;
+    close.click();
+    expect(dlg.open).toBe(true);
+    expect(draftArea().value).toBe('内容');
+    expect(cancelButton().textContent).toBe('放弃批注？');
+    close.click();
+    expect(dlg.open).toBe(false);
+  });
+
+  it('点快捷标签算未保存内容，点外面不关，取消需二次确认', () => {
+    setup();
+    const dlg = openComposer();
+    expect(dlg.getAttribute('closedby')).toBe('any');
+    button('补证据').click();
+    expect(draftArea().value).toBe('补证据');
+    expect(dlg.getAttribute('closedby')).toBe('closerequest');
+    outsideClick(dlg);
+    expect(dlg.open).toBe(true);
+    cancelButton().click();
+    expect(dlg.open).toBe(true);
+    expect(draftArea().value).toBe('补证据');
+    cancelButton().click();
+    expect(dlg.open).toBe(false);
+  });
+
+  it('编辑已有批注未改动直接关闭，改回原文又可以直接关闭', () => {
+    setup();
+    add();
+    button('编辑批注 1').click();
+    const dlg = get<HTMLDialogElement>('.review-composer');
+    expect(dlg.open).toBe(true);
+    expect(draftArea().value).toBe('补证据');
+    expect(dlg.getAttribute('closedby')).toBe('any');
+    cancelButton().click();
+    expect(dlg.open).toBe(false);
+
+    button('编辑批注 1').click();
+    expect(dlg.open).toBe(true);
+    typeDraft('补证据，再精简');
+    expect(dlg.getAttribute('closedby')).toBe('closerequest');
+    typeDraft('补证据');
+    expect(dlg.getAttribute('closedby')).toBe('any');
+    cancelButton().click();
+    expect(dlg.open).toBe(false);
+
+    button('编辑批注 1').click();
+    typeDraft('补证据，再精简');
+    outsideClick(dlg);
+    expect(dlg.open).toBe(true);
+    expect(draftArea().value).toBe('补证据，再精简');
+    cancelButton().click();
+    expect(dlg.open).toBe(true);
+    cancelButton().click();
+    expect(dlg.open).toBe(false);
+  });
+
+  it('保存批注、切换文档和挂起审阅都能直接关闭弹窗，不被未保存保护拦住', () => {
+    const { store } = setup();
+    let dlg = openComposer();
+    typeDraft('写完保存');
+    expect(dlg.getAttribute('closedby')).toBe('closerequest');
+    button('保存批注').click();
+    expect(dlg.open).toBe(false);
+    expect(store.load(docKey).annotations[0]).toMatchObject({ comment: '写完保存' });
+
+    dlg = openComposer();
+    typeDraft('切文档前写了一半');
+    expect(dlg.getAttribute('closedby')).toBe('closerequest');
+    panel.openDocument({ docKey: 'other', text: '另一篇', displayPath: 'b.md' });
+    expect(dlg.open).toBe(false);
+
+    panel.openDocument({ docKey, text: source, displayPath: 'docs/a.md' });
+    dlg = openComposer();
+    typeDraft('挂起前写了一半');
+    expect(dlg.getAttribute('closedby')).toBe('closerequest');
+    panel.suspend();
+    expect(dlg.open).toBe(false);
+  });
+
+  it('复制预览弹窗仍保持 closedby=any，不受批注保护影响', () => {
+    setup();
+    add();
+    panel.showPreview();
+    const preview = get<HTMLDialogElement>('.review-preview');
+    expect(preview.getAttribute('closedby')).toBe('any');
+    outsideClick(preview);
+    expect(preview.open).toBe(false);
+  });
+});

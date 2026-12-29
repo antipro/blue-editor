@@ -14,6 +14,8 @@ const source = { title: '文稿', markdown: '# 标题\n导语\n## 第二节\n正
 const btn = (name: string) => document.querySelector<HTMLButtonElement>(`.mc-${name}`)!;
 const pages = () => document.querySelectorAll<HTMLButtonElement>('.mc-pages button');
 const cover = () => document.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+const status = () => document.querySelector('.mc-status')?.textContent || '';
+let charWidth = 24;
 const mode = (value: string) => {
   const select = document.querySelector('select')!;
   select.value = value;
@@ -22,9 +24,10 @@ const mode = (value: string) => {
 
 beforeEach(() => {
   vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+  charWidth = 24;
   const ctx = new Proxy({
     createLinearGradient: () => ({ addColorStop() {} }),
-    measureText: (text: string) => ({ width: text.length * 24 }),
+    measureText: (text: string) => ({ width: text.length * charWidth }),
   }, { get: (obj, key) => Reflect.get(obj, key) ?? (() => {}) });
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(cb => cb(new Blob(['png'], { type: 'image/png' })));
@@ -168,5 +171,74 @@ describe('多页卡片面板', () => {
     await Promise.resolve();
     expect(io.writeBinaryFile).not.toHaveBeenCalled();
     expect(io.showToast).not.toHaveBeenCalled();
+  });
+
+  it('同一份稿件切换皮肤时停留在当前页，换成另一篇稿件回到第 1 页', () => {
+    mode('hr');
+    expect(pages()).toHaveLength(3);
+    pages()[2].click();
+    expect(pages()[2].getAttribute('aria-current')).toBe('page');
+    expect(status()).toContain('第 3 页');
+
+    updateMultiCardSource({ ...source, skin: 'porcelain' });
+    expect(pages()).toHaveLength(3);
+    expect(pages()[2].getAttribute('aria-current')).toBe('page');
+    expect(status()).toContain('第 3 页');
+
+    updateMultiCardSource({ ...source, title: '另一篇', markdown: '# 另一篇\n正文', skin: 'porcelain' });
+    expect(pages()[0].getAttribute('aria-current')).toBe('page');
+    expect(status()).toContain('第 1 页');
+
+    pages()[1].click();
+    updateMultiCardSource({ ...source, markdown: source.markdown + '\n新增正文', skin: 'porcelain' });
+    expect(pages()[0].getAttribute('aria-current')).toBe('page');
+    expect(status()).toContain('第 1 页');
+  });
+
+  it('两份同名同内容稿件按 docKey 区分，不会互相沿用页码；未传 docKey 时仍按标题和正文判断', () => {
+    mode('hr');
+    expect(pages()).toHaveLength(3);
+    pages()[2].click();
+    expect(status()).toContain('第 3 页');
+
+    // 同 docKey 只换皮肤保留当前页
+    updateMultiCardSource({ ...source, docKey: '/A/同名.md', skin: 'porcelain' });
+    expect(status()).toContain('第 3 页');
+    // 不同目录下同名同内容：docKey 不同必须回到第 1 页
+    updateMultiCardSource({ ...source, docKey: '/B/同名.md', skin: 'porcelain' });
+    expect(pages()[0].getAttribute('aria-current')).toBe('page');
+    expect(status()).toContain('第 1 页');
+    // 未传 docKey 的旧调用仍按标题 + 正文判断同稿
+    pages()[2].click();
+    expect(status()).toContain('第 3 页');
+    updateMultiCardSource({ ...source, skin: 'porcelain' });
+    expect(status()).toContain('第 3 页');
+  });
+
+  it('新皮肤排版页数变少时安全停在最后一页', () => {
+    const body = Array.from({ length: 6 }, (_, i) => `第${i + 1}段${'内容'.repeat(31)}`).join('\n\n');
+    const longMarkdown = `# 标题\n\n${body}`;
+    charWidth = 48;
+    updateMultiCardSource({ title: '长文', markdown: longMarkdown, skin: 'paper' });
+    const before = pages().length;
+    expect(before).toBeGreaterThan(2);
+    pages()[before - 1].click();
+    expect(status()).toContain(`第 ${before} 页`);
+
+    charWidth = 8;
+    updateMultiCardSource({ title: '长文', markdown: longMarkdown, skin: 'porcelain' });
+    const after = pages().length;
+    expect(after).toBeLessThan(before);
+    expect(pages()[after - 1].getAttribute('aria-current')).toBe('page');
+    expect(status()).toContain(`第 ${after} 页`);
+  });
+
+  it('封面标题超过 5 行时状态栏显示提示，关闭封面后不显示', () => {
+    expect(status()).not.toContain('封面标题过长');
+    updateMultiCardSource({ title: '长标题', markdown: `# ${'甲'.repeat(141)}\n\n正文`, skin: 'paper' });
+    expect(status()).toContain('封面标题过长，已省略部分文字');
+    expect(status()).toContain('第 1 页');
+    cover().click();
+    expect(status()).not.toContain('封面标题过长');
   });
 });

@@ -308,8 +308,8 @@ describe('H4 发布操作与预览使用同一份稿件', () => {
   it('导出 Word、HTML 和 PDF 均锁定 A 的文件名、路径、正文和富文本节点', async () => {
     const { changeTab, pick, getMarkdown } = setupPublish();
     const docx = vi.spyOn(publish, 'exportDocxBytes').mockResolvedValue(new Uint8Array());
-    const html = vi.spyOn(publish, 'buildStandaloneHtml').mockResolvedValue('网页');
-    const print = vi.spyOn(publish, 'buildPrintHtml');
+    const html = vi.spyOn(publish, 'buildStandaloneHtmlWithReport').mockResolvedValue({ html: '网页', missingLocalImages: 0 });
+    const print = vi.spyOn(publish, 'buildPrintHtmlWithReport');
     const pdf = vi.spyOn(bridge, 'exportPdf').mockResolvedValue('A.pdf');
     vi.spyOn(bridge, 'onExportProgress').mockResolvedValue(vi.fn());
     changeTab();
@@ -331,7 +331,7 @@ describe('H4 发布操作与预览使用同一份稿件', () => {
 
   it('命令面板在弹窗关闭后导出当前稿，保存框打开期间的修改不混入', async () => {
     const { tab, changeTab, pick } = setupPublish();
-    const html = vi.spyOn(publish, 'buildStandaloneHtml').mockResolvedValue('网页');
+    const html = vi.spyOn(publish, 'buildStandaloneHtmlWithReport').mockResolvedValue({ html: '网页', missingLocalImages: 0 });
     $<HTMLDialogElement>('publish-dialog').close();
     changeTab();
     const target = pending<string>();

@@ -417,13 +417,42 @@ export const MathBlock = Node.create({
 });
 
 /* Callout 标签：纯中文，克制优雅 */
+const CALLOUT_KINDS = ['note', 'tip', 'warning', 'important', 'caution'] as const;
 const CALLOUT_LABELS: Record<string, string> = {
   note: '说明',
   tip: '提示',
   warning: '注意',
   important: '重点',
+  caution: '警示',
 };
-const CALLOUT_ORDER = ['note', 'tip', 'warning', 'important'];
+const CALLOUT_ORDER = ['note', 'tip', 'warning', 'important', 'caution'];
+const CALLOUT_MARKER_LINE = /^\s*\[!(NOTE|TIP|WARNING|IMPORTANT|CAUTION)\]\s*$/i;
+
+function normalizeCalloutKind(value: unknown): string {
+  const kind = String(value ?? '').trim().toLowerCase();
+  return (CALLOUT_KINDS as readonly string[]).includes(kind) ? kind : 'note';
+}
+
+// 整段标记都在行内代码里时不触发手打转换。
+function calloutRangeHasCodeMark(doc: PMNode, from: number, to: number): boolean {
+  let found = false;
+  doc.nodesBetween(from, to, (node) => {
+    if (found) return false;
+    if (node.isText && node.marks.some(mark => mark.type.name === 'code' || mark.type.spec.code)) found = true;
+    return !node.isText;
+  });
+  return found;
+}
+
+// 首段必须全是普通文字：含图片、公式、硬换行等非文本节点，或行内代码、链接时，不能当作纯标记段处理。
+function calloutMarkerParagraphIsPlain(node: PMNode): boolean {
+  let plain = true;
+  node.forEach(child => {
+    if (!child.isText || child.marks.some(mark =>
+      mark.type.name === 'code' || mark.type.spec.code || mark.type.name === 'link')) plain = false;
+  });
+  return plain;
+}
 
 /** 精美 Callout 提示框（对应 Markdown `> [!TIP]` 等语法） */
 export const Callout = Node.create({
@@ -436,7 +465,7 @@ export const Callout = Node.create({
     return {
       kind: {
         default: 'tip',
-        parseHTML: (el) => (el.getAttribute('data-kind') || 'note').toLowerCase(),
+        parseHTML: (el) => normalizeCalloutKind(el.getAttribute('data-kind')),
         renderHTML: (attrs) => ({ 'data-type': 'callout', 'data-kind': attrs.kind }),
       },
     };
@@ -450,11 +479,121 @@ export const Callout = Node.create({
     return ['div', mergeAttributes(HTMLAttributes, { class: 'callout-box' }), 0];
   },
 
+  addInputRules() {
+    const marker = '(NOTE|TIP|WARNING|IMPORTANT|CAUTION)';
+    // 引用块第一段开头输入 `[!KIND] `：把整个引用块原位升级为提示框。
+    const convertBlockquote = (props: { state: EditorState; range: { from: number; to: number }; match: RegExpMatchArray }) => {
+      const { state, range, match } = props;
+      const editor = this.editor;
+      if (!editor?.isEditable || editor.view.composing) return null;
+      const calloutType = state.schema.nodes.callout;
+      if (!calloutType) return null;
+      const $start = state.doc.resolve(range.from);
+      if ($start.parent.type.name !== 'paragraph') return null;
+      if (!calloutMarkerParagraphIsPlain($start.parent)) return null;
+      const container = $start.node(-1);
+      if (container.type.name !== 'blockquote' || $start.index(-1) !== 0) return null;
+      if (inTableCell($start)) return null;
+      if (calloutRangeHasCodeMark(state.doc, range.from, range.to)) return null;
+      const parent = $start.node(-2);
+      const index = $start.index(-2);
+      if (!parent.canReplaceWith(index, index + 1, calloutType)) return null;
+      const kind = normalizeCalloutKind(match[1]);
+      const tr = closeHistory(state.tr).setTime(0);
+      const bqPos = $start.before(-1);
+      tr.delete(range.from, range.to);
+      const blockquote = tr.doc.nodeAt(bqPos);
+      if (!blockquote || blockquote.type.name !== 'blockquote') return null;
+      tr.replaceWith(bqPos, bqPos + blockquote.nodeSize, calloutType.create({ kind }, blockquote.content));
+      tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(bqPos + 2, tr.doc.content.size)), 1));
+      return;
+    };
+    // 普通段落一次性输入 `> [!KIND] `：直接替换为提示框，不经过引用块。
+    const convertParagraph = (props: { state: EditorState; range: { from: number; to: number }; match: RegExpMatchArray }) => {
+      const { state, range, match } = props;
+      const editor = this.editor;
+      if (!editor?.isEditable || editor.view.composing) return null;
+      const calloutType = state.schema.nodes.callout;
+      if (!calloutType) return null;
+      const $start = state.doc.resolve(range.from);
+      if ($start.parent.type.name !== 'paragraph') return null;
+      if (!calloutMarkerParagraphIsPlain($start.parent)) return null;
+      for (let depth = $start.depth - 1; depth > 0; depth--) {
+        const name = $start.node(depth).type.name;
+        if (name === 'blockquote' || name === 'callout') return null;
+      }
+      if (inTableCell($start)) return null;
+      if (calloutRangeHasCodeMark(state.doc, range.from, range.to)) return null;
+      const container = $start.node(-1);
+      const index = $start.index(-1);
+      if (!container.canReplaceWith(index, index + 1, calloutType)) return null;
+      const kind = normalizeCalloutKind(match[1]);
+      const tr = closeHistory(state.tr).setTime(0);
+      const paraPos = $start.before();
+      tr.delete(range.from, range.to);
+      const paragraph = tr.doc.nodeAt(paraPos);
+      if (!paragraph || paragraph.type.name !== 'paragraph') return null;
+      tr.replaceWith(paraPos, paraPos + paragraph.nodeSize, calloutType.create({ kind }, paragraph));
+      tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(paraPos + 2, tr.doc.content.size)), 1));
+      return;
+    };
+    return [
+      new InputRule({ find: new RegExp(`^\\[!${marker}\\] $`, 'i'), handler: convertBlockquote }),
+      new InputRule({ find: new RegExp(`^> \\[!${marker}\\] $`, 'i'), handler: convertParagraph }),
+    ];
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      // 引用块第一段只有 `[!KIND]` 时按回车：升级为提示框，标记段清空或移除。
+      Enter: () => {
+        const { editor } = this;
+        if (!editor.isEditable || editor.view.composing) return false;
+        const { state } = editor;
+        const { selection } = state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        if ($from.parent.type.name !== 'paragraph') return false;
+        if ($from.parentOffset !== $from.parent.content.size) return false;
+        const container = $from.node(-1);
+        if (container.type.name !== 'blockquote' || $from.index(-1) !== 0) return false;
+        if (inTableCell($from)) return false;
+        if (!calloutMarkerParagraphIsPlain($from.parent)) return false;
+        const match = CALLOUT_MARKER_LINE.exec($from.parent.textContent);
+        if (!match) return false;
+        if (calloutRangeHasCodeMark(state.doc, $from.start(), $from.end())) return false;
+        const calloutType = state.schema.nodes.callout;
+        const paragraphType = state.schema.nodes.paragraph;
+        if (!calloutType || !paragraphType) return false;
+        const parent = $from.node(-2);
+        const index = $from.index(-2);
+        if (!parent.canReplaceWith(index, index + 1, calloutType)) return false;
+        const kind = normalizeCalloutKind(match[1]);
+        const blockquote = $from.node(-1);
+        const bqPos = $from.before(-1);
+        const content: PMNode[] = [];
+        if (blockquote.childCount === 1) content.push(paragraphType.create());
+        else {
+          const nextNode = blockquote.child(1);
+          // 只有紧跟的节点能直接放文本光标（段落、标题等）才移除标记段；
+          // 公式、分隔线、列表、表格等非文本块前面保留一个空段落承接光标，避免覆盖内容或跳出提示框。
+          if (!nextNode.isTextblock) content.push(paragraphType.create());
+          for (let i = 1; i < blockquote.childCount; i++) content.push(blockquote.child(i));
+        }
+        const tr = closeHistory(state.tr).setTime(0);
+        tr.replaceWith(bqPos, bqPos + blockquote.nodeSize, calloutType.create({ kind }, content));
+        tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(bqPos + 2, tr.doc.content.size)), 1));
+        editor.view.dispatch(tr.scrollIntoView());
+        return true;
+      },
+    };
+  },
+
   addNodeView() {
     return ({ node, editor, getPos }) => {
       const dom = document.createElement('div');
       dom.className = 'callout-box';
-      let kind = String(node.attrs.kind || 'tip');
+      let kind = normalizeCalloutKind(node.attrs.kind);
       dom.dataset.kind = kind;
 
       const head = document.createElement('div');
@@ -480,7 +619,7 @@ export const Callout = Node.create({
         contentDOM,
         update(updatedNode) {
           if (updatedNode.type.name !== 'callout') return false;
-          kind = String(updatedNode.attrs.kind || 'note');
+          kind = normalizeCalloutKind(updatedNode.attrs.kind);
           dom.dataset.kind = kind;
           head.textContent = CALLOUT_LABELS[kind] || CALLOUT_LABELS.note;
           return true;

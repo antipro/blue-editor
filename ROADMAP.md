@@ -4,7 +4,7 @@
 
 ## 当前节奏
 
-`v1.15.0` 已发布。现在可以在原文旁写批注，逐轮核对改稿，也能把长文做成一组 3:4 图文卡片。后续安排会参考 [GitHub Issues](https://github.com/betterblueblue/blue-editor/issues) 里的反馈。
+`v1.15.2` 已发布。补全了 GitHub 五种官方警示框并支持在排版正文里直接手打生成，表格排版、防误删与打印导出、查找替换、AI 批注和导出提示也全面打磨得更顺手。现在可以在原文旁写批注，逐轮核对改稿，也能把长文做成一组 3:4 图文卡片。后续安排会参考 [GitHub Issues](https://github.com/betterblueblue/blue-editor/issues) 里的反馈。
 
 ## 最近已完成（v1.15.0）
 
@@ -38,4 +38,3 @@ v1.9.4 – v1.14.0 的完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 - **长期技术调研：评估 `egoist/mygo` 纯 Go 原生方案（暂不立项迁移）**：关注 `egoist/mygo`（如 `ArcMD` 采用的纯 Go + 原生 GPU 渲染路线）及其正式版成熟度；待其脱离 Beta 且 Windows/macOS 中文输入法、多屏 DPI 与资源释放稳定后，再考虑做最小原型同机对比常驻内存、启动速度、安装包体积，以及 Mermaid、KaTeX 与公众号/知乎富文本复制的移植代价，确认综合收益明显高于维护成本前保持现有 Tauri 2 架构
 - 维护 `docs/USER_GUIDE.md` 简易使用手册与常见问题（每次发版同步标题版本号与新增功能）
-- **补齐独立 HTML 与 PDF 导出时的本地缺图统计与提示**：当文档中存在缺失或超过 10 MB 未能内嵌的本地图片时，像 Word 和高清长图一样明确告知未嵌入张数，避免静默提示导出完成

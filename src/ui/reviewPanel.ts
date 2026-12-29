@@ -78,13 +78,13 @@ function floatAt(el: HTMLElement, box: DOMRect) {
   el.style.top = `${Math.max(8, Math.min(innerHeight - height - 8, top < 8 ? box.bottom + 10 : top))}px`;
   el.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, box.left + (box.width - width) / 2))}px`;
 }
-function dialog(name: string, title: HTMLElement) {
+function dialog(name: string, title: HTMLElement, onRequestClose?: () => void) {
   const el = element('dialog', `review-ui review-${name}`);
   title.id = `review-title-${++instance}`;
   el.setAttribute('aria-labelledby', title.id);
   el.setAttribute('closedby', 'any');
   const row = element('div', 'review-row');
-  row.append(title, iconButton('关闭', 'close', () => el.close()));
+  row.append(title, iconButton('关闭', 'close', () => (onRequestClose ? onRequestClose() : el.close())));
   el.append(row);
   if (!('closedBy' in HTMLDialogElement.prototype)) {
     let down = false;
@@ -92,8 +92,14 @@ function dialog(name: string, title: HTMLElement) {
       const r = el.getBoundingClientRect();
       return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
     }
-    el.addEventListener('pointerdown', e => { down = outside(e); });
-    el.addEventListener('pointerup', e => { if (down && outside(e)) el.close(); });
+    // 旧 WebView 没有 closedby 属性：只有允许随手关闭（any）且是左键主按键按下才认这次外点。
+    const canDismiss = (e: PointerEvent) =>
+      el.open && e.button === 0 && el.getAttribute('closedby') === 'any';
+    el.addEventListener('pointerdown', e => { down = canDismiss(e) && outside(e); });
+    el.addEventListener('pointerup', e => {
+      if (down && canDismiss(e) && outside(e)) el.close();
+      down = false;
+    });
   }
   return el;
 }
@@ -111,6 +117,8 @@ export function initReviewPanel(deps: ReviewPanelDeps) {
   let external = false;
   let comparing = false, index = 0, active: string | undefined;
   let picked: Picked | null = null, editing: ReviewAnnotation | undefined;
+  let initialDraft = '';
+  let confirmDiscard = false;
   let suspended = false;
   let large = false, previewSource = '', copyId = 0;
 
@@ -155,7 +163,7 @@ export function initReviewPanel(deps: ReviewPanelDeps) {
   toolbar.append(button('写批注', () => { if (picked) compose(picked.box); }, 'review-accent', 'note'),
     element('span', 'review-separator'), button('复制原文', copySelection, '', 'copy'));
   const title = element('h1', '');
-  const composer = dialog('composer', title);
+  const composer = dialog('composer', title, requestCloseComposer);
   const snippet = element('div', 'review-extract');
   const draft = element('textarea', '');
   draft.setAttribute('aria-labelledby', title.id);
@@ -169,18 +177,35 @@ export function initReviewPanel(deps: ReviewPanelDeps) {
   for (const label of ['补证据', '再精简', '有风险']) quick.append(button(label, () => {
     draft.value += (draft.value ? '，' : '') + label;
     save.disabled = !editing && !picked;
+    resetDiscardPrompt();
+    syncComposerGuard();
     draft.focus();
   }));
-  draft.addEventListener('input', () => { save.disabled = !draft.value.trim() || (!editing && !picked); });
+  draft.addEventListener('input', () => {
+    save.disabled = !draft.value.trim() || (!editing && !picked);
+    resetDiscardPrompt();
+    syncComposerGuard();
+  });
   draft.addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229 || e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
     e.preventDefault();
     save.click();
   });
   const actions = element('div', 'review-row review-bottom');
+  const cancelBtn = button('取消', requestCloseComposer);
   actions.append(element('small', '', /Mac/.test(navigator.platform) ? '⌘ + Enter 保存' : 'Ctrl + Enter 保存'),
-    button('取消', () => composer.close()), save);
+    cancelBtn, save);
   composer.append(snippet, draft, quick, error, actions);
+  composer.addEventListener('cancel', e => {
+    // Esc 统一走内部确认：没有改动直接关闭，有没保存的内容时先提示，再按一次才放弃。
+    e.preventDefault();
+    requestCloseComposer();
+  });
+  composer.addEventListener('close', () => {
+    confirmDiscard = false;
+    cancelBtn.textContent = '取消';
+    composer.setAttribute('closedby', 'any');
+  });
   const preview = dialog('preview', element('h1', '', '给 AI 的修改意见'));
   const copied = element('div', 'review-copied');
   copied.setAttribute('role', 'status');
@@ -193,6 +218,36 @@ export function initReviewPanel(deps: ReviewPanelDeps) {
   function notify(msg: string) {
     if (deps.onToast) deps.onToast(msg);
     else status.textContent = msg;
+  }
+  const discardPrompt = '还有未保存的批注内容，再点一次取消将放弃，或点保存批注。';
+  function isDraftDirty() {
+    return editing ? draft.value !== initialDraft : draft.value.trim().length > 0;
+  }
+  function syncComposerGuard() {
+    // 没有改动时允许随手点外面关掉；写了内容后必须明确点保存、取消或再按一次 Esc。
+    composer.setAttribute('closedby', isDraftDirty() ? 'closerequest' : 'any');
+  }
+  function resetDiscardPrompt() {
+    if (!confirmDiscard) return;
+    confirmDiscard = false;
+    cancelBtn.textContent = '取消';
+    if (error.textContent === discardPrompt) error.textContent = '';
+  }
+  function forceCloseComposer() {
+    resetDiscardPrompt();
+    confirmDiscard = false;
+    cancelBtn.textContent = '取消';
+    if (composer.open) composer.close();
+  }
+  function requestCloseComposer() {
+    if (!composer.open) return;
+    if (!isDraftDirty() || confirmDiscard) {
+      forceCloseComposer();
+      return;
+    }
+    confirmDiscard = true;
+    cancelBtn.textContent = '放弃批注？';
+    error.textContent = discardPrompt;
   }
   function persist(next: DocumentReviewState) {
     if (!store.save(next)) {
@@ -360,11 +415,15 @@ export function initReviewPanel(deps: ReviewPanelDeps) {
   function compose(box: DOMRect, note?: ReviewAnnotation) {
     toolbar.hidden = true;
     editing = note;
+    initialDraft = note?.comment ?? '';
+    confirmDiscard = false;
+    cancelBtn.textContent = '取消';
     title.textContent = note ? '编辑批注' : '写批注';
     snippet.textContent = note?.quote ?? picked!.plain;
-    draft.value = note?.comment ?? '';
+    draft.value = initialDraft;
     error.textContent = '';
     save.disabled = !draft.value.trim();
+    syncComposerGuard();
     composer.showModal();
     floatAt(composer, box);
     draft.focus();
@@ -373,11 +432,12 @@ export function initReviewPanel(deps: ReviewPanelDeps) {
   function saveNote() {
     const comment = draft.value.trim();
     if (!comment || !composer.open || (!editing && !picked)) return;
+    resetDiscardPrompt();
     const note = editing ? { ...editing, comment, updatedAt: Date.now() }
       : createReviewAnnotation(text, picked!.start, picked!.end, comment);
     const annotations = editing ? state.annotations.map(a => a.id === note.id ? note : a) : [...state.annotations, note];
     if (!persist({ ...state, annotations })) return;
-    composer.close();
+    forceCloseComposer();
     window.getSelection()?.removeAllRanges();
     active = note.id;
     render();
@@ -467,7 +527,9 @@ export function initReviewPanel(deps: ReviewPanelDeps) {
     epoch++;
     hide();
     if (preview.open) preview.close();
-    if (composer.open) composer.close();
+    if (composer.open) forceCloseComposer();
+    confirmDiscard = false;
+    cancelBtn.textContent = '取消';
     picked = null;
     editing = undefined;
     prompt.textContent = previewSource = draft.value = snippet.textContent = status.textContent = '';
@@ -525,6 +587,7 @@ export function initReviewPanel(deps: ReviewPanelDeps) {
         if (loc?.status === 'found') picked = { ...picked, start: loc.start, end: loc.end };
         else {
           picked = null;
+          resetDiscardPrompt();
           error.textContent = '选中的原文已变化，请先复制批注内容，再重新选择原文。';
           save.disabled = true;
         }

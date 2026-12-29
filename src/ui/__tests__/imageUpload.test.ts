@@ -1785,7 +1785,7 @@ describe('发布与导出弹窗的本机图床联动', () => {
     dom.innerHTML = '<pre><code>旧稿</code></pre><img src="https://cdn.example.com/broken.png?sig=FAKE">';
     const html = dom.innerHTML;
     initDialog({ isSourceMode: () => false, getEditorDom: () => dom });
-    const build = vi.spyOn(publish, 'buildPrintHtml').mockRejectedValue(new Error('仅读取打印入参'));
+    const build = vi.spyOn(publish, 'buildPrintHtmlWithReport').mockRejectedValue(new Error('仅读取打印入参'));
     await handleExportEpub();
     dom.textContent = '新稿';
     await handleExportPdf();
@@ -1846,11 +1846,11 @@ describe('发布与导出弹窗的本机图床联动', () => {
     initDialog();
     vi.spyOn(bridge, 'pickSaveFile').mockImplementation(async name => name);
     vi.spyOn(bridge, 'writeBinaryFile').mockResolvedValue(undefined);
-    vi.spyOn(publish, 'buildStandaloneHtml').mockResolvedValue('<html></html>');
+    vi.spyOn(publish, 'buildStandaloneHtmlWithReport').mockResolvedValue({ html: '<html></html>', missingLocalImages: 0 });
     await handleExportHtml();
     expect(toast).toHaveBeenLastCalledWith('单文件 HTML 导出完成：有 1 张外链图片需要联网才能显示');
 
-    vi.spyOn(publish, 'buildPrintHtml').mockRejectedValue(new Error('停止打印测试'));
+    vi.spyOn(publish, 'buildPrintHtmlWithReport').mockRejectedValue(new Error('停止打印测试'));
     await handleExportPdf();
     expect(toast).toHaveBeenCalledWith('有 1 张外链图片需要联网才能显示');
 

@@ -1,6 +1,7 @@
 import { createBlueEditor } from '../../editor/createEditor';
 import { describe, expect, it, vi } from 'vitest';
 import type { JSONContent } from '@tiptap/core';
+import type { Node as PMNode } from '@tiptap/pm/model';
 import {
   decodeRawHtmlB64,
   editorJsonToMarkdown,
@@ -924,7 +925,7 @@ describe('文档软换行', () => {
     expect(editorJsonToMarkdown({ content: [table] })).toBe('| 甲&#10;乙<br>丙<br>丁 |\n| --- |\n');
   });
 
-  it.each([['NOTE', '说明'], ['TIP', '提示'], ['WARNING', '注意'], ['IMPORTANT', '重点']])('识别嵌套 %s，保留正文换行，锚点仍指向原行', (kind, label) => {
+  it.each([['NOTE', '说明'], ['TIP', '提示'], ['WARNING', '注意'], ['IMPORTANT', '重点'], ['CAUTION', '警示']])('识别嵌套 %s，保留正文换行，锚点仍指向原行', (kind, label) => {
     const md = `> [!${kind}]\n> 甲\n> 乙\n>\n> > [!TIP]  \n> > 内文\n\n末段`;
     const rich = parseFragment(markdownToEditorHtml(md));
     expect(rich.querySelectorAll('[data-type="callout"]')).toHaveLength(2);
@@ -938,6 +939,304 @@ describe('文档软换行', () => {
       expect(fragment.querySelector('p')?.innerHTML).toBe(on ? '甲<br>乙' : '甲 乙');
       expect(fragment.querySelector('.callout-box .callout-box p')?.innerHTML).toBe('内文');
     }
+  });
+
+  it('五种提示框（含小写 [!caution]）解析与 Markdown 保存往返无损', () => {
+    for (const kind of ['NOTE', 'TIP', 'WARNING', 'IMPORTANT', 'CAUTION']) {
+      for (const written of [kind, kind.toLowerCase()]) {
+        const md = `> [!${written}]\n> 正文第一行\n>\n> 正文第二行`;
+        const rich = parseFragment(markdownToEditorHtml(md));
+        const box = rich.querySelector('[data-type="callout"]');
+        expect(box?.getAttribute('data-kind')).toBe(kind.toLowerCase());
+        const saved = editorJsonToMarkdown({
+          content: [{
+            type: 'callout',
+            attrs: { kind: kind.toLowerCase() },
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: '正文第一行' }] },
+              { type: 'paragraph', content: [{ type: 'text', text: '正文第二行' }] },
+            ],
+          }],
+        });
+        expect(saved).toBe(`> [!${kind}]\n> 正文第一行\n>\n> 正文第二行\n`);
+        const again = parseFragment(markdownToEditorHtml(saved));
+        expect(again.querySelector('[data-type="callout"]')?.getAttribute('data-kind')).toBe(kind.toLowerCase());
+      }
+    }
+    expect(parseFragment(markdownToCleanHtml('> [!CAUTION]\n> 警示内容', { softLineBreaks: true })).querySelector('.callout-head')?.textContent).toBe('警示');
+  });
+
+  it('提示框首节点为分隔线时保存补空引用行，重新解析仍是提示框加分隔线', () => {
+    const saved = editorJsonToMarkdown({
+      content: [{
+        type: 'callout',
+        attrs: { kind: 'caution' },
+        content: [{ type: 'horizontalRule' }],
+      }],
+    });
+    expect(saved).toBe('> [!CAUTION]\n>\n> ---\n');
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    const box = rich.querySelector('[data-type="callout"]');
+    expect(box?.getAttribute('data-kind')).toBe('caution');
+    expect(box?.querySelector('hr')).not.toBeNull();
+
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown(saved);
+      const first = host.editor.state.doc.firstChild;
+      expect(first?.type.name).toBe('callout');
+      expect(first?.attrs.kind).toBe('caution');
+      expect(first?.child(0).type.name).toBe('horizontalRule');
+      expect(host.getMarkdown()).toBe(saved);
+    } finally { host.destroy(); }
+  });
+
+  it('提示框首节点为非 1 起始的有序列表时保存补空引用行，重开仍为有序列表', () => {
+    const saved = editorJsonToMarkdown({
+      content: [{
+        type: 'callout',
+        attrs: { kind: 'caution' },
+        content: [{
+          type: 'orderedList',
+          attrs: { start: 3 },
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: '要点' }] }] },
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: '第二项' }] }] },
+          ],
+        }],
+      }],
+    });
+    expect(saved).toBe('> [!CAUTION]\n>\n> 3. 要点\n> 4. 第二项\n');
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    const box = rich.querySelector('[data-type="callout"]');
+    expect(box?.getAttribute('data-kind')).toBe('caution');
+    expect(box?.querySelector('ol')?.getAttribute('start')).toBe('3');
+    expect([...box!.querySelectorAll('li')].map(li => li.textContent)).toEqual(['要点', '第二项']);
+
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown('> [!CAUTION]\n>\n> 3. 要点\n> 4. 第二项');
+      const first = host.editor.state.doc.firstChild;
+      expect(first?.type.name).toBe('callout');
+      expect(first?.attrs.kind).toBe('caution');
+      expect(first?.child(0).type.name).toBe('orderedList');
+      expect(first?.child(0).attrs.start).toBe(3);
+      expect(host.getMarkdown()).toBe(saved);
+    } finally { host.destroy(); }
+  });
+
+  it('提示框首块有序列表即使从 1 开始且首项为空，保存补空引用行且重开保持列表结构', () => {
+    const saved = editorJsonToMarkdown({
+      content: [{
+        type: 'callout',
+        attrs: { kind: 'caution' },
+        content: [{
+          type: 'orderedList',
+          attrs: { start: 1 },
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph' }] },
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'body' }] }] },
+          ],
+        }],
+      }],
+    });
+    expect(saved).toBe('> [!CAUTION]\n>\n> 1. \n> 2. body\n');
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    const box = rich.querySelector('[data-type="callout"]');
+    expect(box?.getAttribute('data-kind')).toBe('caution');
+    expect(box?.querySelectorAll('ol > li')).toHaveLength(2);
+    expect(box?.querySelectorAll('ol > li')[1].textContent).toBe('body');
+  });
+
+  it('普通引用中的字面 [!TIP][abc] 经实体转义保存后重开仍为普通引用且不丢字', () => {
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown('> \\[!TIP][abc]');
+      expect(host.editor.state.doc.firstChild?.type.name).toBe('blockquote');
+      expect(host.editor.state.doc.firstChild?.textContent).toBe('[!TIP][abc]');
+      const saved = host.getMarkdown();
+      host.setMarkdown(saved);
+      expect(host.editor.state.doc.firstChild?.type.name).toBe('blockquote');
+      expect(host.editor.state.doc.firstChild?.textContent).toBe('[!TIP][abc]');
+    } finally { host.destroy(); }
+  });
+
+  it('普通引用块首行是字面 [!CAUTION] 后跟硬换行/图片/公式/行内代码时保存重开仍是普通引用块且内容无损', () => {
+    const div = () => document.createElement('div');
+    const createHost = () => createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    const cases: Array<{ name: string; content: JSONContent[]; saved: string; verify: (p: PMNode) => void }> = [
+      {
+        name: '硬换行',
+        content: [
+          { type: 'text', text: '[!CAUTION]' },
+          { type: 'hardBreak' },
+          { type: 'text', text: '后续' },
+        ],
+        saved: '> \\[!CAUTION]  \n> 后续\n',
+        verify: (p) => {
+          expect(p.childCount).toBe(3);
+          expect(p.child(0).textContent).toBe('[!CAUTION]');
+          expect(p.child(1).type.name).toBe('hardBreak');
+          expect(p.child(2).textContent).toBe('后续');
+        },
+      },
+      {
+        name: '图片',
+        content: [
+          { type: 'text', text: '[!CAUTION]' },
+          { type: 'image', attrs: { src: 'https://a.cn/x.png', alt: '图' } },
+        ],
+        saved: '> \\[!CAUTION]![图](https://a.cn/x.png)\n',
+        verify: (p) => {
+          expect(p.childCount).toBe(2);
+          expect(p.child(0).textContent).toBe('[!CAUTION]');
+          expect(p.child(1).type.name).toBe('image');
+          expect(p.child(1).attrs.src).toBe('https://a.cn/x.png');
+          expect(p.child(1).attrs.alt).toBe('图');
+        },
+      },
+      {
+        name: '行内公式',
+        content: [
+          { type: 'text', text: '[!CAUTION]' },
+          { type: 'mathInline', attrs: { latex: 'x^2' } },
+        ],
+        saved: '> \\[!CAUTION]$x^2$\n',
+        verify: (p) => {
+          expect(p.childCount).toBe(2);
+          expect(p.child(0).textContent).toBe('[!CAUTION]');
+          expect(p.child(1).type.name).toBe('mathInline');
+          expect(p.child(1).attrs.latex).toBe('x^2');
+        },
+      },
+      {
+        name: '行内代码',
+        content: [
+          { type: 'text', text: '[!CAUTION]' },
+          { type: 'text', text: 'code', marks: [{ type: 'code' }] },
+        ],
+        saved: '> \\[!CAUTION]`code`\n',
+        verify: (p) => {
+          expect(p.childCount).toBe(2);
+          expect(p.child(0).textContent).toBe('[!CAUTION]');
+          expect(p.child(1).textContent).toBe('code');
+          expect(p.child(1).marks.some(mark => mark.type.name === 'code')).toBe(true);
+        },
+      },
+    ];
+    for (const { name, content, saved, verify } of cases) {
+      const host = createHost();
+      try {
+        host.editor.commands.setContent({ type: 'doc', content: [{ type: 'blockquote', content: [{ type: 'paragraph', content }] }] });
+        const markdown = host.getMarkdown();
+        expect(markdown, name).toBe(saved);
+        for (const html of [
+          markdownToEditorHtml(markdown),
+          markdownToCleanHtml(markdown, { softLineBreaks: true }),
+          markdownToCleanHtml(markdown),
+        ]) {
+          expect(html, name).not.toContain('data-type="callout"');
+          expect(html, name).not.toContain('callout-head');
+          expect(html, name).not.toContain('data-literal-callout');
+        }
+        host.setMarkdown(markdown);
+        const first = host.editor.state.doc.firstChild!;
+        expect(first.type.name, name).toBe('blockquote');
+        expect(first.childCount, name).toBe(1);
+        const paragraph = first.child(0);
+        expect(paragraph.type.name, name).toBe('paragraph');
+        verify(paragraph);
+        expect(host.getMarkdown(), name).toBe(saved);
+      } finally { host.destroy(); }
+    }
+  });
+
+  it('普通引用开头的 [!CAUTION](网址) 保存重开后仍是链接', () => {
+    const href = 'https://example.test/guide';
+    const saved = editorJsonToMarkdown({
+      content: [{ type: 'blockquote', content: [{ type: 'paragraph', content: [
+        { type: 'text', text: '!CAUTION', marks: [{ type: 'link', attrs: { href } }] },
+      ] }] }],
+    });
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    expect(rich.querySelector('blockquote a')?.getAttribute('href')).toBe(href);
+    expect(saved).toBe(`> [!CAUTION](${href})\n`);
+  });
+
+  it('普通引用有前导空段落时，首个可见段落的字面标记也不会变成提示框', () => {
+    const saved = editorJsonToMarkdown({
+      content: [{ type: 'blockquote', content: [
+        { type: 'paragraph' },
+        { type: 'paragraph', content: [{ type: 'text', text: '[!CAUTION] 说明文字' }] },
+      ] }],
+    });
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    expect(rich.querySelector('blockquote p')?.textContent).toBe('[!CAUTION] 说明文字');
+  });
+
+  it('源码显式转义的字面标记与真正提示框互不干扰', () => {
+    const literal = parseFragment(markdownToEditorHtml('> \\[!CAUTION]<br>\n> 后续'));
+    const bq = literal.querySelector('blockquote');
+    expect(bq?.hasAttribute('data-literal-callout')).toBe(false);
+    expect(literal.querySelector('[data-type="callout"]')).toBeNull();
+    expect(bq?.querySelector('p br')).not.toBeNull();
+    expect(bq?.textContent).toContain('[!CAUTION]');
+    expect(bq?.textContent).toContain('后续');
+
+    const genuine = parseFragment(markdownToEditorHtml('> [!CAUTION]\n> 警示内容'));
+    expect(genuine.querySelector('[data-type="callout"]')?.getAttribute('data-kind')).toBe('caution');
+
+    const nested = parseFragment(markdownToEditorHtml('> [!NOTE]\n> > \\[!TIP] 字面\n> > 内文'));
+    const outer = nested.querySelector('[data-type="callout"]');
+    expect(outer?.getAttribute('data-kind')).toBe('note');
+    expect(outer?.querySelector('blockquote')?.textContent).toContain('[!TIP] 字面');
+    expect(outer?.querySelector('blockquote [data-type="callout"]')).toBeNull();
+
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      // 源码里显式写 <br> 的字面标记重开后硬换行同样不丢
+      host.setMarkdown('> \\[!CAUTION]<br>\n> 后续');
+      const literalFirst = host.editor.state.doc.firstChild!;
+      expect(literalFirst.type.name).toBe('blockquote');
+      const literalParagraph = literalFirst.child(0);
+      expect(literalParagraph.childCount).toBe(3);
+      expect(literalParagraph.child(0).textContent).toBe('[!CAUTION]');
+      expect(literalParagraph.child(1).type.name).toBe('hardBreak');
+      expect(literalParagraph.child(2).textContent).toBe('后续');
+
+      host.setMarkdown('> [!CAUTION]\n> 警示内容');
+      expect(host.editor.state.doc.firstChild?.type.name).toBe('callout');
+      const saved = host.getMarkdown();
+      expect(saved).toBe('> [!CAUTION]\n> 警示内容\n');
+      host.setMarkdown(saved);
+      expect(host.editor.state.doc.firstChild?.type.name).toBe('callout');
+      expect(host.editor.state.doc.firstChild?.attrs.kind).toBe('caution');
+      expect(host.getMarkdown()).toBe(saved);
+    } finally { host.destroy(); }
   });
 
   it('折叠正文随偏好刷新，公式、图表和代码的源码不变', () => {

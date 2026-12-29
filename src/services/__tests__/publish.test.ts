@@ -7,7 +7,7 @@ vi.mock('../bridge', () => ({
   bridge: { readImageBase64: vi.fn() },
 }));
 
-import { bridge } from '../bridge';
+import { bridge, resolveLocalFilePath } from '../bridge';
 import { migrateSkinId } from '../../styles/skins';
 import { createBlueEditor } from '../../editor/createEditor';
 import { editorJsonToMarkdown, renderSplitPreview } from '../markdown';
@@ -16,7 +16,9 @@ import {
   buildPlatformArticle,
   buildPlatformHtml,
   buildPrintHtml,
+  buildPrintHtmlWithReport,
   buildStandaloneHtml,
+  buildStandaloneHtmlWithReport,
   countExternalImages,
   exportDocxBytes,
   renderQuoteCard,
@@ -358,6 +360,28 @@ describe('buildPlatformHtml', () => {
     expect((html.match(/<br>/g) || []).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('五种提示框（含 [!CAUTION]）在公众号复制、单文件 HTML 与打印稿中都有警示色', async () => {
+    const md = [
+      '> [!NOTE]', '> 说明',
+      '', '> [!TIP]', '> 提示',
+      '', '> [!WARNING]', '> 注意',
+      '', '> [!IMPORTANT]', '> 重点',
+      '', '> [!CAUTION]', '> 警示内容',
+    ].join('\n');
+    for (const platform of ['wechat', 'zhihu', 'juejin'] as const) {
+      const result = buildPlatformHtml(md, platform, 'blue', true);
+      expect(result.html).toMatch(/color:\s*(?:#a63446|rgb\(166,\s*52,\s*70\))/i);
+      expect(result.plain).toContain('警示');
+      expect(result.html).not.toContain('[!CAUTION]');
+    }
+    for (const html of [await buildStandaloneHtml('标题', md, null, true), await buildPrintHtml('标题', md, null, null, true)]) {
+      expect(html).toContain('.callout-box[data-kind="caution"] { --callout-tone: #a63446; }');
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      expect(page.querySelector('.callout-box[data-kind="caution"] .callout-head')?.textContent).toBe('警示');
+      expect(page.querySelectorAll('.callout-box')).toHaveLength(5);
+    }
+  });
+
   it('单文件 HTML 与源码模式打印稿渲染只读复选框并输出 .hljs-* 高亮与样式', async () => {
     const md = '- [ ] 待办事项\n- [x] 已完成事项\n\n```typescript\nconst answer = 42;\n```';
     for (const html of [await buildStandaloneHtml('文', md, null), await buildPrintHtml('文', md, null)]) {
@@ -410,6 +434,229 @@ describe('buildStandaloneHtml', () => {
     vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('读取失败'));
     const html = await buildStandaloneHtml('标题', '![本地](./local.png)', '/docs/article.md');
     expect(html).toContain('src="./local.png"');
+  });
+});
+
+describe('打印与单文件 HTML 表格对齐', () => {
+  it('富文本 DOM 来源保留合法对齐，剥离 width 与其它内联样式', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = [
+      '<table width="600" style="color:red"><col style="width:80px">',
+      '<tr>',
+      '<th style="text-align: center; color: red; background: url(javascript:alert(1))">居中</th>',
+      '<th align="RIGHT">右</th>',
+      '<th style="text-align: LEFT">左</th>',
+      '<th style="text-align: justify; color: red">非法</th>',
+      '<th align="right" style="text-align: center">样式优先</th>',
+      '</tr><tr>',
+      '<td align=" left " style="width:100px;color:blue">一</td>',
+      '<td style="TEXT-ALIGN: Right">二</td>',
+      '<td style="text-align:center" onclick="alert(1)">三</td>',
+      '</tr></table>',
+    ].join('');
+    const html = await buildPrintHtml('标题', '', null, dom);
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    const table = page.querySelector('table')!;
+    expect(table.hasAttribute('width')).toBe(false);
+    expect(table.hasAttribute('style')).toBe(false);
+    expect(page.querySelector('col')!.hasAttribute('style')).toBe(false);
+    const cells = [...page.querySelectorAll<HTMLElement>('th, td')];
+    expect(cells.map((cell) => cell.style.textAlign)).toEqual([
+      'center', 'right', 'left', '', 'center',
+      'left', 'right', 'center',
+    ]);
+    expect(cells.map((cell) => cell.getAttribute('align'))).toEqual(cells.map(() => null));
+    for (const cell of cells) {
+      expect(cell.style.color).toBe('');
+      expect(cell.style.width).toBe('');
+      expect(cell.style.background).toBe('');
+      expect(cell.getAttribute('style') || '').not.toMatch(/color|width|background|javascript|onclick/i);
+    }
+  });
+
+  it('Markdown 表格在单文件 HTML 与打印稿中都保留左右和居中对齐', async () => {
+    const md = '| 左 | 中 | 右 | 默认 |\n| :--- | :---: | ---: | --- |\n| 一 | 二 | 三 | 四 |';
+    for (const html of [await buildStandaloneHtml('标题', md, null), await buildPrintHtml('标题', md, null)]) {
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      expect([...page.querySelectorAll<HTMLElement>('th')].map((cell) => cell.style.textAlign))
+        .toEqual(['left', 'center', 'right', '']);
+      expect([...page.querySelectorAll<HTMLElement>('td')].map((cell) => cell.style.textAlign))
+        .toEqual(['left', 'center', 'right', '']);
+    }
+  });
+
+  it('Markdown 原始 HTML 表格的 align 属性也转为内联对齐，不被默认左对齐覆盖', async () => {
+    const md = '<table><tr><td align="center">中</td><td align="RIGHT">右</td><td align="justify">非法</td></tr></table>';
+    for (const html of [await buildStandaloneHtml('标题', md, null), await buildPrintHtml('标题', md, null)]) {
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      expect([...page.querySelectorAll<HTMLElement>('td')].map((cell) => cell.style.textAlign))
+        .toEqual(['center', 'right', '']);
+    }
+  });
+});
+
+describe('独立 HTML 与打印稿的本地缺图统计', () => {
+  beforeEach(() => {
+    vi.mocked(resolveLocalFilePath).mockImplementation((src: string, docPath: string | null) => {
+      if (src === './local.png') return '/docs/local.png';
+      if (!docPath) return null;
+      if (src.startsWith('./')) return `/docs/${src.slice(2)}`;
+      return null;
+    });
+    vi.mocked(bridge.readImageBase64).mockReset();
+  });
+
+  afterEach(() => {
+    vi.mocked(resolveLocalFilePath).mockImplementation((src: string) => (src === './local.png' ? '/docs/local.png' : null));
+    vi.unstubAllGlobals();
+  });
+
+  it('本地图片正常嵌入时缺图数为 0，外链与 data 图片不计入', async () => {
+    vi.mocked(bridge.readImageBase64).mockResolvedValue({ mime: 'image/png', base64: 'AAAA' });
+    const md = '![本地](./ok.png)\n\n![外链](https://cdn.test/a.png)\n\n![内嵌](data:image/png;base64,AAAA)';
+    const report = await buildStandaloneHtmlWithReport('标题', md, '/docs/a.md');
+    expect(report.missingLocalImages).toBe(0);
+    expect(report.html).toContain('src="data:image/png;base64,AAAA"');
+    expect(report.html).toContain('src="https://cdn.test/a.png"');
+    expect(bridge.readImageBase64).toHaveBeenCalledTimes(1);
+    expect(bridge.readImageBase64).toHaveBeenCalledWith('/docs/ok.png');
+  });
+
+  it('本地图片缺失或超过 10 MB 读取失败时逐张计数，外链不误算', async () => {
+    vi.mocked(bridge.readImageBase64).mockImplementation(async (localPath: string) => {
+      if (localPath.endsWith('large.png')) throw new Error('图片超过 10 MB');
+      throw new Error('文件不存在');
+    });
+    const md = '![缺图](./missing.png)\n\n![过大](./large.png)\n\n![外链](https://cdn.test/a.png)';
+    const report = await buildStandaloneHtmlWithReport('标题', md, '/docs/a.md');
+    expect(report.missingLocalImages).toBe(2);
+    expect(report.html).toContain('src="./missing.png"');
+    expect(report.html).toContain('src="./large.png"');
+    expect(report.html).toContain('src="https://cdn.test/a.png"');
+  });
+
+  it('未保存文档的相对路径与无法解析的 asset 资源都计为本地缺图，data 与外链不计入', async () => {
+    const md = '![未保存](./unsaved.png)\n\n![外链](https://cdn.test/a.png)\n\n![内嵌](data:image/png;base64,AAAA)\n\n![资源](asset://localhost/C:/a.png)';
+    const report = await buildStandaloneHtmlWithReport('标题', md, null);
+    expect(report.missingLocalImages).toBe(2);
+  });
+
+  it('asset.localhost 严格按完整主机名分类，相似域名只算外链也不算本地缺图', async () => {
+    const similar = 'https://asset.localhost.example.com/img.jpg';
+    const asset = 'https://asset.localhost/missing.png';
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
+    expect(countExternalImages(`![相似](${similar})`)).toBe(1);
+    expect(countExternalImages(`![资源](${asset})`)).toBe(0);
+
+    const standalone = await buildStandaloneHtmlWithReport('标题', `![相似](${similar})\n\n![资源](${asset})`, '/docs/a.md');
+    expect(standalone.missingLocalImages).toBe(1);
+    expect(standalone.html).toContain(`src="${similar}"`);
+    expect(standalone.html).toContain(`src="${asset}"`);
+
+    vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('文件不存在'));
+    const fromMarkdown = await buildPrintHtmlWithReport('标题', `![相似](${similar})\n\n![资源](${asset})`, '/docs/a.md');
+    expect(fromMarkdown.missingLocalImages).toBe(1);
+    expect(fromMarkdown.html).toContain(`src="${similar}"`);
+
+    const dom = document.createElement('div');
+    dom.innerHTML = `<img src="${similar}"><img src="${asset}">`;
+    const fetchMock = vi.fn(async () => ({ ok: false, status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const fromDom = await buildPrintHtmlWithReport('标题', '', null, dom);
+    expect(fromDom.missingLocalImages).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(asset);
+    expect(fromDom.html).toContain(`src="${similar}"`);
+  });
+
+  it('asset 地址解析成本地路径后，读取成功不计数、读取失败计 1 张', async () => {
+    vi.mocked(resolveLocalFilePath).mockImplementation((src: string) => {
+      if (src === 'https://asset.localhost/ok.png') return '/C:/ok.png';
+      if (src === 'https://asset.localhost/broken.png') return '/C:/broken.png';
+      return null;
+    });
+    vi.mocked(bridge.readImageBase64).mockImplementation(async (localPath: string) => {
+      if (localPath.endsWith('broken.png')) throw new Error('读取失败');
+      return { mime: 'image/png', base64: 'AAAA' };
+    });
+    const ok = await buildStandaloneHtmlWithReport('标题', '![正常](https://asset.localhost/ok.png)', '/docs/a.md');
+    expect(ok.missingLocalImages).toBe(0);
+    expect(ok.html).toContain('src="data:image/png;base64,AAAA"');
+    const broken = await buildStandaloneHtmlWithReport('标题', '![缺图](https://asset.localhost/broken.png)', '/docs/a.md');
+    expect(broken.missingLocalImages).toBe(1);
+  });
+
+  it('并发 12 次缺图构建各自准确返回缺图数，零串台零丢数', async () => {
+    vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('文件不存在'));
+    const count = 12;
+    const [standalone, print] = await Promise.all([
+      Promise.all(Array.from({ length: count }, (_, i) =>
+        buildStandaloneHtmlWithReport(`单文件${i}`, `![缺图${i}](./missing-${i}.png)`, '/docs/a.md'))),
+      Promise.all(Array.from({ length: count }, (_, i) =>
+        buildPrintHtmlWithReport(`打印${i}`, `![缺图${i}](./missing-${i}.png)`, '/docs/a.md'))),
+    ]);
+    standalone.forEach((report, i) => {
+      expect(report.missingLocalImages).toBe(1);
+      expect(report.html).toContain(`<title>单文件${i}</title>`);
+      expect(report.html).toContain(`src="./missing-${i}.png"`);
+    });
+    print.forEach((report, i) => {
+      expect(report.missingLocalImages).toBe(1);
+      expect(report.html).toContain(`<title>打印${i}</title>`);
+      expect(report.html).toContain(`src="./missing-${i}.png"`);
+    });
+  });
+
+  it('打印稿只统计本地读取失败的图片，外链与 data 不计入', async () => {
+    vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('读取失败'));
+    const md = '![缺图](./missing.png)\n\n![外链](https://cdn.test/a.png)\n\n![内嵌](data:image/png;base64,AAAA)';
+    const report = await buildPrintHtmlWithReport('标题', md, '/docs/a.md');
+    expect(report.missingLocalImages).toBe(1);
+    expect(report.html).toContain('src="./missing.png"');
+    expect(report.html).toContain('src="https://cdn.test/a.png"');
+  });
+
+  it('打印稿 asset:// 与 asset.localhost 兜底 fetch 成功时不误报，失败才计数', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = '<img src="asset://localhost/C:/a.png"><img src="https://asset.localhost/C:/b.png">';
+    const fetchOk = vi.fn(async () => ({
+      ok: true,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    }));
+    vi.stubGlobal('fetch', fetchOk);
+    const ok = await buildPrintHtmlWithReport('标题', '', null, dom);
+    expect(fetchOk).toHaveBeenCalledTimes(2);
+    expect(ok.missingLocalImages).toBe(0);
+    const page = new DOMParser().parseFromString(ok.html, 'text/html');
+    expect([...page.querySelectorAll('img')].map((img) => img.getAttribute('src')?.startsWith('data:image/png;base64,')))
+      .toEqual([true, true]);
+
+    // 本地读取失败后仍可由 WebView 兜底成功，同样不计数
+    vi.mocked(resolveLocalFilePath).mockImplementation((src: string) => (src === 'asset://localhost/C:/a.png' ? '/C:/a.png' : null));
+    vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('本地读取失败'));
+    const single = document.createElement('div');
+    single.innerHTML = '<img src="asset://localhost/C:/a.png">';
+    const fallback = await buildPrintHtmlWithReport('标题', '', null, single);
+    expect(fallback.missingLocalImages).toBe(0);
+    expect(fallback.html).toContain('data:image/png;base64,');
+
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
+    const failed = await buildPrintHtmlWithReport('标题', '', null, dom);
+    expect(failed.missingLocalImages).toBe(2);
+  });
+
+  it('打印稿未保存文档的相对路径计为本地缺图，blob、锚点、data 与外链不计入', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = [
+      '<img src="./unsaved.png">',
+      '<img src="blob:https://example.com/x">',
+      '<img src="#frag">',
+      '<img src="data:image/png;base64,AAAA">',
+      '<img src="https://cdn.test/a.png">',
+    ].join('');
+    const report = await buildPrintHtmlWithReport('标题', '', null, dom);
+    expect(report.missingLocalImages).toBe(1);
+    expect(bridge.readImageBase64).not.toHaveBeenCalled();
   });
 });
 
@@ -681,6 +928,46 @@ describe('exportDocxBytes', () => {
     for (const text of ['最新正文', '第二段', '子列表', 'w:left="720"', '[图片未能嵌入]', '<w:drawing>']) expect(xml).toContain(text);
     expect(Object.keys(files).some(name => name.endsWith('.png'))).toBe(true);
   });
+  it('五种提示框导出 Word 保留加粗中文标题，空警示框也保留警示', async () => {
+    const items = [
+      ['NOTE', '说明', '说明正文'],
+      ['TIP', '提示', '提示正文'],
+      ['WARNING', '注意', '注意正文'],
+      ['IMPORTANT', '重点', '重点正文'],
+      ['CAUTION', '警示', '立即断电'],
+    ] as const;
+    const md = items.map(([kind, , body]) => `> [!${kind}]\n> ${body}`).join('\n\n');
+    const files = unzipSync(await exportDocxBytes(md, null));
+    const xml = strFromU8(files['word/document.xml']);
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const paragraphs = [...doc.getElementsByTagName('w:p')].map(p => {
+      const runs = [...p.getElementsByTagName('w:t')].map(t => t.textContent).join('');
+      const bolds = p.getElementsByTagName('w:b');
+      const bold = bolds.length > 0 && bolds[0].getAttribute('w:val') !== 'false';
+      return { text: runs, bold };
+    });
+    expect(paragraphs).toEqual(items.flatMap(([, label, body]) => [
+      { text: label, bold: true },
+      { text: body, bold: false },
+    ]));
+    expect(xml).toContain('警示');
+    expect(xml).toContain('立即断电');
+    expect(xml).not.toContain('[!CAUTION]');
+
+    const soloXml = strFromU8(unzipSync(await exportDocxBytes('> [!CAUTION]', null))['word/document.xml']);
+    const soloDoc = new DOMParser().parseFromString(soloXml, 'application/xml');
+    const soloTexts = [...soloDoc.getElementsByTagName('w:p')].map(p =>
+      [...p.getElementsByTagName('w:t')].map(t => t.textContent).join(''));
+    expect(soloTexts).toContain('警示');
+    expect(soloXml).toContain('警示');
+
+    const fallback = await wordParagraphs({ type: 'doc', content: [{
+      type: 'callout', attrs: { kind: '未知类型' },
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: '兜底正文' }] }],
+    }] });
+    expect(fallback).toEqual([{ text: '说明', bold: true }, { text: '兜底正文', bold: false }]);
+  });
+
   it('内嵌 WebP 直接解码，转为 PNG 写入 Word，不依赖 fetch', async () => {
     const webp = 'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
     const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), c => c.charCodeAt(0));
@@ -778,11 +1065,16 @@ describe('发布与导出统一换行和引用', () => {
       const paragraphs = doc.getElementsByTagName('w:p');
       expect(paragraphs[0].getElementsByTagName('w:br')).toHaveLength(on ? 2 : 1);
       expect(paragraphs[0].textContent).toBe(on ? '甲乙丙' : '甲 乙丙');
-      expect(xml.match(/w:fill="F4F6F9"/g)).toHaveLength(2);
-      expect(xml.match(/w:color="71839A"/g)).toHaveLength(2);
+      expect(xml.match(/w:fill="F4F6F9"/g)).toHaveLength(4);
+      expect(xml.match(/w:color="71839A"/g)).toHaveLength(4);
       expect(xml).toContain('w:sz="18"');
       expect(xml).toContain('w:left="720"');
-      expect(paragraphs[2].getElementsByTagName('w:pBdr')).toHaveLength(0);
+      // 提示框的加粗中文标题与内部正文沿用引用块的左边框与底纹
+      expect(paragraphs[2].getElementsByTagName('w:pBdr')).toHaveLength(1);
+      expect(paragraphs[2].getElementsByTagName('w:b')).toHaveLength(1);
+      expect(['提示', '说明']).toContain(paragraphs[2].textContent);
+      expect(paragraphs[3].textContent).toBe('正文');
+      expect(paragraphs[3].getElementsByTagName('w:pBdr')).toHaveLength(1);
     }
   });
 
@@ -1118,6 +1410,10 @@ describe('Word 导出图片计数与当次本地副本复用', () => {
     const zhihu = buildPlatformHtml(md, 'zhihu', 'blue');
     expect(zhihu.localImgCount).toBe(1);
     expect(zhihu.remoteImgCount).toBe(2);
+    // asset.localhost 属于本地资源，只有相似域名才算外链
+    const asset = buildPlatformHtml('![资源](https://asset.localhost/C:/a.png) ![相似](https://asset.localhost.example.com/b.png)', 'zhihu', 'blue');
+    expect(asset.localImgCount).toBe(1);
+    expect(asset.remoteImgCount).toBe(1);
   });
 
   it('统计正文里需要联网的外链图片张数，不把本地和内嵌图片算进去', () => {
@@ -1125,6 +1421,8 @@ describe('Word 导出图片计数与当次本地副本复用', () => {
     expect(countExternalImages(md)).toBe(2);
     expect(countExternalImages('![本地](./local.png)')).toBe(0);
     expect(countExternalImages('![内嵌](data:image/png;base64,AAAA)')).toBe(0);
+    expect(countExternalImages('![资源](https://asset.localhost/a.png)')).toBe(0);
+    expect(countExternalImages('![相似域名](https://asset.localhost.example.com/a.png)')).toBe(1);
   });
 });
 

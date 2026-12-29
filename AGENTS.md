@@ -21,6 +21,7 @@
    - 仅在极复杂的底层架构重构、疑难性能深挖、精细视觉改版、或 DeepSeek 连续 2 次未能修干净的硬缺陷时，才升级派给 **GPT-6.3 Astra**（`pi` 通道，实际派发前按实时可用模型 ID 匹配，`thinking: "medium"`），前后端按目录隔离并行写。
 4. **代码复查与全量测试**：主大脑核对关键 Diff 与跨端衔接点，跑通以下全部检查：
    - 前端：`npm test && npm run build && npm run test:browser`（真浏览器 5 项体检，防样式滚动条、越界与真鼠标弹窗回归）
+   - 官网与手册：`npm run guide:check && npm run test:guide`（凡改动版本号、快捷键 `helpCatalog.ts` 或 `docs/USER_GUIDE.md`，发版前先执行 `npm run guide:build` 同步生成并保留既有段落锚点，避免推上云端后才被 `ci.yml` 拦住）
    - 后端：`cd src-tauri && cargo check && cargo test`
    - 性能相关单测不写死极窄的绝对耗时阈值（如 `< 20ms`，GitHub 共享机高负载容易误报），优先按操作计数/倍数增长校验，或留足宽松余量。
 5. **OCR 独立代码评审与修复后再复审（GPT-6.3 Astra `high` 档）**：凡涉及核心编辑、保存/草稿/时光机、文件管理、导出、安全校验的改动或发版前，单测和构建全绿后，必须使用 **`open-code-review-delegate`（`ocr` CLI）** 另开独立评审任务，交给 **GPT-6.3 Astra**（`pi` 通道，实际派发前按实时可用模型 ID 匹配，`thinking: "high"`）做代码评审：

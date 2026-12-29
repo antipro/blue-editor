@@ -35,6 +35,44 @@ describe('图文卡片排版', () => {
     expect(blocks.at(-1)?.kind).toBe('hr');
   });
 
+  it('五种 Callout 标记映射为中文标签，原始标记不会印到卡片上', () => {
+    const kinds = [
+      ['NOTE', '说明'],
+      ['TIP', '提示'],
+      ['WARNING', '注意'],
+      ['IMPORTANT', '重点'],
+      ['CAUTION', '警示'],
+    ] as const;
+    const md = kinds.map(([marker, label]) => `> [!${marker}]\n> ${label}正文\n\n> [!${marker.toLowerCase()}] 同段内容`).join('\n\n');
+    const { blocks } = parseMultiCardMarkdown(md);
+    const expected = kinds.flatMap(([, label]) => [label, `${label}正文`, `${label}：同段内容`]);
+    expect(blocks.map(b => b.text)).toEqual(expected);
+    expect(blocks.every(b => b.kind === 'quote')).toBe(true);
+    expect(blocks.every(b => !b.text.includes('[!'))).toBe(true);
+
+    const plan = build('> [!CAUTION]\n> 立即断电');
+    const lines = plan.pages.flatMap(page => page.lines);
+    expect(lines.map(line => line.text)).toEqual(['警示', '立即断电']);
+    expect(lines.every(line => !line.text.includes('[!'))).toBe(true);
+  });
+
+  it('嵌套引用逐层显示五种中文标题，兼容连写和带空格的引用符', () => {
+    const plan = build('> [!NOTE]\n> > [!CAUTION]\n> > 内文\n>>> [!tip] 同行\n> >> > [!WARNING]\n>>>>> [!IMPORTANT]\n> 外层正文');
+    const lines = plan.pages.flatMap(page => page.lines);
+    expect(lines.map(line => line.text)).toEqual(['说明', '警示', '内文', '提示：同行', '注意', '重点', '外层正文']);
+    expect(lines.every(line => line.kind === 'quote')).toBe(true);
+  });
+
+  it('只转换新进入的引用层，保留续行、退回外层的字面标记和转义文字', () => {
+    const { blocks } = parseMultiCardMarkdown('> 外层\n> > \\[!TIP]\n> > [!NOTE]\n> [!WARNING]\n> > [!CAUTION] **断电**\n> > 再检查');
+    expect(blocks.map(b => b.text)).toEqual(['外层', '[!TIP]', '[!NOTE]', '[!WARNING]', '警示：断电', '再检查']);
+  });
+
+  it('引用里的链接按链接文字显示，网址不会被当成提示框正文印出', () => {
+    const { blocks } = parseMultiCardMarkdown('> [!NOTE](https://example.test/a)\n> > [!CAUTION](https://example.test/b)');
+    expect(blocks.map(b => b.text)).toEqual(['!NOTE', '!CAUTION']);
+  });
+
   it('Markdown 和 HTML 删除线按片段保留，行内代码按字面显示，图片提示不带删除线', () => {
     const { blocks } = parseMultiCardMarkdown('~~原价 **99**~~ 现价 49\n<del>甲</del>与<s>乙</s> `~~丙~~`\n\n~~图前![图](a.png)图后~~');
     expect(blocks[0].text).toBe('原价 99 现价 49 甲与乙 ~~丙~~');
@@ -162,6 +200,21 @@ describe('图文卡片排版', () => {
     expect(build(md).pages[0].lines[0].text).toBe('标题');
   });
 
+  it('封面主标题超过 5 行才标记截断，短标题或关闭封面时不标记', () => {
+    const short = buildMultiCardPlan({ title: '文稿.md', skin: 'paper', markdown: '# 标题\n\n正文', includeCover: true });
+    expect(short.coverTitleTruncated).toBe(false);
+    // 封面主标题 68px、可用宽 692px：每行 10 个字，50 字正好 5 行，51 字进入第 6 行。
+    const exact = buildMultiCardPlan({ title: '文稿.md', skin: 'paper', markdown: `# ${'甲'.repeat(50)}\n\n正文`, includeCover: true });
+    expect(exact.coverTitleTruncated).toBe(false);
+    const over = buildMultiCardPlan({ title: '文稿.md', skin: 'paper', markdown: `# ${'甲'.repeat(51)}\n\n正文`, includeCover: true });
+    expect(over.coverTitleTruncated).toBe(true);
+    const headings = over.pages[0].lines.filter(line => line.kind === 'heading');
+    expect(headings).toHaveLength(5);
+    expect(headings.at(-1)?.text).toContain('…');
+    const noCover = buildMultiCardPlan({ title: '文稿.md', skin: 'paper', markdown: `# ${'甲'.repeat(120)}\n\n正文`, includeCover: false });
+    expect(noCover.coverTitleTruncated).toBe(false);
+  });
+
   it('页末只够标题和一行正文时，把标题推到下一页', () => {
     // 每行 21 个字，14 行后剩余 160 像素，能放标题和一行，放不下两行。
     const { pages } = build('前'.repeat(21 * 14) + '\n## 小节\n' + '后'.repeat(42));
@@ -225,5 +278,18 @@ describe('图文卡片排版', () => {
     expect(ctx.fillText.mock.calls).toEqual(draws);
     expect(encode.mock.contexts[0]).toMatchObject({ width: 0, height: 0 });
     expect(preview.width).toBe(900);
+  });
+
+  it('同一引用内空引用行后的 [!TIP] 以及引用式链接 [!TIP][id] 不误判为提示框', () => {
+    const afterBlank = build('> 普通引用\n>\n> [!TIP] 后文').pages.flatMap(p => p.lines).map(l => l.text);
+    expect(afterBlank).toContain('[!TIP] 后文');
+    expect(afterBlank).not.toContain('提示：后文');
+
+    const refLink = build('> [!TIP][id]\n\n[id]: https://example.test').pages.flatMap(p => p.lines).map(l => l.text);
+    expect(refLink.some(t => t.includes('[!TIP]'))).toBe(true);
+    expect(refLink).not.toContain('提示');
+
+    const afterQuoteBlankAndEmptyLine = build('> 普通引用\n>\n\n> [!CAUTION] 独立提示').pages.flatMap(p => p.lines).map(l => l.text);
+    expect(afterQuoteBlankAndEmptyLine).toContain('警示：独立提示');
   });
 });

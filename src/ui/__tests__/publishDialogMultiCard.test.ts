@@ -24,7 +24,7 @@ const toast = vi.fn();
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
 const label = () => document.querySelector('.mc-stage canvas')?.getAttribute('aria-label');
 let dialog: HTMLDialogElement;
-let tab: { id: string; title: string; path: null };
+let tab: { id: string; title: string; path: string | null };
 let markdown: string;
 
 beforeEach(() => {
@@ -176,4 +176,33 @@ it('复制当前页写入 PNG，剪贴板拒绝时提示并恢复按钮', async 
   button('.mc-copy').click();
   await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('第 1 页复制失败，请重试'));
   expect(button('.mc-copy').disabled).toBe(false);
+});
+
+it('多页图文换皮肤留在当前页，切换到另一篇文档回到第 1 页', async () => {
+  openPublishDialog('card', undefined, 'multi');
+  button('.mc-next').click();
+  expect(label()).toContain('第 2 页');
+  button('[data-card-skin=paper]').click();
+  expect(label()).toContain('第 2 页');
+  expect(document.querySelector('.mc-status')?.textContent).toContain('第 2 页');
+  expect(document.querySelectorAll('.multi-card')).toHaveLength(1);
+
+  tab = { id: 'b', title: '另一篇.md', path: null };
+  markdown = '# 第二篇\n\n另一篇正文';
+  $('tabbar').dataset.activeId = tab.id;
+  await Promise.resolve();
+  expect(label()).toContain('第 1 页');
+});
+
+it('不同目录下的同名同内容文稿切换后回到第 1 页，不沿用旧稿页码', async () => {
+  tab = { id: 'a', title: '同名.md', path: '/A/同名.md' };
+  markdown = '# 同名\n\n正文内容';
+  openPublishDialog('card', undefined, 'multi');
+  button('.mc-next').click();
+  expect(label()).toContain('第 2 页');
+
+  tab = { id: 'b', title: '同名.md', path: '/B/同名.md' };
+  $('tabbar').dataset.activeId = 'b';
+  await Promise.resolve();
+  expect(label()).toContain('第 1 页');
 });

@@ -217,6 +217,12 @@ body {
   --callout-border: var(--ai-callout-important-border);
 }
 
+.blue-article-root .callout-box[data-kind="caution"] {
+  --callout-tone: var(--ai-callout-caution);
+  --callout-bg: var(--ai-callout-caution-bg);
+  --callout-border: var(--ai-callout-caution-border);
+}
+
 .blue-article-root .callout-head {
   display: flex;
   align-items: center;

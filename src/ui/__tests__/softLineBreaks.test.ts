@@ -218,7 +218,7 @@ it('发布中换标签再切偏好和平台，保留原稿和卡片输入，导�
   const publish = await import('../../services/publish');
   const dialog = await import('../publishDialog');
   const copy = vi.spyOn(publish, 'copyRichHtml').mockResolvedValue(true);
-  const html = vi.spyOn(publish, 'buildStandaloneHtml').mockResolvedValue('网页');
+  const html = vi.spyOn(publish, 'buildStandaloneHtmlWithReport').mockResolvedValue({ html: '网页', missingLocalImages: 0 });
   vi.spyOn(services.bridge, 'writeBinaryFile').mockResolvedValue(undefined);
   let choose!: (path: string) => void;
   vi.spyOn(services.bridge, 'pickSaveFile').mockImplementation(() => new Promise(resolve => { choose = resolve; }));

@@ -210,9 +210,9 @@ document.addEventListener('keydown',e=>{
 function callout() {
   const box = node('div',null,'callout');
   let n = 0;
-  const types = [['ⓘ 说明','note'],['◇ 提示','tip'],['△ 注意','warning'],['☆ 重点','important']];
+  const types = [['ⓘ 说明','note'],['◇ 提示','tip'],['△ 注意','warning'],['☆ 重点','important'],['⚠ 警示','caution']];
   const label = button('',()=>{
-    const [text,id] = types[n++%4];
+    const [text,id] = types[n++%types.length];
     label.textContent = text+'  ↻';
     box.style.setProperty('--tint',`var(--callout-${id})`);
   });

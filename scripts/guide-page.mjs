@@ -65,7 +65,7 @@ export function workshop(home, chapter) {
 }
 
 const extras = {
-  write: [['callout','四种提示框'],['mermaid','Mermaid 图表'],['math','KaTeX 数学公式'],['badges','徽章与 HTML 折叠块']],
+  write: [['callout','五种提示框'],['mermaid','Mermaid 图表'],['math','KaTeX 数学公式'],['badges','徽章与 HTML 折叠块']],
   focus: [['mac','macOS 菜单与顶栏']],
   publish: [['pdf','无页眉页脚 PDF'],['long-image','高清长图']],
   efficiency: [['refresh','外部修改与自动刷新'],['picgo','PicGo / PicList 图床'],['backup','草稿、保存与备份'],['large','大文件保护'],['startup','双击打开与退出'],['privacy','本地隐私与联网']],

@@ -137,7 +137,11 @@ export function isFindBarFocused(): boolean {
 }
 
 export function closeFindBar(): void {
-  $('findbar').classList.add('hidden');
+  const bar = $('findbar');
+  bar.classList.add('hidden');
+  // 焦点可能在查找、替换输入框或条内按钮上，统一在这里收起再交还正文。
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && bar.contains(active)) active.blur();
   $('find-input').blur();
   findHits = [];
   findIdx = -1;
@@ -190,7 +194,7 @@ function showFindMatch(range: { from: number; to: number } | null): void {
   else d().getEditorHost().showFindMatch(range);
 }
 
-export function rebuildFindHits(term: string): void {
+export function rebuildFindHits(term: string, anchorPos?: number): void {
   findHits = [];
   findIdx = -1;
   findTerm = term;
@@ -203,11 +207,22 @@ export function rebuildFindHits(term: string): void {
   }
   // 直接在原文上匹配，避免 İ 等字符转小写后改变后续位置。
   const pattern = patternFor(term);
-  const collect = (text: string, pos: number) => {
+  const scan = (text: string, pos: number) => {
     for (const match of text.matchAll(pattern)) {
       const from = pos + match.index;
       findHits.push({ from, to: from + match[0].length, text: match[0] });
     }
+  };
+  const collect = (text: string, pos: number) => {
+    // 替换后的锚点落在某个文本片段内部时，在锚点处拆成前后两段分别扫描，
+    // 避免锚点前的旧匹配抢先占位，把紧邻锚点的重叠匹配漏掉。
+    if (anchorPos !== undefined && pos < anchorPos && anchorPos < pos + text.length) {
+      const localAnchor = anchorPos - pos;
+      scan(text.slice(0, localAnchor), pos);
+      scan(text.slice(localAnchor), pos + localAnchor);
+      return;
+    }
+    scan(text, pos);
   };
   if (d().isSourceMode()) collect($<HTMLTextAreaElement>('source-editor').value, 0);
   else d().getEditorHost().editor.state.doc.descendants((node, pos) => {
@@ -215,6 +230,26 @@ export function rebuildFindHits(term: string): void {
   });
   $('find-count').textContent = findHits.length ? `0/${findHits.length}` : '0/0';
   if (!findHits.length) showFindMatch(null);
+}
+
+// 从 afterPos 起往后找第一个起点不小于 afterPos 的真实匹配，找不到返回 null。
+function findNextHitFrom(term: string, afterPos: number): number | null {
+  const pattern = patternFor(term);
+  if (d().isSourceMode()) {
+    const text = $<HTMLTextAreaElement>('source-editor').value;
+    if (afterPos >= text.length) return null;
+    const match = pattern.exec(text.slice(afterPos));
+    return match ? afterPos + match.index : null;
+  }
+  let found = -1;
+  d().getEditorHost().editor.state.doc.descendants((node, pos) => {
+    if (found >= 0 || !node.isText || !node.text) return;
+    if (pos + node.text.length <= afterPos) return;
+    const localStart = Math.max(0, afterPos - pos);
+    const match = pattern.exec(node.text.slice(localStart));
+    if (match) found = pos + localStart + match.index;
+  });
+  return found >= 0 ? found : null;
 }
 
 export function jumpFind(step: number): void {
@@ -266,13 +301,33 @@ function replaceCurrentHit(): void {
     resetFindHits();
     return;
   }
+  let afterPos: number;
   if (src) {
     src.setRangeText(rep, hit.from, hit.to);
     src.dispatchEvent(new Event('input', { bubbles: true }));
-  } else view.dispatch(state.tr.insertText(rep, hit.from, hit.to).setMeta('blueBulkEdit', true));
+    afterPos = hit.from + rep.length;
+  } else {
+    const tr = state.tr.insertText(rep, hit.from, hit.to).setMeta('blueBulkEdit', true);
+    // 替换后的结束位置：新词包含旧词时从新词之后继续找，避免卡在刚改过的位置。
+    afterPos = tr.mapping.map(hit.to, 1);
+    view.dispatch(tr);
+  }
   if (large()) return findLarge(term, 1, hit.from + rep.length);
-  rebuildFindHits(term);
-  jumpFind(1);
+  const nextFrom = findNextHitFrom(term, afterPos);
+  if (nextFrom !== null) {
+    // 在下一个真实匹配处切分：既选中它继续往后替换，也保留它前面由替换合并产生的新匹配。
+    rebuildFindHits(term, nextFrom);
+    const next = findHits.findIndex(item => item.from === nextFrom);
+    findIdx = next < 0 ? 0 : next;
+  } else {
+    // 后方没有匹配时折回文首，全文完整扫描，不在锚点处切分。
+    rebuildFindHits(term);
+    findIdx = findHits.length ? 0 : -1;
+  }
+  if (!findHits.length) return;
+  const { from, to } = findHits[findIdx];
+  showFindMatch({ from, to });
+  $('find-count').textContent = `${findIdx + 1}/${findHits.length}`;
 }
 
 function replaceAllHits(): void {
@@ -324,7 +379,7 @@ function replaceAllHits(): void {
   }
   if (src) src.dispatchEvent(new Event('input', { bubbles: true }));
   else editor.view.dispatch(tr);
-  d().showToast(`已替换 ${count} 处${src ? '' : '（可按 Ctrl+Z 撤销）'}`);
+  d().showToast(`已替换 ${count} 处${src ? '' : `（可按 ${isMac() ? '⌘+Z' : 'Ctrl+Z'} 撤销）`}`);
   rebuildFindHits(term);
   if (findHits.length) showFindMatch(null);
 }
@@ -696,6 +751,10 @@ export function bindFindAndCmdEvents(): void {
       e.preventDefault();
       jumpFind(e.shiftKey ? -1 : 1);
     }
+  });
+  // Esc 挂在查找条容器上：焦点在查找、替换输入框或条内按钮时都能关闭并交还正文焦点。
+  $('findbar').addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       closeFindBar();

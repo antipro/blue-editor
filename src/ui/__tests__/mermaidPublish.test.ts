@@ -80,7 +80,7 @@ it('保存 Word / EPUB 只提示结果，导出失败不显示内部异常', asy
   await handleExportHtml();
   expect(toast).toHaveBeenLastCalledWith('网页未保存，请检查保存位置后重试');
   vi.spyOn(window, 'print').mockImplementation(() => {});
-  vi.spyOn(publish, 'buildPrintHtml').mockRejectedValue(error);
+  vi.spyOn(publish, 'buildPrintHtmlWithReport').mockRejectedValue(error);
   await handleExportPdf();
   expect(toast).toHaveBeenLastCalledWith('无法打印，请检查系统打印设置后重试');
 });

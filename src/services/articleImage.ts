@@ -69,7 +69,7 @@ interface SkinSeed {
   heading: string;
   muted: string;
   accent: string;
-  callout: { note: string; tip: string; warning: string; important: string };
+  callout: { note: string; tip: string; warning: string; important: string; caution: string };
   hl: { comment: string; keyword: string; string: string; title: string; number: string; type: string; attr: string; punct: string };
   fontBody: string;
   fontHeading: string;
@@ -81,7 +81,7 @@ const SKIN_SEEDS: Record<SkinId, SkinSeed> = {
     bg: '#FCFEFF', panel: '#E1EEF2', card: '#FFFFFF', codeBg: '#EDF4F8',
     border: '#C9DBE3', border2: '#9EB9CA',
     text: '#20354A', heading: '#102D4C', muted: '#526880', accent: '#1954BC',
-    callout: { note: '#215BB4', tip: '#07695E', warning: '#895011', important: '#6842A2' },
+    callout: { note: '#215BB4', tip: '#07695E', warning: '#895011', important: '#6842A2', caution: '#AC3046' },
     hl: {
       comment: '#586E80', keyword: '#703DA9', string: '#006857', title: '#154FB1',
       number: '#9F3B57', type: '#8B5017', attr: '#005F80', punct: '#455D74',
@@ -93,7 +93,7 @@ const SKIN_SEEDS: Record<SkinId, SkinSeed> = {
     bg: '#FFF4DB', panel: '#EDDBBA', card: '#FFFAEC', codeBg: '#F5E7CA',
     border: '#D8C3A1', border2: '#B59975',
     text: '#443126', heading: '#722D21', muted: '#715741', accent: '#9F3021',
-    callout: { note: '#445B78', tip: '#48602A', warning: '#824607', important: '#913029' },
+    callout: { note: '#445B78', tip: '#48602A', warning: '#824607', important: '#913029', caution: '#C1272D' },
     hl: {
       comment: '#766044', keyword: '#992F22', string: '#435D27', title: '#365172',
       number: '#874608', type: '#763764', attr: '#2B5E54', punct: '#634C35',
@@ -105,7 +105,7 @@ const SKIN_SEEDS: Record<SkinId, SkinSeed> = {
     bg: '#F5F6EC', panel: '#D8E2D6', card: '#FAFCF5', codeBg: '#E6ECDF',
     border: '#C0CEBD', border2: '#8EA38F',
     text: '#242F29', heading: '#103F30', muted: '#4F6256', accent: '#005B40',
-    callout: { note: '#275870', tip: '#076044', warning: '#854311', important: '#87334D' },
+    callout: { note: '#275870', tip: '#076044', warning: '#854311', important: '#87334D', caution: '#B42318' },
     hl: {
       comment: '#566855', keyword: '#00563D', string: '#814029', title: '#284E7B',
       number: '#8A2842', type: '#505F12', attr: '#633E73', punct: '#45584B',
@@ -117,7 +117,7 @@ const SKIN_SEEDS: Record<SkinId, SkinSeed> = {
     bg: '#182740', panel: '#0D172C', card: '#203150', codeBg: '#101C32',
     border: '#304562', border2: '#4D6687',
     text: '#D6E3F8', heading: '#E7F5FF', muted: '#93ABCF', accent: '#7DCFFF',
-    callout: { note: '#82BCFF', tip: '#73DDCB', warning: '#F3C581', important: '#C6A8FF' },
+    callout: { note: '#82BCFF', tip: '#73DDCB', warning: '#F3C581', important: '#C6A8FF', caution: '#FF7B72' },
     hl: {
       comment: '#849BC0', keyword: '#C3A6FF', string: '#78DFC3', title: '#82B4FF',
       number: '#FFB47D', type: '#80DDF3', attr: '#F5A6C7', punct: '#A4B9DC',
@@ -129,7 +129,7 @@ const SKIN_SEEDS: Record<SkinId, SkinSeed> = {
     bg: '#1C1E1B', panel: '#10110F', card: '#262823', codeBg: '#131512',
     border: '#373B33', border2: '#53594C',
     text: '#E0E3D9', heading: '#F4F6ED', muted: '#9EA593', accent: '#B7D77D',
-    callout: { note: '#95C5CF', tip: '#B2D384', warning: '#E9C170', important: '#E8A599' },
+    callout: { note: '#95C5CF', tip: '#B2D384', warning: '#E9C170', important: '#E8A599', caution: '#FF5C5C' },
     hl: {
       comment: '#8B9482', keyword: '#EFA17D', string: '#B7D77D', title: '#E9CE87',
       number: '#DDA4BD', type: '#85C4AC', attr: '#AAC6D2', punct: '#AFB5A7',
@@ -141,7 +141,7 @@ const SKIN_SEEDS: Record<SkinId, SkinSeed> = {
     bg: '#201C18', panel: '#161311', card: '#2A241F', codeBg: '#181512',
     border: '#3B332B', border2: '#564A3E',
     text: '#E5DCD0', heading: '#F5EEE4', muted: '#9D8F7F', accent: '#D4A36A',
-    callout: { note: '#A2BFB9', tip: '#A8C296', warning: '#E8C37C', important: '#DFAB80' },
+    callout: { note: '#A2BFB9', tip: '#A8C296', warning: '#E8C37C', important: '#DFAB80', caution: '#F26B5B' },
     hl: {
       comment: '#A29583', keyword: '#E3AD72', string: '#B6C99B', title: '#E8CE95',
       number: '#D99870', type: '#A3C4B7', attr: '#C9B997', punct: '#B5A998',
@@ -262,7 +262,7 @@ function buildPalette(seed: SkinSeed): ArticlePalette {
     '--ai-font-heading': seed.fontHeading,
     '--ai-font-mono': MONO,
   };
-  for (const kind of ['note', 'tip', 'warning', 'important'] as const) {
+  for (const kind of ['note', 'tip', 'warning', 'important', 'caution'] as const) {
     const tone = calloutTone(seed.callout[kind]);
     vars[`--ai-callout-${kind}`] = tone;
     vars[`--ai-callout-${kind}-bg`] = mix(bg, tone, dark ? 0.14 : 0.07);
