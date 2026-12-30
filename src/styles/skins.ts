@@ -135,7 +135,7 @@ const SKIN_SET = new Set<SkinId>(SKINS.map((s) => s.id));
 export function migrateSkinId(raw?: string | null): SkinId {
   if (!raw) return DEFAULT_LIGHT_SKIN;
   const key = raw.trim().toLowerCase();
-  if (key in LEGACY_SKIN_MAP) return LEGACY_SKIN_MAP[key];
+  if (Object.hasOwn(LEGACY_SKIN_MAP, key)) return LEGACY_SKIN_MAP[key];
   if (SKIN_SET.has(key as SkinId)) return key as SkinId;
   return DEFAULT_LIGHT_SKIN;
 }

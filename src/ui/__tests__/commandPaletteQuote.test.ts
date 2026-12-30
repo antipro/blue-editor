@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBlueEditor } from '../../editor/createEditor';
-import { initFindAndCmd, openCmdPalette, type FindCmdDeps } from '../findAndCmd';
+import { bindFindAndCmdEvents, initFindAndCmd, openCmdPalette, type FindCmdDeps } from '../findAndCmd';
 
 vi.mock('../skinEngine', () => ({
   activateCustomTheme: vi.fn(),
@@ -68,16 +68,19 @@ function setup(markdown: string) {
 function initDeps(editor: ReturnType<typeof createBlueEditor>['editor'], options: {
   sourceMode?: boolean;
   activeSource?: () => HTMLTextAreaElement | null;
+  settings?: Record<string, unknown>;
+  headings?: Array<{ level: number; text: string; pos: number }>;
+  setOutlineDock?: (target: 'left' | 'right') => void;
 } = {}) {
   const toast = vi.fn();
-  initFindAndCmd({
+  const deps: Record<string, unknown> = {
     isSourceMode: () => options.sourceMode ?? false,
     getActiveSourceInput: options.activeSource,
     getActiveTabId: () => 'tab-1',
     getEditorHost: () => ({
-      editor, getHeadings: () => [], scrollToPos: () => {}, showFindMatch: () => {},
+      editor, getHeadings: () => options.headings ?? [], scrollToPos: () => {}, showFindMatch: () => {},
     }),
-    getSettings: () => ({}),
+    getSettings: () => options.settings ?? {},
     showToast: toast,
     toggleSidebar: () => {}, switchSidebarPane: () => {}, toggleSplitPane: () => {}, toggleSourceMode: () => {},
     toggleImmersive: () => {}, togglePeek: () => {}, setImmersiveWing: () => {}, resetSplitRatio: () => {},
@@ -85,7 +88,9 @@ function initDeps(editor: ReturnType<typeof createBlueEditor>['editor'], options
     stepEditorFontSize: () => {}, resetEditorFontSize: () => {}, toggleEditorFullWidth: () => {},
     resetSidebarAndEditorWidths: () => {}, runCnTypography: () => {}, copySelectionAsMarkdown: async () => {},
     openFileByPath: async () => ({}),
-  } as unknown as FindCmdDeps);
+  };
+  if (options.setOutlineDock) deps.setOutlineDock = options.setOutlineDock;
+  initFindAndCmd(deps as unknown as FindCmdDeps);
   return toast;
 }
 
@@ -213,6 +218,71 @@ describe('命令面板快捷键文案', () => {
     expect(item).toBeTruthy();
     expect(item!.querySelector('.cmd-item-kbd')?.textContent).toBe('Ctrl+Alt+0');
     document.querySelector<HTMLDialogElement>('#cmd-dialog')?.close();
+  });
+
+  it('大纲停靠命令紧挨「大纲目录」按当前偏好切换名称，默认列表内可见且不影响原目录与标题命令', () => {
+    const { editor } = setup('正文');
+    editor.commands.setTextSelection(2);
+    const headings = [{ level: 1, text: '第一章', pos: 1 }];
+    const setOutlineDock = vi.fn();
+    initDeps(editor, { settings: {}, headings, setOutlineDock });
+    openCmdPalette();
+    const items = [...document.querySelectorAll<HTMLElement>('#cmd-list .cmd-item')];
+    expect(items.length).toBeLessThanOrEqual(37);
+    const titles = items.map(el => el.querySelector('.cmd-item-title')?.textContent?.trim());
+    expect(titles).toContain('大纲目录');
+    expect(titles).toContain('大纲停靠到右侧');
+    expect(titles).not.toContain('大纲收回左侧');
+    // 紧挨着「大纲目录」之后新增一项
+    expect(titles.indexOf('大纲停靠到右侧')).toBe(titles.indexOf('大纲目录') + 1);
+    // 原有「跳转到：标题」命令仍在（带查询时完整列出）
+    openCmdPalette('跳转到：第一章');
+    expect(itemByTitle('跳转到：第一章')).toBeTruthy();
+    document.querySelector<HTMLDialogElement>('#cmd-dialog')?.close();
+    // 仅打开列表不会执行动作
+    expect(setOutlineDock).not.toHaveBeenCalled();
+    // 老的局部模拟对象未提供 setOutlineDock 时也能正常列出命令
+    initDeps(editor, { settings: {} });
+    openCmdPalette('大纲停靠到右侧');
+    expect(itemByTitle('大纲停靠到右侧')).toBeTruthy();
+    document.querySelector<HTMLDialogElement>('#cmd-dialog')?.close();
+  });
+
+  it('偏好为右侧时显示「大纲收回左侧」：点击与回车都先关弹窗再传明确目标方向', () => {
+    const { editor } = setup('正文');
+    editor.commands.setTextSelection(2);
+    const setOutlineDock = vi.fn();
+    initDeps(editor, { settings: { outlineDock: 'right' }, setOutlineDock });
+    openCmdPalette('大纲收回左侧');
+    const item = itemByTitle('大纲收回左侧');
+    expect(item).toBeTruthy();
+    expect(itemByTitle('大纲停靠到右侧')).toBeUndefined();
+    const seenOpen: boolean[] = [];
+    setOutlineDock.mockImplementation(() => { seenOpen.push(document.querySelector<HTMLDialogElement>('#cmd-dialog')!.open); });
+    item!.click();
+    expect(setOutlineDock).toHaveBeenCalledWith('left');
+    expect(document.querySelector<HTMLDialogElement>('#cmd-dialog')?.open).toBe(false);
+    expect(seenOpen).toEqual([false]);
+
+    // 回车执行当前选中项
+    openCmdPalette('大纲收回左侧');
+    bindFindAndCmdEvents();
+    const dialog = document.querySelector<HTMLDialogElement>('#cmd-dialog')!;
+    const input = document.querySelector<HTMLInputElement>('#cmd-input')!;
+    setOutlineDock.mockClear();
+    const seenEnter: boolean[] = [];
+    setOutlineDock.mockImplementation(() => { seenEnter.push(dialog.open); });
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(setOutlineDock).toHaveBeenCalledWith('left');
+    expect(dialog.open).toBe(false);
+    expect(seenEnter).toEqual([false]);
+
+    // 切换为左侧偏好后恢复显示「大纲停靠到右侧」，点击传 'right'
+    initDeps(editor, { settings: { outlineDock: 'left' }, setOutlineDock });
+    openCmdPalette('大纲');
+    setOutlineDock.mockClear();
+    itemByTitle('大纲停靠到右侧')!.click();
+    expect(setOutlineDock).toHaveBeenCalledWith('right');
   });
 
   it('「复制选区为 Markdown」说明 Ctrl+Alt+C 仅在源码模式下生效，富文本正文里被代码块快捷键占用', () => {

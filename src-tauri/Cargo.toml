@@ -1,6 +1,6 @@
 [package]
 name = "blue-editor"
-version = "1.10.0"
+version = "1.15.2"
 description = "Blue Editor — 极轻极快的中文所见即所得 Markdown 写作与发布台"
 authors = ["betterblue"]
 license = "MIT"
@@ -9,6 +9,10 @@ edition = "2021"
 [lib]
 name = "blue_editor_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+e2e-loopback-image-url = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -53,5 +57,5 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
 panic = "abort"
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = "z"
 strip = true

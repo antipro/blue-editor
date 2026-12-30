@@ -1,6 +1,7 @@
 // 中文排版隐形管家：基于 ProseMirror 事务逐文本节点修正，天然绕过代码/公式/链接，原生支持 Ctrl+Z 一步撤销
 
 import type { Editor } from '@tiptap/core';
+import { closeHistory } from '@tiptap/pm/history';
 import type { Mark } from '@tiptap/pm/model';
 
 const CJK = '[\\u4e00-\\u9fff\\u3400-\\u4dbf\\uf900-\\ufaff]';
@@ -98,7 +99,7 @@ export function applyCnTypographyToEditor(editor: Editor): number {
   let totalCount = 0;
 
   state.doc.descendants((node, pos, parent) => {
-    if (node.type.name === 'codeBlock' || node.type.name === 'mathBlock' || node.type.name === 'mathInline') {
+    if (node.type.name === 'rawHtmlBlock' || node.type.name === 'codeBlock' || node.type.name === 'mathBlock' || node.type.name === 'mathInline') {
       return false;
     }
     if (!node.isText || !node.text) return true;
@@ -117,7 +118,8 @@ export function applyCnTypographyToEditor(editor: Editor): number {
 
   if (!edits.length) return 0;
 
-  const tr = state.tr;
+  // 排版前后的连续输入各自撤销。
+  const tr = closeHistory(state.tr).setTime(0);
   // 从后向前替换，避免位置偏移
   for (let i = edits.length - 1; i >= 0; i--) {
     const e = edits[i];

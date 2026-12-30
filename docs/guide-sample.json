@@ -1,0 +1,9 @@
+{
+  "version": "1.14.0",
+  "method": "在 Vitest 的 jsdom 环境中调用 Blue Editor 桌面版 src/services/epub.ts 的 exportEpubBytes，直接保存返回字节，未通过桌面界面保存。",
+  "filename": "mountain-letter-v1.14.0.epub",
+  "bytes": 7923,
+  "sha256": "7166e08044933bb84af37ef38836e16e99fc420c10a3b1f8881fb73cb0c9999b",
+  "epubcheck": { "version": "5.2.1", "fatal": 0, "error": 0, "warning": 0 },
+  "review": "解包检查 OPF、目录、正文与资源。三个标题均有目录锚点，包含引用、表格、MathML 和自制无元数据 PNG，无作者信息、本机路径或外部资源依赖。"
+}

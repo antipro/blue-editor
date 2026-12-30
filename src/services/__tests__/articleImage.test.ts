@@ -187,6 +187,9 @@ describe('六套内置皮肤配色', () => {
     '> [!IMPORTANT]',
     '> 重点内容',
     '',
+    '> [!CAUTION]',
+    '> 警示内容',
+    '',
     '| 列一 | 列二 |',
     '| --- | --- |',
     '| 甲 | 乙 |',
@@ -218,13 +221,16 @@ describe('六套内置皮肤配色', () => {
       expect(contrast(v[`hl-${token}`], v['code-bg']), token).toBeGreaterThanOrEqual(4.5);
     }
     expect(contrast(v['inline-code-text'], v['inline-code-bg'])).toBeGreaterThanOrEqual(4.5);
-    // 引用块与 4 种 Callout
+    // 引用块与 5 种 Callout
     expect(contrast(v['quote-text'], v['quote-bg'])).toBeGreaterThanOrEqual(7);
     expect(contrast(v['quote-border'], v['quote-bg'])).toBeGreaterThanOrEqual(3);
-    for (const kind of ['note', 'tip', 'warning', 'important']) {
+    for (const kind of ['note', 'tip', 'warning', 'important', 'caution']) {
       expect(contrast(v[`callout-${kind}`], v[`callout-${kind}-bg`]), kind).toBeGreaterThanOrEqual(4.5);
       expect(contrast(v.text, v[`callout-${kind}-bg`]), `${kind}-text`).toBeGreaterThanOrEqual(7);
     }
+    expect(v['callout-caution']).not.toBe(v['callout-important']);
+    expect(result.css).toContain('.callout-box[data-kind="caution"]');
+    expect(result.body).toContain('data-kind="caution"');
     // 表格、卡片、占位、任务勾选框
     expect(contrast(v.heading, v['table-head-bg'])).toBeGreaterThanOrEqual(4.5);
     expect(contrast(v.text, v['table-zebra'])).toBeGreaterThanOrEqual(7);
@@ -1171,5 +1177,50 @@ describe('article_png/layout.js 测量与超宽公式处理', () => {
     expect(rule).toContain('white-space: pre-wrap');
     expect(rule).toContain('border: 1px solid');
     expect(rule).toContain('border-radius');
+  });
+});
+
+describe('长图当次复用上传前的本地副本', () => {
+  const SMALL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  it('复用校验通过的本地副本，并分别报告复用张数与最终占位失败张数', async () => {
+    class ImageStub {
+      crossOrigin = '';
+      referrerPolicy = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      set src(value: string) {
+        networkLoads.push(value);
+        queueMicrotask(() => this.onerror?.());
+      }
+    }
+    const networkLoads: string[] = [];
+    vi.stubGlobal('Image', ImageStub);
+    const resolve = vi.fn(async (url: string) => (url.includes('ok')
+      ? { matched: true, mime: 'image/png', base64: SMALL_PNG }
+      : { matched: false, reason: 'sha1_mismatch' }));
+    const localAssets = {
+      urls: ['https://cdn.test/ok.png', 'https://cdn.test/bad.png'],
+      candidates: new Map(),
+      has: (url: string) => url.includes('ok') || url.includes('bad'),
+      resolve,
+    };
+    const result = await buildArticleImage(
+      snap('![好](https://cdn.test/ok.png)\n\n![坏](https://cdn.test/bad.png)', { localAssets }),
+      'desktop',
+      null,
+    );
+    const host = parse(result.body);
+    expect(host.querySelectorAll('img')).toHaveLength(1);
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(`data:image/png;base64,${SMALL_PNG}`);
+    expect([...host.querySelectorAll('.blue-img-placeholder')].map((el) => el.textContent)).toEqual(['坏']);
+    expect(result.reusedLocalCount).toBe(1);
+    expect(result.failedImageCount).toBe(1);
+    expect(result.warnings).toContain('有 1 张网络图片未能加载，已保留占位');
+    expect(result.warnings).toContain('已复用 1 张上传前的本地副本');
+    expect(result.warnings).toContain('共有 1 张图片未能嵌入，已保留占位');
+    // 校验通过的本地副本不再走网络加载，只有退回外链的那张进入网络加载
+    expect(networkLoads).toEqual(['https://cdn.test/bad.png']);
   });
 });

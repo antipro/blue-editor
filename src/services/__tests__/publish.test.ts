@@ -7,7 +7,8 @@ vi.mock('../bridge', () => ({
   bridge: { readImageBase64: vi.fn() },
 }));
 
-import { bridge } from '../bridge';
+import { bridge, resolveLocalFilePath } from '../bridge';
+import { migrateSkinId } from '../../styles/skins';
 import { createBlueEditor } from '../../editor/createEditor';
 import { editorJsonToMarkdown, renderSplitPreview } from '../markdown';
 import { unzipSync, strFromU8 } from 'fflate';
@@ -15,10 +16,15 @@ import {
   buildPlatformArticle,
   buildPlatformHtml,
   buildPrintHtml,
+  buildPrintHtmlWithReport,
   buildStandaloneHtml,
+  buildStandaloneHtmlWithReport,
+  countExternalImages,
   exportDocxBytes,
   renderQuoteCard,
 } from '../publish';
+import type { LocalAssetSnapshot } from '../../ui/imageUpload';
+import { freezeLocalAssetSnapshot, ImageUploadRegistry } from '../../ui/imageUpload';
 
 it('括号公式在分屏、网页、打印、三平台与 Word 中保留数学结构', async () => {
   const md = String.raw`行内 \(x^2\)
@@ -46,6 +52,54 @@ it('括号公式在分屏、网页、打印、三平台与 Word 中保留数学�
   expect(doc.getElementsByTagName('m:oMath')[1].textContent).toBe('e∼πθ(e∣s)');
 });
 
+it('Word 把美元符号公式写成原生公式，价格、转义美元符号和代码保留原文', async () => {
+  const markdown = [
+    '花费 $5 和 $10，区间 $10-$20，行内 $x^2$。还有 $2^3$4。',
+    '$$a+b$$',
+    '$$\n\\frac{1}{2}\n$$',
+    '行内代码 `$y^3$` 与转义 \\$z\\$',
+    '```text\n$$c+d$$\n$u$\n```',
+  ].join('\n\n');
+  const xml = strFromU8(unzipSync(await exportDocxBytes(markdown))['word/document.xml']);
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const formulas = [...doc.getElementsByTagName('m:oMath')];
+  expect(formulas.map(eq => eq.textContent)).toEqual(['x2', 'a+b', '12']);
+  expect(formulas[0].getElementsByTagName('m:sSup')).toHaveLength(1);
+  expect(formulas[2].getElementsByTagName('m:f')).toHaveLength(1);
+  const text = [...doc.getElementsByTagName('w:t')].map(run => run.textContent).join('');
+  for (const value of ['花费 $5 和 $10', '$10-$20', '$2^3$4', '$y^3$', '$z$', '$$c+d$$', '$u$']) expect(text).toContain(value);
+  expect(text).not.toContain('x^2');
+});
+
+it('Word 仅把价格后面的公式写进 OMML，正文保留完整价格', async () => {
+  const cases = [
+    ['$10-$20（含税），另有$x^2$', '$10-$20（含税），另有', 'x2', true],
+    ['$10-$20 (incl. tax)，另有$x^2$', '$10-$20 (incl. tax)，另有', 'x2', true],
+    ['$10-$20，另有$x^2$', '$10-$20，另有', 'x2', true],
+    ['共有$5!$种排列', '共有种排列', '5!', false],
+    ['花费 $5 和 $10 计算 $a+b$', '花费 $5 和 $10 计算 ', 'a+b', false],
+    ['$2 xy$', '', '2xy', false],
+    ['$2 x + 1$', '', '2x+1', false],
+    ['$3.14 r^2$', '', '3.14r2', true],
+    ['$2 \\times 3$', '', '2×3', false],
+    ['$1+1=2$', '', '1+1=2', false],
+    ['$$a+b$$', '', 'a+b', false],
+    ['\\(x^2\\)', '', 'x2', true],
+  ] as const;
+  const source = cases.map(([markdown]) => markdown).join('\n\n');
+  const xml = strFromU8(unzipSync(await exportDocxBytes(source))['word/document.xml']);
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const paragraphs = [...doc.getElementsByTagName('w:p')];
+  expect(paragraphs).toHaveLength(cases.length);
+  cases.forEach(([markdown, text, formula, hasExponent], i) => {
+    const paragraph = paragraphs[i];
+    expect([...paragraph.getElementsByTagName('w:t')].map(t => t.textContent).join(''), markdown).toBe(text);
+    const equations = [...paragraph.getElementsByTagName('m:oMath')];
+    expect(equations.map(m => m.textContent), markdown).toEqual([formula]);
+    expect(equations[0].getElementsByTagName('m:sSup'), markdown).toHaveLength(hasExponent ? 1 : 0);
+  });
+});
+
 it('Word 原生公式区分数学字母、粗体和正体', async () => {
   const md = String.raw`\(\mathbb{R}=R\) \(\mathbf{v}=v\) \(\mathrm{x}=x\) \(\mathcal{R}\mathfrak{R}\mathsf{R}\mathtt{R}\)`;
   const xml = strFromU8(unzipSync(await exportDocxBytes(md))['word/document.xml']);
@@ -67,6 +121,24 @@ describe('buildPlatformHtml', () => {
     expect(body.querySelector('h3 + p')?.textContent).toBe('[1] https://example.com/<em>x</em>');
     expect(body.querySelector('em')).toBeNull();
   });
+
+  it.each(['![徽章](https://img.example/a.png "图注")', '前**文**![徽章](https://img.example/a.png "图注")后文'])
+    ('公众号把外链改成脚注时完整保留图文顺序和图片属性 %s', content => {
+      const result = buildPlatformHtml(`[${content}](https://example.com/page)`, 'wechat', 'blue');
+      const body = new DOMParser().parseFromString(result.html, 'text/html').body;
+      expect(result.remoteImgCount).toBe(1);
+      expect(result.refCount).toBe(1);
+      expect(body.querySelector('a')).toBeNull();
+      const img = body.querySelector('img')!;
+      expect(img.getAttribute('src')).toBe('https://img.example/a.png');
+      expect(img.alt).toBe('徽章');
+      expect(img.title).toBe('图注');
+      expect(img.style.maxWidth).toBe('100%');
+      expect(img.style.height).toBe('auto');
+      img.replaceWith('【图】');
+      expect(body.querySelector('p')?.textContent).toBe(content.startsWith('!') ? '【图】[1]' : '前文【图】后文[1]');
+      expect(body.querySelector('h3 + p')?.textContent).toBe('[1] https://example.com/page');
+    });
 
   it('公众号去掉外链时保留分数结构和脚注', () => {
     const { html } = buildPlatformHtml(String.raw`[\(\frac{a}{b}\)](https://example.com)`, 'wechat', 'blue');
@@ -288,6 +360,28 @@ describe('buildPlatformHtml', () => {
     expect((html.match(/<br>/g) || []).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('五种提示框（含 [!CAUTION]）在公众号复制、单文件 HTML 与打印稿中都有警示色', async () => {
+    const md = [
+      '> [!NOTE]', '> 说明',
+      '', '> [!TIP]', '> 提示',
+      '', '> [!WARNING]', '> 注意',
+      '', '> [!IMPORTANT]', '> 重点',
+      '', '> [!CAUTION]', '> 警示内容',
+    ].join('\n');
+    for (const platform of ['wechat', 'zhihu', 'juejin'] as const) {
+      const result = buildPlatformHtml(md, platform, 'blue', true);
+      expect(result.html).toMatch(/color:\s*(?:#a63446|rgb\(166,\s*52,\s*70\))/i);
+      expect(result.plain).toContain('警示');
+      expect(result.html).not.toContain('[!CAUTION]');
+    }
+    for (const html of [await buildStandaloneHtml('标题', md, null, true), await buildPrintHtml('标题', md, null, null, true)]) {
+      expect(html).toContain('.callout-box[data-kind="caution"] { --callout-tone: #a63446; }');
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      expect(page.querySelector('.callout-box[data-kind="caution"] .callout-head')?.textContent).toBe('警示');
+      expect(page.querySelectorAll('.callout-box')).toHaveLength(5);
+    }
+  });
+
   it('单文件 HTML 与源码模式打印稿渲染只读复选框并输出 .hljs-* 高亮与样式', async () => {
     const md = '- [ ] 待办事项\n- [x] 已完成事项\n\n```typescript\nconst answer = 42;\n```';
     for (const html of [await buildStandaloneHtml('文', md, null), await buildPrintHtml('文', md, null)]) {
@@ -340,6 +434,229 @@ describe('buildStandaloneHtml', () => {
     vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('读取失败'));
     const html = await buildStandaloneHtml('标题', '![本地](./local.png)', '/docs/article.md');
     expect(html).toContain('src="./local.png"');
+  });
+});
+
+describe('打印与单文件 HTML 表格对齐', () => {
+  it('富文本 DOM 来源保留合法对齐，剥离 width 与其它内联样式', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = [
+      '<table width="600" style="color:red"><col style="width:80px">',
+      '<tr>',
+      '<th style="text-align: center; color: red; background: url(javascript:alert(1))">居中</th>',
+      '<th align="RIGHT">右</th>',
+      '<th style="text-align: LEFT">左</th>',
+      '<th style="text-align: justify; color: red">非法</th>',
+      '<th align="right" style="text-align: center">样式优先</th>',
+      '</tr><tr>',
+      '<td align=" left " style="width:100px;color:blue">一</td>',
+      '<td style="TEXT-ALIGN: Right">二</td>',
+      '<td style="text-align:center" onclick="alert(1)">三</td>',
+      '</tr></table>',
+    ].join('');
+    const html = await buildPrintHtml('标题', '', null, dom);
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    const table = page.querySelector('table')!;
+    expect(table.hasAttribute('width')).toBe(false);
+    expect(table.hasAttribute('style')).toBe(false);
+    expect(page.querySelector('col')!.hasAttribute('style')).toBe(false);
+    const cells = [...page.querySelectorAll<HTMLElement>('th, td')];
+    expect(cells.map((cell) => cell.style.textAlign)).toEqual([
+      'center', 'right', 'left', '', 'center',
+      'left', 'right', 'center',
+    ]);
+    expect(cells.map((cell) => cell.getAttribute('align'))).toEqual(cells.map(() => null));
+    for (const cell of cells) {
+      expect(cell.style.color).toBe('');
+      expect(cell.style.width).toBe('');
+      expect(cell.style.background).toBe('');
+      expect(cell.getAttribute('style') || '').not.toMatch(/color|width|background|javascript|onclick/i);
+    }
+  });
+
+  it('Markdown 表格在单文件 HTML 与打印稿中都保留左右和居中对齐', async () => {
+    const md = '| 左 | 中 | 右 | 默认 |\n| :--- | :---: | ---: | --- |\n| 一 | 二 | 三 | 四 |';
+    for (const html of [await buildStandaloneHtml('标题', md, null), await buildPrintHtml('标题', md, null)]) {
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      expect([...page.querySelectorAll<HTMLElement>('th')].map((cell) => cell.style.textAlign))
+        .toEqual(['left', 'center', 'right', '']);
+      expect([...page.querySelectorAll<HTMLElement>('td')].map((cell) => cell.style.textAlign))
+        .toEqual(['left', 'center', 'right', '']);
+    }
+  });
+
+  it('Markdown 原始 HTML 表格的 align 属性也转为内联对齐，不被默认左对齐覆盖', async () => {
+    const md = '<table><tr><td align="center">中</td><td align="RIGHT">右</td><td align="justify">非法</td></tr></table>';
+    for (const html of [await buildStandaloneHtml('标题', md, null), await buildPrintHtml('标题', md, null)]) {
+      const page = new DOMParser().parseFromString(html, 'text/html');
+      expect([...page.querySelectorAll<HTMLElement>('td')].map((cell) => cell.style.textAlign))
+        .toEqual(['center', 'right', '']);
+    }
+  });
+});
+
+describe('独立 HTML 与打印稿的本地缺图统计', () => {
+  beforeEach(() => {
+    vi.mocked(resolveLocalFilePath).mockImplementation((src: string, docPath: string | null) => {
+      if (src === './local.png') return '/docs/local.png';
+      if (!docPath) return null;
+      if (src.startsWith('./')) return `/docs/${src.slice(2)}`;
+      return null;
+    });
+    vi.mocked(bridge.readImageBase64).mockReset();
+  });
+
+  afterEach(() => {
+    vi.mocked(resolveLocalFilePath).mockImplementation((src: string) => (src === './local.png' ? '/docs/local.png' : null));
+    vi.unstubAllGlobals();
+  });
+
+  it('本地图片正常嵌入时缺图数为 0，外链与 data 图片不计入', async () => {
+    vi.mocked(bridge.readImageBase64).mockResolvedValue({ mime: 'image/png', base64: 'AAAA' });
+    const md = '![本地](./ok.png)\n\n![外链](https://cdn.test/a.png)\n\n![内嵌](data:image/png;base64,AAAA)';
+    const report = await buildStandaloneHtmlWithReport('标题', md, '/docs/a.md');
+    expect(report.missingLocalImages).toBe(0);
+    expect(report.html).toContain('src="data:image/png;base64,AAAA"');
+    expect(report.html).toContain('src="https://cdn.test/a.png"');
+    expect(bridge.readImageBase64).toHaveBeenCalledTimes(1);
+    expect(bridge.readImageBase64).toHaveBeenCalledWith('/docs/ok.png');
+  });
+
+  it('本地图片缺失或超过 10 MB 读取失败时逐张计数，外链不误算', async () => {
+    vi.mocked(bridge.readImageBase64).mockImplementation(async (localPath: string) => {
+      if (localPath.endsWith('large.png')) throw new Error('图片超过 10 MB');
+      throw new Error('文件不存在');
+    });
+    const md = '![缺图](./missing.png)\n\n![过大](./large.png)\n\n![外链](https://cdn.test/a.png)';
+    const report = await buildStandaloneHtmlWithReport('标题', md, '/docs/a.md');
+    expect(report.missingLocalImages).toBe(2);
+    expect(report.html).toContain('src="./missing.png"');
+    expect(report.html).toContain('src="./large.png"');
+    expect(report.html).toContain('src="https://cdn.test/a.png"');
+  });
+
+  it('未保存文档的相对路径与无法解析的 asset 资源都计为本地缺图，data 与外链不计入', async () => {
+    const md = '![未保存](./unsaved.png)\n\n![外链](https://cdn.test/a.png)\n\n![内嵌](data:image/png;base64,AAAA)\n\n![资源](asset://localhost/C:/a.png)';
+    const report = await buildStandaloneHtmlWithReport('标题', md, null);
+    expect(report.missingLocalImages).toBe(2);
+  });
+
+  it('asset.localhost 严格按完整主机名分类，相似域名只算外链也不算本地缺图', async () => {
+    const similar = 'https://asset.localhost.example.com/img.jpg';
+    const asset = 'https://asset.localhost/missing.png';
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
+    expect(countExternalImages(`![相似](${similar})`)).toBe(1);
+    expect(countExternalImages(`![资源](${asset})`)).toBe(0);
+
+    const standalone = await buildStandaloneHtmlWithReport('标题', `![相似](${similar})\n\n![资源](${asset})`, '/docs/a.md');
+    expect(standalone.missingLocalImages).toBe(1);
+    expect(standalone.html).toContain(`src="${similar}"`);
+    expect(standalone.html).toContain(`src="${asset}"`);
+
+    vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('文件不存在'));
+    const fromMarkdown = await buildPrintHtmlWithReport('标题', `![相似](${similar})\n\n![资源](${asset})`, '/docs/a.md');
+    expect(fromMarkdown.missingLocalImages).toBe(1);
+    expect(fromMarkdown.html).toContain(`src="${similar}"`);
+
+    const dom = document.createElement('div');
+    dom.innerHTML = `<img src="${similar}"><img src="${asset}">`;
+    const fetchMock = vi.fn(async () => ({ ok: false, status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const fromDom = await buildPrintHtmlWithReport('标题', '', null, dom);
+    expect(fromDom.missingLocalImages).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(asset);
+    expect(fromDom.html).toContain(`src="${similar}"`);
+  });
+
+  it('asset 地址解析成本地路径后，读取成功不计数、读取失败计 1 张', async () => {
+    vi.mocked(resolveLocalFilePath).mockImplementation((src: string) => {
+      if (src === 'https://asset.localhost/ok.png') return '/C:/ok.png';
+      if (src === 'https://asset.localhost/broken.png') return '/C:/broken.png';
+      return null;
+    });
+    vi.mocked(bridge.readImageBase64).mockImplementation(async (localPath: string) => {
+      if (localPath.endsWith('broken.png')) throw new Error('读取失败');
+      return { mime: 'image/png', base64: 'AAAA' };
+    });
+    const ok = await buildStandaloneHtmlWithReport('标题', '![正常](https://asset.localhost/ok.png)', '/docs/a.md');
+    expect(ok.missingLocalImages).toBe(0);
+    expect(ok.html).toContain('src="data:image/png;base64,AAAA"');
+    const broken = await buildStandaloneHtmlWithReport('标题', '![缺图](https://asset.localhost/broken.png)', '/docs/a.md');
+    expect(broken.missingLocalImages).toBe(1);
+  });
+
+  it('并发 12 次缺图构建各自准确返回缺图数，零串台零丢数', async () => {
+    vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('文件不存在'));
+    const count = 12;
+    const [standalone, print] = await Promise.all([
+      Promise.all(Array.from({ length: count }, (_, i) =>
+        buildStandaloneHtmlWithReport(`单文件${i}`, `![缺图${i}](./missing-${i}.png)`, '/docs/a.md'))),
+      Promise.all(Array.from({ length: count }, (_, i) =>
+        buildPrintHtmlWithReport(`打印${i}`, `![缺图${i}](./missing-${i}.png)`, '/docs/a.md'))),
+    ]);
+    standalone.forEach((report, i) => {
+      expect(report.missingLocalImages).toBe(1);
+      expect(report.html).toContain(`<title>单文件${i}</title>`);
+      expect(report.html).toContain(`src="./missing-${i}.png"`);
+    });
+    print.forEach((report, i) => {
+      expect(report.missingLocalImages).toBe(1);
+      expect(report.html).toContain(`<title>打印${i}</title>`);
+      expect(report.html).toContain(`src="./missing-${i}.png"`);
+    });
+  });
+
+  it('打印稿只统计本地读取失败的图片，外链与 data 不计入', async () => {
+    vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('读取失败'));
+    const md = '![缺图](./missing.png)\n\n![外链](https://cdn.test/a.png)\n\n![内嵌](data:image/png;base64,AAAA)';
+    const report = await buildPrintHtmlWithReport('标题', md, '/docs/a.md');
+    expect(report.missingLocalImages).toBe(1);
+    expect(report.html).toContain('src="./missing.png"');
+    expect(report.html).toContain('src="https://cdn.test/a.png"');
+  });
+
+  it('打印稿 asset:// 与 asset.localhost 兜底 fetch 成功时不误报，失败才计数', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = '<img src="asset://localhost/C:/a.png"><img src="https://asset.localhost/C:/b.png">';
+    const fetchOk = vi.fn(async () => ({
+      ok: true,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    }));
+    vi.stubGlobal('fetch', fetchOk);
+    const ok = await buildPrintHtmlWithReport('标题', '', null, dom);
+    expect(fetchOk).toHaveBeenCalledTimes(2);
+    expect(ok.missingLocalImages).toBe(0);
+    const page = new DOMParser().parseFromString(ok.html, 'text/html');
+    expect([...page.querySelectorAll('img')].map((img) => img.getAttribute('src')?.startsWith('data:image/png;base64,')))
+      .toEqual([true, true]);
+
+    // 本地读取失败后仍可由 WebView 兜底成功，同样不计数
+    vi.mocked(resolveLocalFilePath).mockImplementation((src: string) => (src === 'asset://localhost/C:/a.png' ? '/C:/a.png' : null));
+    vi.mocked(bridge.readImageBase64).mockRejectedValue(new Error('本地读取失败'));
+    const single = document.createElement('div');
+    single.innerHTML = '<img src="asset://localhost/C:/a.png">';
+    const fallback = await buildPrintHtmlWithReport('标题', '', null, single);
+    expect(fallback.missingLocalImages).toBe(0);
+    expect(fallback.html).toContain('data:image/png;base64,');
+
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
+    const failed = await buildPrintHtmlWithReport('标题', '', null, dom);
+    expect(failed.missingLocalImages).toBe(2);
+  });
+
+  it('打印稿未保存文档的相对路径计为本地缺图，blob、锚点、data 与外链不计入', async () => {
+    const dom = document.createElement('div');
+    dom.innerHTML = [
+      '<img src="./unsaved.png">',
+      '<img src="blob:https://example.com/x">',
+      '<img src="#frag">',
+      '<img src="data:image/png;base64,AAAA">',
+      '<img src="https://cdn.test/a.png">',
+    ].join('');
+    const report = await buildPrintHtmlWithReport('标题', '', null, dom);
+    expect(report.missingLocalImages).toBe(1);
+    expect(bridge.readImageBase64).not.toHaveBeenCalled();
   });
 });
 
@@ -506,11 +823,53 @@ describe('一稿多发（公众号 / 知乎 / 掘金）徽章横排行内联限�
   });
 });
 
+it('继承来的 constructor 不作为皮肤名，回退到青瓷', () => {
+  expect(migrateSkinId('constructor')).toBe('porcelain');
+});
+
 describe('renderQuoteCard', () => {
+  it.each([
+    // 统计裁剪区内的圆弧、三次曲线、填色和描边，避免六套皮肤退回同一底纹。
+    ['porcelain', 1, 8, 4, 0],
+    ['paper', 1, 8, 2, 5],
+    ['editorial', 2, 0, 0, 4],
+    ['midnight', 5, 5, 9, 3],
+    ['obsidian', 0, 0, 0, 9],
+    ['dusk', 1, 3, 3, 3],
+    ['zen', 1, 8, 2, 5],
+    ['unknown', 1, 8, 4, 0],
+  ] as const)('%s 在正文前绘制专属底纹，图案不超出纸边', (skin, arcs, curves, fills, strokes) => {
+    const counts = { arc: 0, bezierCurveTo: 0, fill: 0, stroke: 0 };
+    let depth = 0, clipDepth = 0;
+    const text: string[] = [];
+    const ctx = new Proxy({
+      save() { depth++; },
+      clip() { clipDepth = depth; },
+      restore() {
+        if (depth === clipDepth) clipDepth = 0;
+        depth--;
+      },
+      createLinearGradient: () => ({ addColorStop() {} }),
+      measureText: (value: string) => ({ width: value.length * 24 }),
+      fillText(value: string) {
+        expect(clipDepth).toBe(0);
+        expect(counts).toEqual({ arc: arcs, bezierCurveTo: curves, fill: fills, stroke: strokes });
+        text.push(value);
+      },
+    }, { get: (obj, key) => Reflect.get(obj, key) ?? (() => {
+      if (clipDepth && Object.hasOwn(counts, key)) counts[key as keyof typeof counts]++;
+    }) });
+    const canvas = { getContext: () => ctx } as unknown as HTMLCanvasElement;
+    expect(renderQuoteCard(canvas, '', '山中来信', skin).truncated).toBe(false);
+    expect([canvas.width, canvas.height, depth]).toEqual([900, 1200, 0]);
+    expect(text).toContain('写作本该轻快而专注。');
+    expect(text.at(-1)).toBe('山中来信');
+  });
   it('长哈希拆行并缩字，超长正文和署名省略且不撞日期', () => {
     const draws: { text: string; x: number; y: number; width: number; size: number }[] = [];
     const ctx = new Proxy({
       font: '',
+      createLinearGradient: () => ({ addColorStop() {} }),
       measureText(text: string) { return { width: text.length * Number(this.font.match(/(\d+)px/)![1]) }; },
       fillText(text: string, x: number, y: number) {
         draws.push({ text, x, y, ...this.measureText(text), size: Number(this.font.match(/(\d+)px/)![1]) });
@@ -566,9 +925,49 @@ describe('exportDocxBytes', () => {
     const md = '- 最新正文\n\n  第二段\n\n  - 子列表\n\n![图](./local.png) ![缺图](missing.png)';
     const files = unzipSync(await exportDocxBytes(md, '/docs/a.md'));
     const xml = strFromU8(files['word/document.xml']);
-    for (const text of ['最新正文', '第二段', '子列表', 'w:left="720"', '[图片未找到: 缺图]', '<w:drawing>']) expect(xml).toContain(text);
+    for (const text of ['最新正文', '第二段', '子列表', 'w:left="720"', '[图片未能嵌入]', '<w:drawing>']) expect(xml).toContain(text);
     expect(Object.keys(files).some(name => name.endsWith('.png'))).toBe(true);
   });
+  it('五种提示框导出 Word 保留加粗中文标题，空警示框也保留警示', async () => {
+    const items = [
+      ['NOTE', '说明', '说明正文'],
+      ['TIP', '提示', '提示正文'],
+      ['WARNING', '注意', '注意正文'],
+      ['IMPORTANT', '重点', '重点正文'],
+      ['CAUTION', '警示', '立即断电'],
+    ] as const;
+    const md = items.map(([kind, , body]) => `> [!${kind}]\n> ${body}`).join('\n\n');
+    const files = unzipSync(await exportDocxBytes(md, null));
+    const xml = strFromU8(files['word/document.xml']);
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const paragraphs = [...doc.getElementsByTagName('w:p')].map(p => {
+      const runs = [...p.getElementsByTagName('w:t')].map(t => t.textContent).join('');
+      const bolds = p.getElementsByTagName('w:b');
+      const bold = bolds.length > 0 && bolds[0].getAttribute('w:val') !== 'false';
+      return { text: runs, bold };
+    });
+    expect(paragraphs).toEqual(items.flatMap(([, label, body]) => [
+      { text: label, bold: true },
+      { text: body, bold: false },
+    ]));
+    expect(xml).toContain('警示');
+    expect(xml).toContain('立即断电');
+    expect(xml).not.toContain('[!CAUTION]');
+
+    const soloXml = strFromU8(unzipSync(await exportDocxBytes('> [!CAUTION]', null))['word/document.xml']);
+    const soloDoc = new DOMParser().parseFromString(soloXml, 'application/xml');
+    const soloTexts = [...soloDoc.getElementsByTagName('w:p')].map(p =>
+      [...p.getElementsByTagName('w:t')].map(t => t.textContent).join(''));
+    expect(soloTexts).toContain('警示');
+    expect(soloXml).toContain('警示');
+
+    const fallback = await wordParagraphs({ type: 'doc', content: [{
+      type: 'callout', attrs: { kind: '未知类型' },
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: '兜底正文' }] }],
+    }] });
+    expect(fallback).toEqual([{ text: '说明', bold: true }, { text: '兜底正文', bold: false }]);
+  });
+
   it('内嵌 WebP 直接解码，转为 PNG 写入 Word，不依赖 fetch', async () => {
     const webp = 'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
     const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), c => c.charCodeAt(0));
@@ -666,11 +1065,16 @@ describe('发布与导出统一换行和引用', () => {
       const paragraphs = doc.getElementsByTagName('w:p');
       expect(paragraphs[0].getElementsByTagName('w:br')).toHaveLength(on ? 2 : 1);
       expect(paragraphs[0].textContent).toBe(on ? '甲乙丙' : '甲 乙丙');
-      expect(xml.match(/w:fill="F4F6F9"/g)).toHaveLength(2);
-      expect(xml.match(/w:color="71839A"/g)).toHaveLength(2);
+      expect(xml.match(/w:fill="F4F6F9"/g)).toHaveLength(4);
+      expect(xml.match(/w:color="71839A"/g)).toHaveLength(4);
       expect(xml).toContain('w:sz="18"');
       expect(xml).toContain('w:left="720"');
-      expect(paragraphs[2].getElementsByTagName('w:pBdr')).toHaveLength(0);
+      // 提示框的加粗中文标题与内部正文沿用引用块的左边框与底纹
+      expect(paragraphs[2].getElementsByTagName('w:pBdr')).toHaveLength(1);
+      expect(paragraphs[2].getElementsByTagName('w:b')).toHaveLength(1);
+      expect(['提示', '说明']).toContain(paragraphs[2].textContent);
+      expect(paragraphs[3].textContent).toBe('正文');
+      expect(paragraphs[3].getElementsByTagName('w:pBdr')).toHaveLength(1);
     }
   });
 
@@ -862,5 +1266,213 @@ describe('KaTeX 严格样式收集', () => {
   it('合并全部内置样式表后仍缺少字体的，严格模式照常报错', async () => {
     addStyle('.katex{font-style:normal}');
     await expect(freshCollect()).rejects.toThrow('数学公式样式不完整');
+  });
+});
+
+describe('Word 导出图片计数与当次本地副本复用', () => {
+  const PNG_BYTES = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+  const WEBP_BASE64 = 'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
+  const WEBP_BYTES = Uint8Array.from(atob(WEBP_BASE64), c => c.charCodeAt(0));
+
+  function stubWebpDecode() {
+    const drawImage = vi.fn();
+    const createObjectURL = vi.fn(() => 'blob:webp');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    });
+    vi.stubGlobal('Image', class { naturalWidth = 2; naturalHeight = 1; async decode() {} });
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(cb => cb(new Blob([PNG_BYTES.slice()], { type: 'image/png' })));
+    return { drawImage, createObjectURL, revokeObjectURL, context, toBlob };
+  }
+
+  it('远程拉到的 WebP 也转成 PNG 写入 Word，并统计未嵌入张数', async () => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('.webp')) return { ok: true, arrayBuffer: async () => WEBP_BYTES.slice().buffer };
+      return { ok: false, status: 403 };
+    });
+    vi.stubGlobal('fetch', fetch);
+    const s = stubWebpDecode();
+    try {
+      const stats = { reusedLocalCount: 0, missingImageCount: 0 };
+      const files = unzipSync(await exportDocxBytes(
+        '![远程图](https://cdn.test/a.webp)\n\n![缺图](https://cdn.test/b.png)',
+        null, undefined, { stats },
+      ));
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(stats).toEqual({ reusedLocalCount: 0, missingImageCount: 1 });
+      const xml = strFromU8(files['word/document.xml']);
+      expect(xml).toContain('<w:drawing>');
+      expect(xml).toContain('[图片未能嵌入]');
+      expect(xml).not.toContain('图片未找到');
+      expect(Object.entries(files).find(([name]) => name.endsWith('.png'))?.[1]).toEqual(PNG_BYTES);
+      expect(s.toBlob).toHaveBeenCalledWith(expect.any(Function), 'image/png');
+      expect(s.createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ type: 'image/webp' }));
+    } finally {
+      s.toBlob.mockRestore();
+      s.context.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Word 当次选择本地副本时优先复用上传前字节，校验失败退回外链', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, arrayBuffer: async () => PNG_BYTES.slice().buffer }));
+    vi.stubGlobal('fetch', fetch);
+    const s = stubWebpDecode();
+    try {
+      const resolve = vi.fn(async (url: string) => (url.includes('reuse-ok')
+        ? { matched: true, mime: 'image/webp', base64: WEBP_BASE64 }
+        : { matched: false, reason: 'sha1_mismatch' }));
+      const localAssets: LocalAssetSnapshot = {
+        urls: ['https://cdn.test/reuse-ok.webp', 'https://cdn.test/reuse-fail.webp'],
+        candidates: new Map(),
+        has: (url: string) => url.includes('reuse-'),
+        resolve,
+      };
+      const stats = { reusedLocalCount: 0, missingImageCount: 0 };
+      const files = unzipSync(await exportDocxBytes(
+        '![复用](https://cdn.test/reuse-ok.webp)\n\n![退回](https://cdn.test/reuse-fail.webp)',
+        null, undefined, { localAssets, stats },
+      ));
+      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledWith('https://cdn.test/reuse-fail.webp', expect.anything());
+      expect(stats).toEqual({ reusedLocalCount: 1, missingImageCount: 0 });
+      expect(Object.entries(files).find(([name]) => name.endsWith('.png'))?.[1]).toEqual(PNG_BYTES);
+      expect(s.createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ type: 'image/webp' }));
+      expect(strFromU8(files['word/document.xml'])).not.toContain('图片未找到');
+    } finally {
+      s.toBlob.mockRestore();
+      s.context.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('H2 Word 缺图占位绝不写入图片地址或签名查询串，无 alt 与带地址的 alt 统一回落安全说明', async () => {
+    const fetch = vi.fn(async () => ({ ok: false, status: 403 }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const signed = 'https://cdn.example.invalid/a.png?sig=SIGNED_R1_TEST&Expires=9';
+      const alts = ['', signed, '?token=R2_QUERY', 'token=R2_TOKEN', '图注 token=R2_NOTICE&sig=R2_SIGN', '普通说明'];
+      const files = unzipSync(await exportDocxBytes(
+        alts.map(alt => `![${alt}](${signed}&token=SECRET_R1&sig=R2_SRC)`).join('\n\n'),
+        null,
+      ));
+      const xml = strFromU8(files['word/document.xml']);
+      expect(xml.match(/\[图片未能嵌入\]/g)).toHaveLength(alts.length);
+      expect(xml).not.toMatch(/R2_|普通说明|图注|token=|sig=|Expires=/);
+      expect(xml).not.toContain('SIGNED_R1_TEST');
+      expect(xml).not.toContain('SECRET_R1');
+      expect(xml).not.toContain('cdn.example.invalid');
+      expect(xml).not.toContain('?sig');
+      expect(xml).not.toContain('图片未找到');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('M4 Word 本地副本字节缓存只在当次导出内有效，下次导出重新向后端校验指纹', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, arrayBuffer: async () => PNG_BYTES.slice().buffer }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const readVerified = vi.fn(async () => ({ matched: true, mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }));
+      const registry = new ImageUploadRegistry();
+      const url = 'https://cdn.test/a.png';
+      registry.add({
+        windowScoped: true, tabId: 'tab-1', docPath: '/A/A.md', loadGen: 7, nodeToken: 'n1',
+        url, relPath: 'A.assets/a.png', sha1: 'a'.repeat(40), size: 100,
+      });
+      const localAssets = freezeLocalAssetSnapshot({
+        registry, tabId: 'tab-1', docPath: '/A/A.md', loadGen: 7, markdown: `![图](${url})`, readVerified,
+      });
+      const stats = { reusedLocalCount: 0, missingImageCount: 0 };
+      await exportDocxBytes(`![图](${url})`, null, undefined, { localAssets, stats });
+      expect(readVerified).toHaveBeenCalledTimes(1);
+      expect(stats.reusedLocalCount).toBe(1);
+      // 第二次导出即使使用同一份弹窗快照，也必须重新向后端校验；同一次导出内两张同址图只校验一次
+      await exportDocxBytes(`![图](${url})\n\n![图](${url})`, null, undefined, { localAssets, stats });
+      expect(readVerified).toHaveBeenCalledTimes(2);
+      expect(stats.reusedLocalCount).toBe(2);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('平台复制统计保留的外链图片张数', () => {
+    const md = '![本地](./local.png) ![外链](https://cdn.test/a.png) ![外链2](http://cdn.test/b.png)';
+    const wechat = buildPlatformHtml(md, 'wechat', 'blue');
+    expect(wechat.localImgCount).toBe(1);
+    expect(wechat.remoteImgCount).toBe(2);
+    expect(wechat.html).toContain('https://cdn.test/a.png');
+    const zhihu = buildPlatformHtml(md, 'zhihu', 'blue');
+    expect(zhihu.localImgCount).toBe(1);
+    expect(zhihu.remoteImgCount).toBe(2);
+    // asset.localhost 属于本地资源，只有相似域名才算外链
+    const asset = buildPlatformHtml('![资源](https://asset.localhost/C:/a.png) ![相似](https://asset.localhost.example.com/b.png)', 'zhihu', 'blue');
+    expect(asset.localImgCount).toBe(1);
+    expect(asset.remoteImgCount).toBe(1);
+  });
+
+  it('统计正文里需要联网的外链图片张数，不把本地和内嵌图片算进去', () => {
+    const md = '![本地](./local.png)\n\n![内嵌](data:image/png;base64,AAAA)\n\n![一](https://cdn.test/a.png)\n\n![二](http://cdn.test/b.png)';
+    expect(countExternalImages(md)).toBe(2);
+    expect(countExternalImages('![本地](./local.png)')).toBe(0);
+    expect(countExternalImages('![内嵌](data:image/png;base64,AAAA)')).toBe(0);
+    expect(countExternalImages('![资源](https://asset.localhost/a.png)')).toBe(0);
+    expect(countExternalImages('![相似域名](https://asset.localhost.example.com/a.png)')).toBe(1);
+  });
+});
+
+describe('Word 导出解析器生命周期与旧行为回归', () => {
+  it('当次导出只创建一次本地副本解析器并只释放一次', async () => {
+    const dispose = vi.fn();
+    const resolve = vi.fn(async () => ({ matched: true, mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }));
+    const createResolver = vi.fn(() => ({ resolve, dispose }));
+    const localAssets: LocalAssetSnapshot = {
+      urls: ['https://cdn.test/a.png'],
+      candidates: new Map(),
+      has: (url: string) => url === 'https://cdn.test/a.png',
+      resolve: async () => null,
+      createResolver,
+    };
+    const stats = { reusedLocalCount: 0, missingImageCount: 0 };
+    const files = unzipSync(await exportDocxBytes('![图](https://cdn.test/a.png)', null, undefined, { localAssets, stats }));
+    expect(createResolver).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledWith('https://cdn.test/a.png');
+    expect(stats).toEqual({ reusedLocalCount: 1, missingImageCount: 0 });
+    expect(Object.entries(files).find(([name]) => name.endsWith('.png'))?.[1]).toBeTruthy();
+  });
+
+  it('Word 缺图与远程失败路径不抛出内部信息，解析器仍释放一次', async () => {
+    const dispose = vi.fn();
+    const createResolver = vi.fn(() => ({ resolve: vi.fn(async () => ({ matched: false })), dispose }));
+    const localAssets: LocalAssetSnapshot = {
+      urls: ['https://cdn.test/fail.png'],
+      candidates: new Map(),
+      has: (url: string) => url === 'https://cdn.test/fail.png',
+      resolve: async () => null,
+      createResolver,
+    };
+    const fetch = vi.fn(async () => ({ ok: false, status: 403 }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const stats = { reusedLocalCount: 0, missingImageCount: 0 };
+      const files = unzipSync(await exportDocxBytes('![秘密](https://cdn.test/fail.png?sig=SECRET_WORD)', null, undefined, { localAssets, stats }));
+      expect(createResolver).toHaveBeenCalledTimes(1);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(stats).toEqual({ reusedLocalCount: 0, missingImageCount: 1 });
+      const xml = strFromU8(files['word/document.xml']);
+      expect(xml).toContain('[图片未能嵌入]');
+      expect(xml).not.toContain('SECRET_WORD');
+      expect(xml).not.toContain('cdn.test');
+      expect(xml).not.toContain('秘密');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

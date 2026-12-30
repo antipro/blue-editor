@@ -37,6 +37,15 @@ import { findMermaidBlocks } from './mermaidDom';
 import { createDiagramPngBatch, diagramPrintCss, embedDiagramSvgs, platformDiagramImages, type WordDiagram } from './mermaidExport';
 import { bridge, resolveLocalFilePath } from './bridge';
 import { migrateSkinId, type SkinId } from '../styles/skins';
+import { drawQuoteMotif } from '../../website/editor.js';
+import type { LocalAssetResolver, LocalAssetSnapshot } from '../ui/imageUpload';
+import {
+  decodeBase64Bytes,
+  decodeWebpBytesToPng,
+  isWebpBytes,
+  sniffImageFormat,
+  withExportResolver,
+} from './exportImageAssets';
 
 export type PublishPlatform = 'wechat' | 'zhihu' | 'juejin';
 export type PublishThemeKey = 'blue' | 'simple' | 'tech';
@@ -56,6 +65,7 @@ const PUBLISH_LAYOUT: StyleRule[] = [
   { s: '.callout-box[data-kind="tip"] > .callout-head', c: 'color:#3c7361' },
   { s: '.callout-box[data-kind="warning"] > .callout-head', c: 'color:#89581b' },
   { s: '.callout-box[data-kind="important"] > .callout-head', c: 'color:#74568c' },
+  { s: '.callout-box[data-kind="caution"] > .callout-head', c: 'color:#a63446' },
   { s: 'p,li,blockquote,a', c: TEXT_LAYOUT },
   { s: 'table', c: 'border-collapse:collapse;width:100%;margin:0;font-size:14px' },
   { s: 'th,td', c: 'box-sizing:content-box;min-width:8em;overflow-wrap:anywhere' },
@@ -121,14 +131,18 @@ export function buildPlatformHtml(
   platform: PublishPlatform,
   themeKey: PublishThemeKey,
   softLineBreaks?: boolean,
-): { html: string; plain: string; localImgCount: number; refCount: number } {
+): { html: string; plain: string; localImgCount: number; remoteImgCount: number; refCount: number } {
   const host = document.createElement('div');
   host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks });
 
   return formatPlatformHost(host, platform, themeKey);
 }
 
-export type PlatformArticle = ReturnType<typeof buildPlatformHtml> & { diagramFallbackCount?: number };
+export type PlatformArticle = Omit<ReturnType<typeof buildPlatformHtml>, 'remoteImgCount'> & {
+  /** 复制后仍依赖网络加载的外链图片张数（旧测试桩可省略） */
+  remoteImgCount?: number;
+  diagramFallbackCount?: number;
+};
 
 export function buildPlatformArticle(
   markdown: string, platform: PublishPlatform, themeKey: PublishThemeKey, signal?: AbortSignal, softLineBreaks?: boolean,
@@ -172,9 +186,12 @@ function formatPlatformHost(
   });
 
   let localImgCount = 0;
+  let remoteImgCount = 0;
   host.querySelectorAll('img').forEach((img) => {
     const src = img.getAttribute('src') || '';
-    if (!/^https?:/i.test(src)) {
+    if (isExternalHttpUrl(src)) {
+      remoteImgCount++;
+    } else {
       localImgCount++;
       if (platform === 'wechat') {
         img.replaceWith(document.createTextNode('[本地图片，请在后台重新上传]'));
@@ -203,7 +220,7 @@ function formatPlatformHost(
     host.querySelectorAll('a').forEach((a) => {
       const href = a.getAttribute('href') || '';
       const txt = document.createDocumentFragment();
-      if (a.querySelector('math, .katex, [data-latex]')) {
+      if (a.querySelector('img, math, .katex, [data-latex]')) {
         txt.append(...Array.from(a.childNodes));
       } else {
         const walker = document.createTreeWalker(a, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
@@ -368,7 +385,7 @@ function formatPlatformHost(
     `<section style="font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;padding:4px 2px;${TEXT_LAYOUT}">` +
     host.innerHTML +
     '</section>';
-  return { html, plain, localImgCount, refCount: refs.length };
+  return { html, plain, localImgCount, remoteImgCount, refCount: refs.length };
 }
 
 export async function copyRichHtml(html: string, plain: string): Promise<boolean> {
@@ -392,7 +409,6 @@ interface CardPalette {
   cardBg: string;
   cardGradient?: [string, string];
   border: string;
-  divider: string;
   accent: string;
   text: string;
   muted: string;
@@ -403,12 +419,11 @@ interface CardPalette {
   paperDots?: boolean;
 }
 
-const CARD_PALETTES: Record<SkinId, CardPalette> = {
+export const CARD_PALETTES: Record<SkinId, CardPalette> = {
   porcelain: {
     bg: '#E1EEF2',
     cardBg: '#FCFEFF',
     border: '#C9DBE3',
-    divider: '#9EB9CA',
     accent: '#1954BC',
     text: '#20354A',
     muted: '#526880',
@@ -421,7 +436,6 @@ const CARD_PALETTES: Record<SkinId, CardPalette> = {
     bg: '#EDDBBA',
     cardBg: '#FFF4DB',
     border: '#D8C3A1',
-    divider: '#B59975',
     accent: '#9F3021',
     text: '#443126',
     muted: '#715741',
@@ -435,7 +449,6 @@ const CARD_PALETTES: Record<SkinId, CardPalette> = {
     bg: '#D8E2D6',
     cardBg: '#F5F6EC',
     border: '#C0CEBD',
-    divider: '#8EA38F',
     accent: '#005B40',
     text: '#242F29',
     muted: '#4F6256',
@@ -449,7 +462,6 @@ const CARD_PALETTES: Record<SkinId, CardPalette> = {
     cardBg: '#182740',
     cardGradient: ['#203150', '#101C32'],
     border: '#304562',
-    divider: '#4D6687',
     accent: '#7DCFFF',
     text: '#D6E3F8',
     muted: '#93ABCF',
@@ -462,11 +474,10 @@ const CARD_PALETTES: Record<SkinId, CardPalette> = {
     bg: '#10110F',
     cardBg: '#1C1E1B',
     border: '#373B33',
-    divider: '#53594C',
     accent: '#B7D77D',
     text: '#E0E3D9',
     muted: '#9EA593',
-    shadow: 'rgba(0, 0, 0, 0.56)',
+    shadow: 'transparent',
     radius: 16,
     borderWidth: 2,
     font: '"Inter", -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif',
@@ -475,7 +486,6 @@ const CARD_PALETTES: Record<SkinId, CardPalette> = {
     bg: '#161311',
     cardBg: '#201C18',
     border: '#3B332B',
-    divider: '#564A3E',
     accent: '#D4A36A',
     text: '#E5DCD0',
     muted: '#9D8F7F',
@@ -510,7 +520,7 @@ function traceRoundedRect(
 
 const NO_LINE_START = new Set([...'，。、！？；：）》】”’,.!?;:)']);
 
-function ellipsize(ctx: CanvasRenderingContext2D, text: string, width: number): string {
+export function ellipsize(ctx: CanvasRenderingContext2D, text: string, width: number): string {
   let out = '';
   for (const char of text) {
     if (ctx.measureText(out + char + '…').width > width) break;
@@ -519,7 +529,7 @@ function ellipsize(ctx: CanvasRenderingContext2D, text: string, width: number): 
   return out + '…';
 }
 
-function wrapCanvasLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, limit: number): string[] {
+export function wrapCanvasLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, limit: number): string[] {
   const out: string[] = [];
   for (const para of text.replace(/\r\n/g, '\n').split('\n')) {
     if (out.length > limit) break;
@@ -614,6 +624,30 @@ export function renderQuoteCard(
   }
   ctx.fill();
 
+  // 署名和日期并排靠左，只有两者伸进右下角时才让底纹淡出。
+  const dateStr = new Date().toLocaleDateString('zh-CN');
+  const dateFont = `500 22px ${pal.font}`;
+  const nameFont = `600 26px ${pal.font}`;
+  ctx.font = dateFont;
+  const dw = ctx.measureText(dateStr).width;
+  ctx.font = nameFont;
+  const name = author.trim() || 'Blue Editor';
+  const available = cw - 136 - dw - 28;
+  const shorten = ctx.measureText(name).width > available;
+  const signature = shorten ? ellipsize(ctx, name, available) : name;
+  const dateX = cx + 68 + ctx.measureText(signature).width + 28;
+  const motifScale = cw / 360;
+  const footerBaseline = 82;
+  const overlaps = dateX + dw > cx + 180 * motifScale;
+  ctx.save();
+  ctx.clip();
+  ctx.translate(cx, cy + ch - 300 * motifScale);
+  ctx.scale(motifScale, motifScale);
+  drawQuoteMotif(ctx, resolvedSkin, overlaps ? 300 - footerBaseline / motifScale : undefined);
+  ctx.restore();
+
+  // 底纹重置了当前路径，重新描出边框。
+  traceRoundedRect(ctx, cx, cy, cw, ch, pal.radius);
   ctx.strokeStyle = pal.border;
   ctx.lineWidth = pal.borderWidth;
   ctx.stroke();
@@ -652,68 +686,80 @@ export function renderQuoteCard(
     y += lineHeight;
   }
 
-  // 底部署名与日期
-  ctx.strokeStyle = pal.divider;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(cx + 68, cy + ch - 132);
-  ctx.lineTo(cx + cw - 68, cy + ch - 132);
-  ctx.stroke();
-
+  // 短引线与官网一致，不穿过远山和月亮。
+  ctx.fillStyle = pal.accent;
+  ctx.fillRect(cx + 68, cy + ch - 132, 68, 4);
   ctx.fillStyle = pal.muted;
-
-  const dateStr = new Date().toLocaleDateString('zh-CN');
-  ctx.font = `500 22px ${pal.font}`;
-  const dw = ctx.measureText(dateStr).width;
-  ctx.fillText(dateStr, cx + cw - 68 - dw, cy + ch - 82);
-  ctx.font = `600 26px ${pal.font}`;
-  const name = author.trim() || 'Blue Editor';
-  const available = cw - 136 - dw - 28;
-  const shorten = ctx.measureText(name).width > available;
-  ctx.fillText(shorten ? ellipsize(ctx, name, available) : name, cx + 68, cy + ch - 82);
+  ctx.font = dateFont;
+  ctx.fillText(dateStr, dateX, cy + ch - footerBaseline);
+  ctx.font = nameFont;
+  ctx.fillText(signature, cx + 68, cy + ch - footerBaseline);
   return { truncated: truncated || shorten };
 }
 
 // ---------- 免 Pandoc 纯前端 Word (.docx) 生成器 ----------
 
-async function wordImage(n: JSONContent, path: string | null): Promise<ImageRun | TextRun> {
+export interface WordExportStats {
+  /** 本次导出复用了几张上传前的本地副本 */
+  reusedLocalCount: number;
+  /** 最终有几张图片未能嵌入（显示为「图片未能嵌入」提示） */
+  missingImageCount: number;
+}
+
+export interface WordExportOptions {
+  /** 当次导出冻结的本地副本候选表；只在用户选择“使用上传前的本地图片”时传入 */
+  localAssets?: LocalAssetSnapshot;
+  /** 导出结束后写入复用张数与未嵌入张数 */
+  stats?: WordExportStats;
+}
+
+async function wordImage(
+  n: JSONContent,
+  path: string | null,
+  ctx: { localAssets?: LocalAssetSnapshot; resolver?: LocalAssetResolver | null; stats: WordExportStats },
+): Promise<ImageRun | TextRun> {
   const src = String(n.attrs?.src || '');
   try {
     if (!isAllowedImage(src)) throw new Error();
     const local = resolveLocalFilePath(src, path);
-    let data: Uint8Array<ArrayBuffer>;
+    let data: Uint8Array<ArrayBuffer> | null = null;
+    let reusedLocal = false;
     if (/^data:/i.test(src)) {
-      data = Uint8Array.from(atob(src.slice(src.indexOf(',') + 1)), c => c.charCodeAt(0));
+      data = decodeBase64Bytes(src.slice(src.indexOf(',') + 1));
     } else if (local) {
       const { base64 } = await bridge.readImageBase64(local);
-      data = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+      data = decodeBase64Bytes(base64);
     } else if (/^https?:\/\//i.test(src)) {
-      const res = await fetch(src, { signal: AbortSignal.timeout(12000) });
-      if (!res.ok) throw new Error();
-      data = new Uint8Array(await res.arrayBuffer());
+      // 当次导出选择使用本地副本时，按指纹读一次上传前的本地字节；未命中或校验失败退回原外链逻辑
+      if (ctx.localAssets?.has(src) && ctx.resolver) {
+        const verified = await ctx.resolver.resolve(src);
+        if (verified?.matched && typeof verified.base64 === 'string' && verified.base64) {
+          try {
+            const bytes = decodeBase64Bytes(verified.base64);
+            if (bytes.byteLength) {
+              data = bytes;
+              reusedLocal = true;
+            }
+          } catch {
+            data = null;
+          }
+        }
+      }
+      if (!data) {
+        const res = await fetch(src, { signal: AbortSignal.timeout(12000) });
+        if (!res.ok) throw new Error();
+        data = new Uint8Array(await res.arrayBuffer());
+      }
     } else throw new Error();
-    // Word 不能直接嵌入 WebP，按文件头识别，避免误信扩展名。
-    const header = new DataView(data.buffer);
-    if ((local || /^data:/i.test(src)) && header.getUint32(0) === 0x52494646 && header.getUint32(8) === 0x57454250) {
-      const img = new Image();
-      img.src = URL.createObjectURL(new Blob([data], { type: 'image/webp' }));
-      try {
-        await img.decode();
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error();
-        ctx.drawImage(img, 0, 0);
-        const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
-        if (!png) throw new Error();
-        data = new Uint8Array(await png.arrayBuffer());
-      } finally { URL.revokeObjectURL(img.src); }
+    if (!data || !data.byteLength) throw new Error();
+    // Word 不能直接嵌入 WebP：无论本地、data 还是远程拉到的字节，都按文件头识别并转为 PNG
+    if (isWebpBytes(data)) {
+      data = await decodeWebpBytesToPng(data);
     }
-    const view = new DataView(data.buffer);
-    const sig = view.getUint32(0);
-    const type = sig === 0x89504e47 ? 'png' : sig >>> 8 === 0xffd8ff ? 'jpg'
-      : sig >>> 8 === 0x474946 ? 'gif' : sig >>> 16 === 0x424d ? 'bmp' : null;
+    if (data.byteLength < 4) throw new Error();
+    const format = sniffImageFormat(data);
+    const type = format === 'png' ? 'png' : format === 'jpeg' ? 'jpg'
+      : format === 'gif' ? 'gif' : format === 'bmp' ? 'bmp' : null;
     if (!type) throw new Error();
     let width: number, height: number;
     if (typeof createImageBitmap === 'function') {
@@ -722,6 +768,7 @@ async function wordImage(n: JSONContent, path: string | null): Promise<ImageRun 
       height = bitmap.height;
       bitmap.close();
     } else if (type === 'png') {
+      const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
       width = view.getUint32(16);
       height = view.getUint32(20);
     } else {
@@ -735,9 +782,12 @@ async function wordImage(n: JSONContent, path: string | null): Promise<ImageRun 
     }
     if (!width || !height) throw new Error();
     const scale = Math.min(1, 560 / width, 800 / height);
+    if (reusedLocal) ctx.stats.reusedLocalCount += 1;
     return new ImageRun({ type, data, transformation: { width: width * scale, height: height * scale } });
   } catch {
-    return new TextRun(`[图片未找到: ${n.attrs?.alt || src.slice(0, 120) || '未知图片'}]`);
+    ctx.stats.missingImageCount += 1;
+    // 缺图占位只写安全说明，绝不回退写入图片地址或签名查询串
+    return new TextRun('[图片未能嵌入]');
   }
 }
 
@@ -796,15 +846,13 @@ function wordMathParts(element: Element): MathComponent[] {
 
 function wordMath(node: JSONContent) {
   const latex = String(node.attrs?.latex ?? '');
-  if (node.attrs?.delim === 'paren' || node.attrs?.delim === 'bracket') {
-    try {
-      const html = katex.renderToString(latex, {
-        output: 'mathml', displayMode: node.type === 'mathBlock', trust: false, maxSize: 100,
-      });
-      const root = new DOMParser().parseFromString(html, 'text/html').querySelector('semantics')?.firstElementChild;
-      if (root) return new WordMath({ children: wordMathParts(root) });
-    } catch { /* 语法错误或无法完整转换时保留原文。 */ }
-  }
+  try {
+    const html = katex.renderToString(latex, {
+      output: 'mathml', displayMode: node.type === 'mathBlock', trust: false, maxSize: 100,
+    });
+    const root = new DOMParser().parseFromString(html, 'text/html').querySelector('semantics')?.firstElementChild;
+    if (root) return new WordMath({ children: wordMathParts(root) });
+  } catch { /* 语法错误或无法完整转换时保留原文。 */ }
   return new TextRun({ text: latex, italics: true, font: 'Cambria Math' });
 }
 
@@ -852,28 +900,51 @@ const HEADING_LEVELS: Record<number, (typeof HeadingLevel)[keyof typeof HeadingL
   6: HeadingLevel.HEADING_6,
 };
 
-export async function exportDocxBytes(input: JSONContent | string, path: string | null = null, softLineBreaks?: boolean): Promise<Uint8Array> {
+export async function exportDocxBytes(
+  input: JSONContent | string,
+  path: string | null = null,
+  softLineBreaks?: boolean,
+  options: WordExportOptions = {},
+): Promise<Uint8Array> {
   const docJson = typeof input === 'string' ? generateJSON(markdownToEditorHtml(input), [
     StarterKit, LineBreakDisplay, ImageExtension.configure({ inline: true, allowBase64: true }),
     TableExtension, RowExtension, CellExtension, HeaderExtension,
     TaskList, TaskItem.configure({ nested: true }), MathInline, MathBlock, Callout, RawHtmlBlock,
   ]) : input;
-  const images = new Map<JSONContent, ImageRun | TextRun>();
-  const diagrams = new Map<JSONContent, WordDiagram>();
-  const generateDiagram = createDiagramPngBatch('word');
-  async function loadImages(node: JSONContent) {
-    if (node.type === 'codeBlock' && isMermaidLanguage(node.attrs?.language)) {
-      const diagram = await generateDiagram((node.content || []).map(c => c.text || '').join(''));
-      if (diagram) diagrams.set(node, diagram);
+  const stats: WordExportStats = options.stats ?? { reusedLocalCount: 0, missingImageCount: 0 };
+  stats.reusedLocalCount = 0;
+  stats.missingImageCount = 0;
+  // 本地副本字节只在这一次导出内临时缓存，结束（成功或失败）立即释放，下次导出重新向后端校验
+  return withExportResolver(options.localAssets ?? null, async (resolver) => {
+    const images = new Map<JSONContent, ImageRun | TextRun>();
+    const diagrams = new Map<JSONContent, WordDiagram>();
+    const generateDiagram = createDiagramPngBatch('word');
+    const imageCtx = { localAssets: options.localAssets, resolver, stats };
+    async function loadImages(node: JSONContent) {
+      if (node.type === 'codeBlock' && isMermaidLanguage(node.attrs?.language)) {
+        const diagram = await generateDiagram((node.content || []).map(c => c.text || '').join(''));
+        if (diagram) diagrams.set(node, diagram);
+      }
+      if (node.type === 'image') images.set(node, await wordImage(node, path, imageCtx));
+      for (const child of node.content || []) await loadImages(child);
     }
-    if (node.type === 'image') images.set(node, await wordImage(node, path));
-    for (const child of node.content || []) await loadImages(child);
-  }
-  await loadImages(docJson);
-  const children = wordBlocks(docJson, images, diagrams, softLineBreaks);
-  const doc = new Document({ sections: [{ children }] });
-  const blob = await Packer.toBlob(doc);
-  return new Uint8Array(await blob.arrayBuffer());
+    await loadImages(docJson);
+    const children = wordBlocks(docJson, images, diagrams, softLineBreaks);
+    const doc = new Document({ sections: [{ children }] });
+    const blob = await Packer.toBlob(doc);
+    return new Uint8Array(await blob.arrayBuffer());
+  });
+}
+
+/** 统计正文里需要联网才能显示的外链图片张数（本地、data 与 asset.localhost 资源不计入，也不当成缺图） */
+export function countExternalImages(markdown: string, softLineBreaks?: boolean): number {
+  const host = document.createElement('div');
+  host.innerHTML = markdownToCleanHtml(markdown, { renderMath: false, softLineBreaks });
+  let count = 0;
+  host.querySelectorAll('img[src]').forEach((img) => {
+    if (isExternalHttpUrl(img.getAttribute('src') || '')) count += 1;
+  });
+  return count;
 }
 
 // 只取离线文档中的文字，不把原始节点或属性插入页面。折叠状态不影响导出。
@@ -914,6 +985,19 @@ function wordHtmlParagraphs(raw: string) {
 
 const wordWidth = Math.floor((sectionPageSizeDefaults.WIDTH - sectionMarginDefaults.LEFT - sectionMarginDefaults.RIGHT) / 15);
 
+const WORD_CALLOUT_LABELS: Record<string, string> = {
+  note: '说明',
+  tip: '提示',
+  warning: '注意',
+  important: '重点',
+  caution: '警示',
+};
+
+function wordCalloutTitle(kind: unknown): string {
+  const key = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
+  return Object.prototype.hasOwnProperty.call(WORD_CALLOUT_LABELS, key) ? WORD_CALLOUT_LABELS[key] : '说明';
+}
+
 function wordBlocks(
   parent: JSONContent, images: Map<JSONContent, ImageRun | TextRun>, diagrams: Map<JSONContent, WordDiagram>,
   softLineBreaks?: boolean, depth = 0, prefix = '', containerWidth = wordWidth, inQuote = false,
@@ -950,7 +1034,7 @@ function wordBlocks(
       );
     } else if (n.type === 'rawHtmlBlock') {
       const raw = n.attrs?.raw || n.attrs?.rawHtml || '';
-      const html = softLineBreaks !== undefined && /^\s*<details\b/i.test(raw)
+      const html = raw.startsWith('---') || (softLineBreaks !== undefined && /^\s*<details\b/i.test(raw))
         ? renderRawHtmlPreview(raw, undefined, softLineBreaks) : raw;
       for (const [index, paragraph] of wordHtmlParagraphs(html).entries()) {
         children.push(new Paragraph({
@@ -990,8 +1074,21 @@ function wordBlocks(
           ]),
         })
       );
-    } else if (n.type === 'blockquote' || n.type === 'callout') {
-      children.push(...wordBlocks(n, images, diagrams, softLineBreaks, depth + 1, '', containerWidth, n.type === 'blockquote'));
+    } else if (n.type === 'blockquote') {
+      children.push(...wordBlocks(n, images, diagrams, softLineBreaks, depth + 1, '', containerWidth, true));
+    } else if (n.type === 'callout') {
+      // Word 没有原生的提示框节点：先写一条加粗中文标题段落，再沿用引用块的左边框、底纹与缩进渲染内部子块。
+      const title = wordCalloutTitle(n.attrs?.kind);
+      children.push(
+        new Paragraph({
+          indent: { left: (depth + 1) * 360 },
+          shading: { type: ShadingType.CLEAR, fill: 'F4F6F9' },
+          border: { left: { style: BorderStyle.SINGLE, size: 18, color: '71839A' } },
+          children: [new TextRun({ text: title, bold: true, font: 'Microsoft YaHei' })],
+          spacing: { before: 120, after: 80, line: 340 },
+        })
+      );
+      children.push(...wordBlocks(n, images, diagrams, softLineBreaks, depth + 1, '', containerWidth, true));
     } else if (n.type === 'bulletList' || n.type === 'orderedList' || n.type === 'taskList') {
       (n.content || []).forEach((li, idx) => {
         const prefix =
@@ -1073,35 +1170,103 @@ const lightHljsCss = `
   .hljs-built_in, .hljs-type { color: #953800; }
   .hljs-meta { color: #6f42c1; }`;
 
-export async function buildStandaloneHtml(
+type CellAlign = 'left' | 'center' | 'right';
+
+function normalizeCellAlign(value: string | null | undefined): CellAlign | null {
+  const align = String(value ?? '').trim().toLowerCase();
+  return align === 'left' || align === 'center' || align === 'right' ? align : null;
+}
+
+function readCellAlign(el: HTMLElement): CellAlign | null {
+  return normalizeCellAlign(el.style.textAlign) ?? normalizeCellAlign(el.getAttribute('align'));
+}
+
+// 单文件 HTML：旧式 align 属性也转成内联对齐，避免被默认的 th, td 左对齐规则覆盖。
+function preserveStandaloneTableAlign(host: HTMLElement): void {
+  host.querySelectorAll<HTMLElement>('th, td').forEach((cell) => {
+    const align = readCellAlign(cell);
+    cell.removeAttribute('align');
+    if (align) cell.style.textAlign = align;
+  });
+}
+
+function parseImageUrl(src: string): URL | null {
+  try {
+    return new URL(src.trim());
+  } catch {
+    return null;
+  }
+}
+
+/** 应用内置的本地资源地址：asset:// 或 Tauri 的 http(s)://asset.localhost（完整主机名精确匹配） */
+function isAssetProtocolUrl(src: string): boolean {
+  const url = parseImageUrl(src);
+  if (!url) return false;
+  const protocol = url.protocol.toLowerCase();
+  return protocol === 'asset:' || ((protocol === 'http:' || protocol === 'https:') && url.hostname.toLowerCase() === 'asset.localhost');
+}
+
+/** 需要联网才能加载的普通外链图片；asset.localhost 属于本地受控资源，不算外链 */
+function isExternalHttpUrl(src: string): boolean {
+  const url = parseImageUrl(src);
+  if (!url) return false;
+  const protocol = url.protocol.toLowerCase();
+  return (protocol === 'http:' || protocol === 'https:') && url.hostname.toLowerCase() !== 'asset.localhost';
+}
+
+/** 相对路径、绝对路径、file:// 等本地图片引用；外链、data、blob、asset 与锚点不算 */
+function isLocalImageSrc(src: string): boolean {
+  const value = src.trim();
+  if (!value || value.startsWith('#')) return false;
+  if (/^(?:https?|data|blob|asset):/i.test(value)) return false;
+  if (/^\/\//.test(value)) return false;
+  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:[a-z]:[\\/]|file:\/\/)/i.test(value)) return false;
+  return true;
+}
+
+export interface ExportHtmlReport {
+  html: string;
+  /** 未能内嵌的本地图片张数（外链与 data 图片不计入） */
+  missingLocalImages: number;
+}
+
+async function renderStandaloneHtmlReport(
   title: string,
   markdown: string,
   docPath: string | null,
   softLineBreaks?: boolean,
-): Promise<string> {
+): Promise<ExportHtmlReport> {
   const host = document.createElement('div');
   host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks, decorateTasks: true, highlightCode: true });
   await embedDiagramSvgs(host, 'html', Date.now());
+  preserveStandaloneTableAlign(host);
   const mathStyle = host.querySelector('.katex')
     ? `${await collectInlineKatexCss()}\n.katex { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }` : '';
 
-  // 本地图片内嵌为 data URI
+  // 本地图片内嵌为 data URI，并统计未能内嵌的本地图片
+  let missingLocalImages = 0;
   const imgs = [...host.querySelectorAll('img')];
   await Promise.all(
     imgs.map(async (img) => {
-      const local = resolveLocalFilePath(img.getAttribute('src') || '', docPath);
-      if (!local) return;
+      const src = img.getAttribute('src') || '';
+      const local = resolveLocalFilePath(src, docPath);
+      if (!local) {
+        // 未保存文档的相对路径、无法解析的本地路径以及未能内嵌的 asset 资源同样算缺图（与 Word / 长图 / PDF 口径一致）
+        if (isLocalImageSrc(src) || isAssetProtocolUrl(src)) missingLocalImages += 1;
+        return;
+      }
       try {
         const res = await bridge.readImageBase64(local);
         img.setAttribute('src', `data:${res.mime};base64,${res.base64}`);
       } catch {
         // 读取不到保留原引用
+        missingLocalImages += 1;
       }
     })
   );
 
   const safeTitle = title.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] || c));
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -1122,6 +1287,7 @@ export async function buildStandaloneHtml(
   .callout-box[data-kind="tip"] { --callout-tone: #3c7361; }
   .callout-box[data-kind="warning"] { --callout-tone: #9c6c2d; }
   .callout-box[data-kind="important"] { --callout-tone: #74568c; }
+  .callout-box[data-kind="caution"] { --callout-tone: #a63446; }
   .callout-head { display: flex; align-items: center; gap: 6px; font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: color-mix(in srgb, var(--callout-tone) 78%, #181d27); margin-bottom: 6px; }
   .callout-head::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--callout-tone); opacity: 0.85; flex-shrink: 0; }
   table { border-collapse: collapse; width: 100%; margin: 16px 0; }
@@ -1138,6 +1304,25 @@ export async function buildStandaloneHtml(
 </head>
 <body>${host.innerHTML}</body>
 </html>`;
+  return { html, missingLocalImages };
+}
+
+export async function buildStandaloneHtml(
+  title: string,
+  markdown: string,
+  docPath: string | null,
+  softLineBreaks?: boolean,
+): Promise<string> {
+  return (await renderStandaloneHtmlReport(title, markdown, docPath, softLineBreaks)).html;
+}
+
+export async function buildStandaloneHtmlWithReport(
+  title: string,
+  markdown: string,
+  docPath: string | null,
+  softLineBreaks?: boolean,
+): Promise<ExportHtmlReport> {
+  return renderStandaloneHtmlReport(title, markdown, docPath, softLineBreaks);
 }
 
 // ---------- 无页眉页脚离屏 PDF 印刷版 HTML（白底 + 代码高亮 + KaTeX 字体内联 + 本地图片内嵌） ----------
@@ -1347,13 +1532,13 @@ async function collectInlineKatexCss(): Promise<string> {
   return css;
 }
 
-export async function buildPrintHtml(
+async function renderPrintHtmlReport(
   title: string,
   markdown: string,
   docPath: string | null,
   editorDom?: HTMLElement | null,
   softLineBreaks?: boolean,
-): Promise<string> {
+): Promise<ExportHtmlReport> {
   const host = document.createElement('div');
   let useMarkdown = !editorDom;
   if (editorDom) {
@@ -1392,12 +1577,17 @@ export async function buildPrintHtml(
   }
   if (useMarkdown) host.innerHTML = markdownToCleanHtml(markdown, { renderMath: true, softLineBreaks, decorateTasks: true, highlightCode: true });
   await embedDiagramSvgs(host, 'print', Date.now());
-  host.querySelectorAll('table, col, th, td').forEach(el => {
+  host.querySelectorAll<HTMLElement>('table, col, th, td').forEach((el) => {
+    const isCell = el.tagName === 'TH' || el.tagName === 'TD';
+    const align = isCell ? readCellAlign(el) : null;
     el.removeAttribute('width');
     el.removeAttribute('style');
+    el.removeAttribute('align');
+    if (isCell && align) el.style.textAlign = align;
   });
 
-  // 把图片内嵌成 data URI（兼容原始相对路径与 asset:// URL）
+  // 把图片内嵌成 data URI（兼容原始相对路径与 asset:// URL），统计最终仍未内嵌的本地图片
+  let missingLocalImages = 0;
   const imgs = [...host.querySelectorAll('img')];
   await Promise.all(
     imgs.map(async (img) => {
@@ -1413,22 +1603,30 @@ export async function buildPrintHtml(
           // 继续尝试从当前 WebView 拉取
         }
       }
-      if (/^https?:\/\/asset\.localhost|^asset:/i.test(src)) {
+      if (isAssetProtocolUrl(src)) {
         try {
           const r = await fetch(src);
-          if (!r.ok) return;
-          const blob = await r.blob();
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onerror = reader.onabort = () => reject(reader.error ?? new Error('图片读取已中止'));
-            reader.onload = () => resolve(String(reader.result || ''));
-            reader.readAsDataURL(blob);
-          });
-          if (dataUrl) img.setAttribute('src', dataUrl);
+          if (r.ok) {
+            const blob = await r.blob();
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onerror = reader.onabort = () => reject(reader.error ?? new Error('图片读取已中止'));
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.readAsDataURL(blob);
+            });
+            if (dataUrl) {
+              img.setAttribute('src', dataUrl);
+              return;
+            }
+          }
         } catch {
           // 忽略无法内联的图片
         }
+        missingLocalImages += 1;
+        return;
       }
+      // 未保存文档的相对路径或无法解析的本地路径同样算缺图；外链与 data 不计入
+      if (isLocalImageSrc(src)) missingLocalImages += 1;
     })
   );
 
@@ -1436,7 +1634,7 @@ export async function buildPrintHtml(
   const katexCss = hasMath ? await collectInlineKatexCss() : '';
   const safeTitle = title.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] || c));
 
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -1476,6 +1674,7 @@ export async function buildPrintHtml(
   .callout-box[data-kind="tip"] { --callout-tone: #3c7361; }
   .callout-box[data-kind="warning"] { --callout-tone: #9c6c2d; }
   .callout-box[data-kind="important"] { --callout-tone: #74568c; }
+  .callout-box[data-kind="caution"] { --callout-tone: #a63446; }
   .callout-head { display: flex; align-items: center; gap: 6px; font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: color-mix(in srgb, var(--callout-tone) 78%, #181d27); margin-bottom: 6px; }
   .callout-head::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--callout-tone); opacity: 0.85; flex-shrink: 0; }
   table { border-collapse: collapse; width: 100%; table-layout: auto; max-width: 100%; margin: 1em 0; font-size: 13.5px; break-inside: avoid; page-break-inside: avoid; }
@@ -1503,4 +1702,25 @@ export async function buildPrintHtml(
 </head>
 <body><div class="doc">${host.innerHTML}</div></body>
 </html>`;
+  return { html, missingLocalImages };
+}
+
+export async function buildPrintHtml(
+  title: string,
+  markdown: string,
+  docPath: string | null,
+  editorDom?: HTMLElement | null,
+  softLineBreaks?: boolean,
+): Promise<string> {
+  return (await renderPrintHtmlReport(title, markdown, docPath, editorDom, softLineBreaks)).html;
+}
+
+export async function buildPrintHtmlWithReport(
+  title: string,
+  markdown: string,
+  docPath: string | null,
+  editorDom?: HTMLElement | null,
+  softLineBreaks?: boolean,
+): Promise<ExportHtmlReport> {
+  return renderPrintHtmlReport(title, markdown, docPath, editorDom, softLineBreaks);
 }

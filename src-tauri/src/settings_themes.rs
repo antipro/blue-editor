@@ -11,6 +11,11 @@ use crate::common::{
     has_ext, settings_file, themes_dir, CustomThemeMeta, THEME_CSS_MAX_BYTES,
 };
 
+/// 图片自动上传的默认本机端口（与 PicGo / PicList 默认 HTTP 服务端口一致）
+pub(crate) const DEFAULT_IMAGE_UPLOAD_PORT: u16 = 36677;
+const MIN_IMAGE_UPLOAD_PORT: u64 = 1024;
+const MAX_IMAGE_UPLOAD_PORT: u64 = 65535;
+
 #[derive(Default)]
 pub struct SessionOwnershipState {
     // 持有文件直到应用退出，其他进程无法同时取得独占锁。
@@ -94,15 +99,29 @@ pub fn settings_get(app: tauri::AppHandle) -> Result<serde_json::Value, String> 
 #[tauri::command]
 pub fn settings_set(app: tauri::AppHandle, patch: serde_json::Value) -> Result<(), String> {
     let path = settings_file(&app)?;
+    match app.try_state::<SessionOwnershipState>() {
+        Some(state) => apply_settings_patch(&path, Some(&state), patch),
+        None => apply_settings_patch(&path, None, patch),
+    }
+}
+
+/// 应用设置补丁。关闭会话恢复时保持原有加锁顺序（先锁会话缓存，再进入设置文件锁），
+/// 但只有全部字段校验通过并成功写入磁盘后才清空内存里的待重试会话，
+/// 这样被拒绝的混合补丁不会误清此前因保存失败而留在内存中的会话。
+fn apply_settings_patch(
+    path: &Path,
+    session_state: Option<&SessionOwnershipState>,
+    patch: serde_json::Value,
+) -> Result<(), String> {
     if patch.get("restoreSession").and_then(|v| v.as_bool()) == Some(false) {
-        if let Some(state) = app.try_state::<SessionOwnershipState>() {
-            // 与保存和退出保持相同的加锁顺序，关闭时一起清除磁盘和内存里的会话。
+        if let Some(state) = session_state {
             let mut cached = state.cached.lock().map_err(|e| e.to_string())?;
+            access_settings(path, Some(patch))?;
             *cached = None;
-            return access_settings(&path, Some(patch)).map(|_| ());
+            return Ok(());
         }
     }
-    access_settings(&path, Some(patch)).map(|_| ())
+    access_settings(path, Some(patch)).map(|_| ())
 }
 
 fn access_settings(path: &Path, patch: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
@@ -111,6 +130,7 @@ fn access_settings(path: &Path, patch: Option<serde_json::Value>) -> Result<serd
             let serde_json::Value::Object(mut fields) = patch else {
                 return Err("设置补丁必须是对象".into());
             };
+            validate_image_upload_patch(&fields)?;
             if fields.get("restoreSession").and_then(|v| v.as_bool()) == Some(false) {
                 fields.insert("lastSession".into(), serde_json::Value::Null);
             }
@@ -119,6 +139,61 @@ fn access_settings(path: &Path, patch: Option<serde_json::Value>) -> Result<serd
         }
         Ok(current)
     })
+}
+
+/// 只校验图片自动上传相关字段：开启状态必须是布尔值，端口必须是 1024～65535 的整数。
+fn validate_image_upload_patch(fields: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    if let Some(value) = fields.get("imageUploadEnabled") {
+        if !matches!(value, serde_json::Value::Bool(_)) {
+            return Err("图片自动上传开关必须是布尔值（true 或 false）".into());
+        }
+    }
+    if let Some(value) = fields.get("imageUploadPort") {
+        let valid = value
+            .as_u64()
+            .is_some_and(|port| (MIN_IMAGE_UPLOAD_PORT..=MAX_IMAGE_UPLOAD_PORT).contains(&port));
+        if !valid {
+            return Err("图片上传端口必须是 1024 到 65535 之间的整数".into());
+        }
+    }
+    Ok(())
+}
+
+/// 从已持久化的设置对象解析图片上传配置；任何类型错误或端口越界都安全回落为关闭和默认端口。
+pub(crate) fn parse_image_upload_config(settings: &serde_json::Value) -> (bool, u16) {
+    let fallback = (false, DEFAULT_IMAGE_UPLOAD_PORT);
+    let Some(object) = settings.as_object() else {
+        return fallback;
+    };
+    let enabled = match object.get("imageUploadEnabled") {
+        None => false,
+        Some(value) => match value.as_bool() {
+            Some(enabled) => enabled,
+            None => return fallback,
+        },
+    };
+    let port = match object.get("imageUploadPort") {
+        None => DEFAULT_IMAGE_UPLOAD_PORT,
+        Some(value) => match value.as_u64() {
+            Some(port) if (MIN_IMAGE_UPLOAD_PORT..=MAX_IMAGE_UPLOAD_PORT).contains(&port) => port as u16,
+            _ => return fallback,
+        },
+    };
+    (enabled, port)
+}
+
+/// 在设置文件锁内读取当前持久化的图片上传配置；文件缺失、损坏或读取失败时保持关闭。
+pub(crate) fn read_image_upload_config_at(path: &Path) -> (bool, u16) {
+    with_locked_settings(path, |current| Ok(parse_image_upload_config(&current)))
+        .unwrap_or((false, DEFAULT_IMAGE_UPLOAD_PORT))
+}
+
+/// 供命令处理器读取当前窗口所属配置根下的图片上传配置，任何时候都不抛出错误。
+pub(crate) fn read_image_upload_config(app: &tauri::AppHandle) -> (bool, u16) {
+    match settings_file(app) {
+        Ok(path) => read_image_upload_config_at(&path),
+        Err(_) => (false, DEFAULT_IMAGE_UPLOAD_PORT),
+    }
 }
 
 fn with_locked_settings<T>(
@@ -288,6 +363,153 @@ mod settings_tests {
                 .unwrap_or("tab");
             assert_eq!(mode, "tab", "{raw}");
             assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn image_upload_settings_validate_patch_and_persist() {
+        let path = test_path("image-upload-validate");
+        // 合法端口边界与默认配置写入
+        access_settings(&path, Some(json!({
+            "imageUploadEnabled": true,
+            "imageUploadPort": 1024
+        })))
+        .unwrap();
+        assert_eq!(parse_image_upload_config(&access_settings(&path, None).unwrap()), (true, 1024));
+
+        access_settings(&path, Some(json!({"imageUploadPort": 65535}))).unwrap();
+        assert_eq!(parse_image_upload_config(&access_settings(&path, None).unwrap()), (true, 65535));
+
+        access_settings(&path, Some(json!({"imageUploadEnabled": false}))).unwrap();
+        assert_eq!(parse_image_upload_config(&access_settings(&path, None).unwrap()), (false, 65535));
+
+        // 非法类型、越界端口与小数全部拒绝，且不能改动已保存内容
+        let before = fs::read_to_string(&path).unwrap();
+        for patch in [
+            json!({"imageUploadEnabled": "true"}),
+            json!({"imageUploadEnabled": 1}),
+            json!({"imageUploadEnabled": null}),
+            json!({"imageUploadEnabled": []}),
+            json!({"imageUploadPort": 1023}),
+            json!({"imageUploadPort": 65536}),
+            json!({"imageUploadPort": -1}),
+            json!({"imageUploadPort": 36677.5}),
+            json!({"imageUploadPort": 36677.0}),
+            json!({"imageUploadPort": "36677"}),
+            json!({"imageUploadPort": null}),
+            json!({"imageUploadPort": true}),
+            json!({"imageUploadEnabled": true, "imageUploadPort": 80, "skin": "paper"}),
+        ] {
+            let err = access_settings(&path, Some(patch.clone())).unwrap_err();
+            assert!(err.contains("图片"), "{patch}: {err}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), before, "{patch}");
+        }
+        // 被拒绝的补丁也不能顺带清空会话
+        access_settings(&path, Some(json!({"restoreSession": true, "lastSession": {"files": ["a.md"]}}))).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        assert!(access_settings(&path, Some(json!({"restoreSession": false, "imageUploadPort": 0}))).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn rejected_mixed_patch_keeps_cached_session_and_disk_unchanged() {
+        let path = test_path("settings-cached-session");
+        let state = SessionOwnershipState::acquire(&path);
+        assert!(state.is_owner());
+        access_settings(
+            &path,
+            Some(json!({
+                "restoreSession": true,
+                "lastSession": {"files": ["disk.md"]},
+                "imageUploadEnabled": true,
+                "imageUploadPort": 36677
+            })),
+        )
+        .unwrap();
+        // 模拟上次保存失败后留在内存里、原本退出时可以重试的会话
+        let pending_session = json!({"files": ["retry.md"]});
+        *state.cached.lock().unwrap() = Some(pending_session.clone());
+        let before = fs::read_to_string(&path).unwrap();
+
+        // 混合补丁携带无效上传字段：整体被拒绝，磁盘与内存里的待重试会话都必须保持不变
+        for patch in [
+            json!({"restoreSession": false, "imageUploadPort": 0}),
+            json!({"restoreSession": false, "imageUploadEnabled": "yes"}),
+            json!({"restoreSession": false, "imageUploadPort": 70000, "skin": "paper"}),
+        ] {
+            let err = apply_settings_patch(&path, Some(&state), patch.clone()).unwrap_err();
+            assert!(err.contains("图片"), "{patch}: {err}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), before, "{patch}");
+            assert_eq!(
+                *state.cached.lock().unwrap(),
+                Some(pending_session.clone()),
+                "{patch}: 被拒绝的补丁不能清掉待重试会话"
+            );
+        }
+        // 退出前的重试逻辑仍然能把这份会话写入磁盘，证明缓存没有被误清
+        assert!(write_cached_session(&path, &mut state.cached.lock().unwrap()).unwrap());
+        let after_retry = fs::read_to_string(&path).unwrap();
+        assert!(after_retry.contains("retry.md"), "{after_retry}");
+        assert!(!after_retry.contains("disk.md"), "{after_retry}");
+
+        // 合法的关闭会话补丁：校验通过并成功写入磁盘后才清空内存缓存
+        *state.cached.lock().unwrap() = Some(pending_session);
+        apply_settings_patch(
+            &path,
+            Some(&state),
+            json!({"restoreSession": false, "imageUploadPort": 50000}),
+        )
+        .unwrap();
+        assert!(state.cached.lock().unwrap().is_none(), "合法补丁写入成功后应清空内存缓存");
+        let stored: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored["restoreSession"], json!(false));
+        assert_eq!(stored["lastSession"], json!(null));
+        assert_eq!(stored["imageUploadPort"], json!(50000));
+        // 没有会话状态时同样可以保存普通补丁
+        apply_settings_patch(&path, None, json!({"imageUploadPort": 50001})).unwrap();
+        assert_eq!(access_settings(&path, None).unwrap()["imageUploadPort"], json!(50001));
+        drop(state);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn image_upload_config_falls_back_safely_on_any_invalid_state() {
+        let path = test_path("image-upload-read");
+        let fallback = (false, DEFAULT_IMAGE_UPLOAD_PORT);
+        // 文件缺失
+        assert_eq!(read_image_upload_config_at(&path), fallback);
+        // 损坏或非对象根节点
+        for raw in ["{", "[]", "null", "\"text\""] {
+            fs::write(&path, raw).unwrap();
+            assert_eq!(read_image_upload_config_at(&path), fallback, "{raw}");
+        }
+        // 字段缺失分别使用默认值
+        fs::write(&path, r#"{}"#).unwrap();
+        assert_eq!(read_image_upload_config_at(&path), (false, 36677));
+        fs::write(&path, r#"{"imageUploadEnabled":true}"#).unwrap();
+        assert_eq!(read_image_upload_config_at(&path), (true, 36677));
+        fs::write(&path, r#"{"imageUploadPort":50000}"#).unwrap();
+        assert_eq!(read_image_upload_config_at(&path), (false, 50000));
+        fs::write(&path, r#"{"imageUploadEnabled":true,"imageUploadPort":50000}"#).unwrap();
+        assert_eq!(read_image_upload_config_at(&path), (true, 50000));
+        // 任一字段类型错或端口越界：整体回落关闭和默认端口
+        for raw in [
+            r#"{"imageUploadEnabled":"true","imageUploadPort":50000}"#,
+            r#"{"imageUploadEnabled":1,"imageUploadPort":50000}"#,
+            r#"{"imageUploadEnabled":null,"imageUploadPort":50000}"#,
+            r#"{"imageUploadEnabled":true,"imageUploadPort":"50000"}"#,
+            r#"{"imageUploadEnabled":true,"imageUploadPort":50000.0}"#,
+            r#"{"imageUploadEnabled":true,"imageUploadPort":-1}"#,
+            r#"{"imageUploadEnabled":true,"imageUploadPort":1023}"#,
+            r#"{"imageUploadEnabled":true,"imageUploadPort":65536}"#,
+            r#"{"imageUploadEnabled":true,"imageUploadPort":null}"#,
+            r#"{"imageUploadEnabled":true,"imageUploadPort":true}"#,
+        ] {
+            fs::write(&path, raw).unwrap();
+            assert_eq!(read_image_upload_config_at(&path), fallback, "{raw}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw, "读取配置不得改写原文件");
         }
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

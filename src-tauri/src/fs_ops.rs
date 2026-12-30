@@ -3,9 +3,10 @@
 use base64::Engine;
 use encoding_rs::{GBK, UTF_16BE, UTF_16LE, UTF_8};
 use serde::Serialize;
+use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -13,7 +14,8 @@ use tauri::Manager;
 
 use crate::common::{
     assets_dir_of, file_fingerprint, has_ext, history_dir, history_root,
-    lock_deadline, lock_file_until, normalize_doc_path_key, now_ms, validate_shared_asset_dir_name,
+    is_assets_dir_name, is_hidden_or_heavy_name, lock_deadline, lock_file_until, normalize_doc_path_key,
+    now_ms, open_for_read, sha1_hex, validate_shared_asset_dir_name,
     read_path_limited, read_handle_limited, read_small_file, ReadLimitError, LARGE_FILE_BYTES, MAX_FILE_BYTES,
     DirEntryItem, ImageBase64Resp, ListDirResp, ReadFileResp, WriteFileResp, IMG_EXTS, MD_EXTS,
 };
@@ -161,7 +163,7 @@ pub async fn write_text_file(
     .map_err(|e| format!("保存文件任务异常: {e}"))?
 }
 
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -437,6 +439,7 @@ fn atomic_write_doc(
     old: Option<&[u8]>,
     out: &[u8],
     watcher: Option<&FileWatcherState>,
+    fingerprint: &str,
 ) -> Result<(), String> {
     check_output(out.len())?;
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -460,22 +463,29 @@ fn atomic_write_doc(
         let _ = fs::remove_file(tmp);
         return Err(e);
     }
-    if let Some(watcher) = watcher {
-        watcher.mark_internal_write(p, out);
-    }
+    // 替换前先记下本次写入的指纹；写失败时只撤销这一次的预标记，不动更晚的写入。
+    let pre_mark = watcher.and_then(|w| w.mark_internal_write_fingerprint(p, fingerprint));
     // 从这里起由替换函数决定是否清理临时文件，避免误删 Windows 恢复所需的副本。
-    if let Some(old) = old {
-        replace_existing(&tmp, p, old, || {})?;
+    let replaced = if let Some(old) = old {
+        replace_existing(&tmp, p, old, || {})
     } else if let Err(e) = move_new(&tmp, p) {
         let _ = fs::remove_file(tmp);
-        return Err(if e.kind() == ErrorKind::AlreadyExists || fs::symlink_metadata(p).is_ok() {
+        Err(if e.kind() == ErrorKind::AlreadyExists || fs::symlink_metadata(p).is_ok() {
             CREATE_CONFLICT.into()
         } else {
             format!("新建正文失败: {e}")
-        });
+        })
+    } else {
+        Ok(())
+    };
+    if let Err(e) = replaced {
+        if let (Some(watcher), Some(ticket)) = (watcher, &pre_mark) {
+            watcher.revoke_internal_write(ticket);
+        }
+        return Err(e);
     }
     if let Some(watcher) = watcher {
-        watcher.mark_internal_write(p, out);
+        watcher.mark_internal_write_fingerprint(p, fingerprint);
     }
     Ok(())
 }
@@ -575,7 +585,7 @@ fn write_with_history(
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
     let fingerprint = file_fingerprint(out);
-    atomic_write_doc(p, old.as_deref(), out, watcher)?;
+    atomic_write_doc(p, old.as_deref(), out, watcher, &fingerprint)?;
     let kind = if opts.mode == SaveMode::Auto { SnapshotKind::AutoDoc } else { SnapshotKind::Doc };
     let status = if protected {
         "skipped".into()
@@ -622,34 +632,306 @@ fn list_dir_sync(dir: String) -> Result<ListDirResp, String> {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     let entries = fs::read_dir(&p).map_err(|e| format!("读取目录失败: {e}"))?;
-    for ent in entries.flatten() {
+    // 枚举中途失败或取不到类型时整目录返回错误，由前端保留上次成功的快照，不能当成条目被删除。
+    for ent in entries {
+        let ent = ent.map_err(|e| format!("读取目录失败: {e}"))?;
         let name = ent.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || name == "node_modules" || name == "target" || name == "dist" {
+        if is_hidden_or_heavy_name(&name) {
             continue;
         }
         let full = ent.path();
         let full_str = full.to_string_lossy().to_string();
-        if let Ok(ft) = ent.file_type() {
-            if ft.is_dir() && !name.ends_with(".assets") {
-                dirs.push(DirEntryItem {
-                    name,
-                    path: full_str,
-                });
-            } else if ft.is_file() && has_ext(&full, MD_EXTS) {
-                files.push(DirEntryItem {
-                    name,
-                    path: full_str,
-                });
-            }
+        let ft = ent.file_type().map_err(|e| format!("读取目录失败: {e}"))?;
+        if ft.is_dir() && !is_assets_dir_name(&name) {
+            dirs.push(DirEntryItem {
+                name,
+                path: full_str,
+            });
+        } else if ft.is_file() && has_ext(&full, MD_EXTS) {
+            files.push(DirEntryItem {
+                name,
+                path: full_str,
+            });
         }
     }
-    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    // 先按小写比较；大小写不同但排序相同的名称再用原名区分，避免大小写敏感卷顺序随机。
+    let by_name = |a: &DirEntryItem, b: &DirEntryItem| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    };
+    dirs.sort_by(by_name);
+    files.sort_by(by_name);
     Ok(ListDirResp {
         path: dir,
         dirs,
         files,
     })
+}
+
+// ---------- 只读指纹核对 ----------
+
+const FINGERPRINT_INVALID_PATH: &str = "[INVALID_PATH] 文件路径无效";
+const FINGERPRINT_UNSUPPORTED: &str = "[UNSUPPORTED] 仅支持打开 Markdown / 文本文件";
+const FINGERPRINT_NOT_FILE: &str = "[NOT_FILE] 只能读取普通文件";
+const FINGERPRINT_READ_FAILED: &str = "[READ_FAILED] 无法核对磁盘文件";
+const FINGERPRINT_CHANGED: &str = "[FILE_CHANGED] 文件正在变化，请稍后再试";
+/// 指纹流式读取的分块大小
+const FINGERPRINT_CHUNK_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileFingerprintResp {
+    pub exists: bool,
+    pub fingerprint: Option<String>,
+    pub disk_bytes: u64,
+    pub too_large: bool,
+}
+
+impl FileFingerprintResp {
+    fn missing() -> Self {
+        Self {
+            exists: false,
+            fingerprint: None,
+            disk_bytes: 0,
+            too_large: false,
+        }
+    }
+
+    fn too_large(disk_bytes: u64) -> Self {
+        Self {
+            exists: true,
+            fingerprint: None,
+            disk_bytes,
+            too_large: true,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试用：累计从磁盘句柄实际读到的字节数
+    static FINGERPRINT_READ_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// 测试用：每读完一个 64 KiB 分块后回调，可模拟读取中途文件增长
+    static FINGERPRINT_AFTER_CHUNK: std::cell::RefCell<Option<Box<dyn FnMut(&Path, u64)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_fingerprint_after_chunk(hook: Option<Box<dyn FnMut(&Path, u64)>>) {
+    FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = hook);
+}
+
+fn validate_fingerprint_path(path: &str) -> Result<PathBuf, String> {
+    if path.is_empty() || path.contains('\0') {
+        return Err(FINGERPRINT_INVALID_PATH.into());
+    }
+    let p = PathBuf::from(path);
+    if p.file_name().is_none_or(|name| name.is_empty()) {
+        return Err(FINGERPRINT_INVALID_PATH.into());
+    }
+    if !has_ext(&p, MD_EXTS) {
+        return Err(FINGERPRINT_UNSUPPORTED.into());
+    }
+    Ok(p)
+}
+
+enum FingerprintSample {
+    Stable { fingerprint: String, disk_bytes: u64 },
+    TooLarge(u64),
+    Missing,
+    Unstable,
+}
+
+/// 文件唯一身份：Windows 用卷标识 + 文件 ID（NTFS 文件索引），Unix 用 (dev, ino)。
+/// 同一个文件被删除替换后，即使长度与时间戳完全一致，这个身份也会变化。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileIdentity {
+    #[cfg(windows)]
+    Windows { volume_serial: u32, file_index: u64 },
+    #[cfg(unix)]
+    Unix { dev: u64, ino: u64 },
+}
+
+#[cfg(windows)]
+fn file_identity(file: &fs::File) -> Option<FileIdentity> {
+    let (volume_serial, file_index) = crate::common::windows_file_identity(file)?;
+    Some(FileIdentity::Windows { volume_serial, file_index })
+}
+
+#[cfg(unix)]
+fn file_identity(file: &fs::File) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some(FileIdentity::Unix { dev: meta.dev(), ino: meta.ino() })
+}
+
+/// 对比长度与修改时间；任何一项读不出来或对不上都按不稳定处理，绝不当作稳定结果。
+fn fingerprint_metadata_stable(
+    before: &fs::Metadata,
+    after: &fs::Metadata,
+    path_meta: &fs::Metadata,
+    read_bytes: u64,
+) -> bool {
+    if !path_meta.is_file() {
+        return false;
+    }
+    if after.len() != before.len() || path_meta.len() != before.len() || read_bytes != before.len() {
+        return false;
+    }
+    let (Ok(before_mtime), Ok(after_mtime), Ok(path_mtime)) =
+        (before.modified(), after.modified(), path_meta.modified())
+    else {
+        return false;
+    };
+    before_mtime == after_mtime && before_mtime == path_mtime
+}
+
+/// 重新打开路径当前指向的文件，核对它与正在读取的句柄是否仍是同一个文件，并返回当前实际长度。
+/// 任何一步失败都返回 None，由调用方按不稳定处理。
+fn current_path_len_if_same_file(p: &Path, handle: &fs::File) -> Option<u64> {
+    let path_file = open_for_read(p).ok()?;
+    let path_meta = path_file.metadata().ok()?;
+    if !path_meta.is_file() {
+        return None;
+    }
+    let handle_id = file_identity(handle)?;
+    let path_id = file_identity(&path_file)?;
+    if handle_id != path_id {
+        return None;
+    }
+    Some(path_meta.len())
+}
+
+/// 只读核对一次文件内容：64 KiB 分块流式计算原始字节 SHA-1；超过上限立刻停止并回报实际长度，
+/// 不解码、不统一换行、不碰自动保存与历史状态。
+fn sample_fingerprint_once(p: &Path) -> Result<FingerprintSample, String> {
+    let mut file = match open_for_read(p) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FingerprintSample::Missing),
+        Err(_) => return Err(FINGERPRINT_READ_FAILED.into()),
+    };
+    let before = match file.metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FingerprintSample::Missing),
+        Err(_) => return Err(FINGERPRINT_READ_FAILED.into()),
+    };
+    if !before.is_file() {
+        return Err(FINGERPRINT_NOT_FILE.into());
+    }
+    if before.len() > MAX_FILE_BYTES {
+        // 初查已超限：完全不读正文，只回报元数据长度。
+        return Ok(FingerprintSample::TooLarge(before.len()));
+    }
+    let Some(before_id) = file_identity(&file) else {
+        return Ok(FingerprintSample::Unstable);
+    };
+    let mut hasher = Sha1::new();
+    let mut buf = [0u8; FINGERPRINT_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    while total <= MAX_FILE_BYTES {
+        let remaining = MAX_FILE_BYTES + 1 - total;
+        let want = (FINGERPRINT_CHUNK_BYTES as u64).min(remaining) as usize;
+        let n = match file.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(FINGERPRINT_READ_FAILED.into()),
+        };
+        hasher.update(&buf[..n]);
+        total += n as u64;
+        #[cfg(test)]
+        {
+            FINGERPRINT_READ_BYTES.with(|c| c.set(c.get() + n as u64));
+            let hook = FINGERPRINT_AFTER_CHUNK.with(|h| h.borrow_mut().take());
+            if let Some(mut hook) = hook {
+                hook(p, total);
+                FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = Some(hook));
+            }
+        }
+        if total > MAX_FILE_BYTES {
+            // 读中累计超限：先核对路径当前是否仍指向同一个文件、当前实际长度是多少。
+            // 只有仍是同一文件且当前长度确实超过上限才报超限；换件或已缩回上限内都重新打开重读一次。
+            if let Some(actual_len) = current_path_len_if_same_file(p, &file) {
+                if actual_len > MAX_FILE_BYTES {
+                    return Ok(FingerprintSample::TooLarge(actual_len));
+                }
+            }
+            return Ok(FingerprintSample::Unstable);
+        }
+    }
+    let after = match file.metadata() {
+        Ok(meta) => meta,
+        Err(_) => return Ok(FingerprintSample::Unstable),
+    };
+    let Some(after_id) = file_identity(&file) else {
+        return Ok(FingerprintSample::Unstable);
+    };
+    if after_id != before_id {
+        return Ok(FingerprintSample::Unstable);
+    }
+    // 重新打开路径当前文件，比对卷标识 + 文件 ID；读中替换成同长度同时间戳的文件也会被拦下
+    let Ok(path_file) = open_for_read(p) else {
+        return Ok(FingerprintSample::Unstable);
+    };
+    let Ok(path_meta) = path_file.metadata() else {
+        return Ok(FingerprintSample::Unstable);
+    };
+    let Some(path_id) = file_identity(&path_file) else {
+        return Ok(FingerprintSample::Unstable);
+    };
+    if path_id != after_id {
+        return Ok(FingerprintSample::Unstable);
+    }
+    if !fingerprint_metadata_stable(&before, &after, &path_meta, total) {
+        return Ok(FingerprintSample::Unstable);
+    }
+    Ok(FingerprintSample::Stable {
+        fingerprint: sha1_hex(hasher.finalize()),
+        disk_bytes: total,
+    })
+}
+
+/// 同步只读指纹核对；命令和监听器复核共用这一份实现。
+pub(crate) fn stat_file_fingerprint_sync(path: &str) -> Result<FileFingerprintResp, String> {
+    let p = validate_fingerprint_path(path)?;
+    match fs::metadata(&p) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FileFingerprintResp::missing()),
+        Err(_) => return Err(FINGERPRINT_READ_FAILED.into()),
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(FINGERPRINT_NOT_FILE.into());
+            }
+            if meta.len() > MAX_FILE_BYTES {
+                return Ok(FileFingerprintResp::too_large(meta.len()));
+            }
+        }
+    }
+    // 读取前后不一致时重新打开复核一次，仍不稳定才报文件正在变化。
+    for _ in 0..2 {
+        match sample_fingerprint_once(&p)? {
+            FingerprintSample::Stable { fingerprint, disk_bytes } => {
+                return Ok(FileFingerprintResp {
+                    exists: true,
+                    fingerprint: Some(fingerprint),
+                    disk_bytes,
+                    too_large: false,
+                });
+            }
+            FingerprintSample::TooLarge(size) => return Ok(FileFingerprintResp::too_large(size)),
+            FingerprintSample::Missing => return Ok(FileFingerprintResp::missing()),
+            FingerprintSample::Unstable => {}
+        }
+    }
+    Err(FINGERPRINT_CHANGED.into())
+}
+
+#[tauri::command]
+pub async fn stat_file_fingerprint(path: String) -> Result<FileFingerprintResp, String> {
+    tauri::async_runtime::spawn_blocking(move || stat_file_fingerprint_sync(&path))
+        .await
+        .map_err(|_| FINGERPRINT_READ_FAILED.to_string())?
 }
 
 #[tauri::command]
@@ -672,12 +954,16 @@ pub fn create_file(dir: String, name: String) -> Result<String, String> {
 
 #[tauri::command]
 pub fn create_dir(dir: String, name: String) -> Result<String, String> {
-    let p = PathBuf::from(&dir).join(&name);
-    if p.exists() {
-        return Err("已存在同名文件夹".to_string());
-    }
-    fs::create_dir_all(&p).map_err(|e| format!("创建文件夹失败: {e}"))?;
-    Ok(p.to_string_lossy().to_string())
+    let target = PathBuf::from(dir).join(name);
+    // 由系统一次完成检查和创建，并发导出时只有一个实例能取得这个目录。
+    fs::create_dir(&target).map_err(|e| {
+        if e.kind() == ErrorKind::AlreadyExists {
+            "已存在同名文件夹".to_owned()
+        } else {
+            format!("创建文件夹失败: {e}")
+        }
+    })?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -721,23 +1007,20 @@ pub fn delete_item(path: String) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
-pub fn save_asset(
-    doc_path: String,
-    file_name: String,
-    bytes: Vec<u8>,
-    asset_dir_mode: Option<String>,
-    asset_dir_name: Option<String>,
-) -> Result<String, String> {
-    let doc = Path::new(&doc_path);
-    let dir = match asset_dir_mode.as_deref() {
+/// 解析并准备文档对应的图片目录，沿用按文档分开或共用目录的既有校验规则。
+pub(crate) fn resolve_asset_dir(
+    doc: &Path,
+    asset_dir_mode: Option<&str>,
+    asset_dir_name: Option<&str>,
+) -> Result<PathBuf, String> {
+    match asset_dir_mode {
         None | Some("per-doc") => {
             let dir = assets_dir_of(doc);
             fs::create_dir_all(&dir).map_err(|e| format!("创建图片目录失败: {e}"))?;
-            dir
-        },
+            Ok(dir)
+        }
         Some("shared") => {
-            let name = validate_shared_asset_dir_name(asset_dir_name.as_deref())?;
+            let name = validate_shared_asset_dir_name(asset_dir_name)?;
             let dir = doc.parent().ok_or("文档路径无效")?.join(name);
             match fs::create_dir(&dir) {
                 Ok(()) => (),
@@ -748,14 +1031,26 @@ pub fn save_asset(
             if is_link(&meta) || !meta.is_dir() {
                 return Err("共用图片目录必须是普通文件夹，不能是链接或联接点".into());
             }
-            dir
+            Ok(dir)
         }
-        _ => return Err("未知的图片目录模式".into()),
-    };
+        _ => Err("未知的图片目录模式".into()),
+    }
+}
+
+#[tauri::command]
+pub fn save_asset(
+    doc_path: String,
+    file_name: String,
+    bytes: Vec<u8>,
+    asset_dir_mode: Option<String>,
+    asset_dir_name: Option<String>,
+) -> Result<String, String> {
+    let doc = Path::new(&doc_path);
+    let dir = resolve_asset_dir(doc, asset_dir_mode.as_deref(), asset_dir_name.as_deref())?;
     write_asset(&dir, &file_name, &bytes, now_ms())
 }
 
-fn write_asset(dir: &Path, file_name: &str, bytes: &[u8], ts: u64) -> Result<String, String> {
+pub(crate) fn write_asset(dir: &Path, file_name: &str, bytes: &[u8], ts: u64) -> Result<String, String> {
     let safe: String = file_name
         .chars()
         .map(|c| {
@@ -886,6 +1181,7 @@ pub async fn classify_dropped_paths(
 #[cfg(test)]
 mod drop_classify_tests {
     use super::*;
+    use std::sync::Arc;
     use DroppedPathKind::*;
 
     struct TempDir(PathBuf);
@@ -990,7 +1286,7 @@ mod drop_classify_tests {
             assert_eq!(fs::read(&path).unwrap(), old.as_bytes());
             assert_eq!(file_fingerprint(&fs::read(&path).unwrap()), fp);
         }
-        assert!(atomic_write_doc(&path, None, &vec![0; 10_000_001], Some(&watcher)).unwrap_err().starts_with("[OUTPUT_TOO_LARGE]"));
+        assert!(atomic_write_doc(&path, None, &vec![0; 10_000_001], Some(&watcher), &file_fingerprint(&[])).unwrap_err().starts_with("[OUTPUT_TOO_LARGE]"));
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
         assert!(!watcher.has_internal_write(&path));
         let saved = save("\n".repeat(5_000_000)).unwrap();
@@ -1299,14 +1595,14 @@ mod drop_classify_tests {
         let dir = TempDir::new();
         fs::write(dir.path(), b"external").unwrap();
         for old in [None, Some(&b"A"[..])] {
-            assert!(atomic_write_doc(&dir.path(), old, b"B", None).unwrap_err().starts_with("[CONFLICT]"));
+            assert!(atomic_write_doc(&dir.path(), old, b"B", None, &file_fingerprint(b"B")).unwrap_err().starts_with("[CONFLICT]"));
         }
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
             // 允许读写但不共享删除权限，确保真正走到 ReplaceFileW 并失败。
             let held = fs::File::options().read(true).share_mode(3).open(dir.path()).unwrap();
-            let err = atomic_write_doc(&dir.path(), Some(b"external"), b"B", None).unwrap_err();
+            let err = atomic_write_doc(&dir.path(), Some(b"external"), b"B", None, &file_fingerprint(b"B")).unwrap_err();
             assert!(err.contains("替换正文失败"), "{err}");
             drop(held);
         }
@@ -1320,7 +1616,7 @@ mod drop_classify_tests {
         let dir = TempDir::new();
         let path = dir.path();
         fs::write(&path, b"old").unwrap();
-        atomic_write_doc(&path, Some(b"old"), b"new", None).unwrap();
+        atomic_write_doc(&path, Some(b"old"), b"new", None, &file_fingerprint(b"new")).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 
@@ -1545,6 +1841,31 @@ mod drop_classify_tests {
     }
 
     #[test]
+    fn concurrent_create_dir_has_exactly_one_winner() {
+        let dir = TempDir::new();
+        let root = dir.0.to_str().unwrap();
+        let name = "同名稿-图文卡片";
+        let ready = std::sync::Barrier::new(2);
+        let create = || {
+            ready.wait();
+            create_dir(root.to_owned(), name.to_owned())
+        };
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(create);
+            let second = scope.spawn(create);
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        let target = dir.0.join(name);
+        assert!(target.is_dir());
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(results.iter().find_map(|r| r.as_ref().ok()).unwrap(), target.to_str().unwrap());
+        assert_eq!(results.into_iter().find_map(Result::err).unwrap(), "已存在同名文件夹");
+        fs::write(target.join("01.png"), b"original").unwrap();
+        assert_eq!(create_dir(root.to_owned(), name.into()).unwrap_err(), "已存在同名文件夹");
+        assert_eq!(fs::read(target.join("01.png")).unwrap(), b"original");
+    }
+
+    #[test]
     fn competing_tree_operations_never_replace_the_winner() {
         let dir = TempDir::new();
         let root = dir.0.to_str().unwrap();
@@ -1688,5 +2009,450 @@ mod drop_classify_tests {
     #[test]
     fn empty_input_returns_no_results() {
         assert!(classify_dropped_paths_sync(vec![]).is_empty());
+    }
+
+    #[test]
+    fn fingerprint_stat_matches_reader_without_touching_pending_auto() {
+        let dir = TempDir::new();
+        let path = dir.path();
+        let name = path.to_str().unwrap().to_owned();
+        let cases: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            "中".as_bytes().to_vec(),
+            "\u{feff}中".as_bytes().to_vec(),
+            GBK.encode("旧稿\r\n第二行").0.into_owned(),
+            vec![0xff, 0xfe, 0x2d, 0x4e],
+            vec![0xfe, 0xff, 0x4e, 0x2d],
+            b"a\nb\n".to_vec(),
+            b"a\r\nb\r\n".to_vec(),
+            vec![0xef, 0xbb, 0xbf, 0x41, 0xff, 0x42],
+        ];
+        for bytes in cases {
+            fs::write(&path, &bytes).unwrap();
+            let key = normalize_doc_path_key(&name);
+            pending_auto().insert(key.clone(), "keep-me".to_string());
+            let stat = stat_file_fingerprint_sync(&name).unwrap();
+            assert_eq!(
+                pending_auto().get(&key).map(String::as_str),
+                Some("keep-me"),
+                "核对指纹不能清掉待留档标记"
+            );
+            pending_auto().remove(&key);
+            assert!(stat.exists && !stat.too_large);
+            assert_eq!(stat.disk_bytes, bytes.len() as u64);
+            assert_eq!(stat.fingerprint, Some(file_fingerprint(&bytes)));
+            let read = read_text_file_with_options(name.clone(), false).unwrap();
+            assert_eq!(stat.fingerprint.as_deref(), Some(read.fingerprint.as_str()));
+            assert_eq!(read.disk_bytes, bytes.len() as u64);
+        }
+    }
+
+    #[test]
+    fn fingerprint_response_json_keeps_null_keys_and_has_no_body() {
+        let dir = TempDir::new();
+        let path = dir.path();
+        let name = path.to_str().unwrap().to_owned();
+        fs::write(&path, b"").unwrap();
+        let empty = stat_file_fingerprint_sync(&name).unwrap();
+        assert_eq!(empty.fingerprint.as_deref(), Some("da39a3ee5e6b4b0d3255bfef95601890afd80709"));
+        fs::write(&path, b"abc").unwrap();
+        let v = serde_json::to_value(stat_file_fingerprint_sync(&name).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "exists": true,
+                "fingerprint": file_fingerprint(b"abc"),
+                "diskBytes": 3,
+                "tooLarge": false
+            })
+        );
+        fs::remove_file(&path).unwrap();
+        let v = serde_json::to_value(stat_file_fingerprint_sync(&name).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"exists": false, "fingerprint": null, "diskBytes": 0, "tooLarge": false})
+        );
+        assert!(v.as_object().unwrap().contains_key("fingerprint"));
+        fs::File::create(&path).unwrap().set_len(10_000_001).unwrap();
+        let v = serde_json::to_value(stat_file_fingerprint_sync(&name).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"exists": true, "fingerprint": null, "diskBytes": 10_000_001u64, "tooLarge": true})
+        );
+        assert_eq!(v.as_object().unwrap().len(), 4);
+        assert!(!v.to_string().contains("content"));
+    }
+
+    #[test]
+    fn fingerprint_thresholds_reads_zero_bytes_when_already_over_limit() {
+        let dir = TempDir::new();
+        let path = dir.path();
+        let name = path.to_str().unwrap().to_owned();
+        for (size, too_large) in [
+            (0u64, false),
+            (1_999_999, false),
+            (2_000_000, false),
+            (10_000_000, false),
+            (10_000_001, true),
+        ] {
+            fs::File::create(&path).unwrap().set_len(size).unwrap();
+            FINGERPRINT_READ_BYTES.with(|c| c.set(0));
+            let r = stat_file_fingerprint_sync(&name).unwrap();
+            assert!(r.exists);
+            assert_eq!(r.disk_bytes, size);
+            assert_eq!(r.too_large, too_large);
+            if too_large {
+                assert_eq!(r.fingerprint, None);
+                if size > MAX_FILE_BYTES {
+                    assert_eq!(FINGERPRINT_READ_BYTES.with(|c| c.get()), 0, "超限初查不得读取正文");
+                }
+            } else {
+                assert!(r.fingerprint.is_some());
+                if size <= 1_999_999 {
+                    assert_eq!(FINGERPRINT_READ_BYTES.with(|c| c.get()), size, "上限内应完整读取原始字节");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fingerprint_growth_mid_read_stops_at_limit_plus_one() {
+        let dir = TempDir::new();
+        let path = dir.path();
+        let name = path.to_str().unwrap().to_owned();
+        fs::write(&path, vec![b'x'; FINGERPRINT_CHUNK_BYTES]).unwrap();
+        let target = path.clone();
+        FINGERPRINT_AFTER_CHUNK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |_p: &Path, read: u64| {
+                if read == FINGERPRINT_CHUNK_BYTES as u64 {
+                    let _ = fs::File::options().write(true).open(&target).unwrap().set_len(15_000_000);
+                }
+            }))
+        });
+        FINGERPRINT_READ_BYTES.with(|c| c.set(0));
+        let result = stat_file_fingerprint_sync(&name);
+        FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = None);
+        let r = result.unwrap();
+        assert!(r.exists && r.too_large);
+        assert_eq!(r.fingerprint, None);
+        assert!(r.disk_bytes >= 15_000_000);
+        assert_eq!(FINGERPRINT_READ_BYTES.with(|c| c.get()), MAX_FILE_BYTES + 1);
+    }
+
+    #[test]
+    fn fingerprint_retries_once_after_shrink_or_replace_then_reports_changed() {
+        let dir = TempDir::new();
+        let path = dir.path();
+        let name = path.to_str().unwrap().to_owned();
+        // 读取中途被截短：重开一次读新长度
+        fs::write(&path, vec![b'a'; FINGERPRINT_CHUNK_BYTES * 2]).unwrap();
+        let target = path.clone();
+        FINGERPRINT_AFTER_CHUNK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |_p: &Path, read: u64| {
+                if read == FINGERPRINT_CHUNK_BYTES as u64 {
+                    let _ = fs::File::options().write(true).open(&target).unwrap().set_len(10);
+                }
+            }))
+        });
+        let r = stat_file_fingerprint_sync(&name).unwrap();
+        FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = None);
+        assert!(r.exists && !r.too_large);
+        assert_eq!(r.disk_bytes, 10);
+        assert_eq!(r.fingerprint, Some(file_fingerprint(&vec![b'a'; 10])));
+        // 读取中途被替换成另一份内容：重开一次后返回新文件指纹
+        fs::write(&path, vec![b'a'; FINGERPRINT_CHUNK_BYTES]).unwrap();
+        let target = path.clone();
+        let once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let once2 = once.clone();
+        FINGERPRINT_AFTER_CHUNK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |_p: &Path, _read: u64| {
+                if !once2.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = fs::remove_file(&target);
+                    let _ = fs::write(&target, b"replaced");
+                }
+            }))
+        });
+        let r = stat_file_fingerprint_sync(&name).unwrap();
+        FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = None);
+        assert!(r.exists && !r.too_large);
+        assert_eq!(r.disk_bytes, 8);
+        assert_eq!(r.fingerprint, Some(file_fingerprint(b"replaced")));
+        // 两次读取都持续变化：返回文件正在变化
+        fs::write(&path, vec![b'b'; FINGERPRINT_CHUNK_BYTES * 2]).unwrap();
+        let flip = std::sync::Arc::new(AtomicU64::new(0));
+        let flip2 = flip.clone();
+        FINGERPRINT_AFTER_CHUNK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |p: &Path, _read: u64| {
+                let n = flip2.fetch_add(1, Ordering::SeqCst);
+                let len = if n % 2 == 0 { 100 } else { (FINGERPRINT_CHUNK_BYTES * 2) as u64 };
+                let _ = fs::File::options().write(true).open(p).unwrap().set_len(len);
+            }))
+        });
+        let err = stat_file_fingerprint_sync(&name).unwrap_err();
+        FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(err, FINGERPRINT_CHANGED);
+    }
+
+    #[test]
+    fn fingerprint_rejects_invalid_unsupported_directories_and_missing() {
+        let dir = TempDir::new();
+        let folder = dir.0.join("folder.md");
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(stat_file_fingerprint_sync(&folder.to_str().unwrap().to_owned()).unwrap_err(), FINGERPRINT_NOT_FILE);
+        let missing_dir = dir.0.join("missing").join("a.md");
+        let r = stat_file_fingerprint_sync(&missing_dir.to_str().unwrap()).unwrap();
+        assert_eq!(r, FileFingerprintResp::missing());
+        let image = dir.0.join("photo.png");
+        fs::write(&image, b"x").unwrap();
+        assert_eq!(stat_file_fingerprint_sync(&image.to_str().unwrap()).unwrap_err(), FINGERPRINT_UNSUPPORTED);
+        for bad in ["", "a\0.md", "/"] {
+            assert_eq!(stat_file_fingerprint_sync(bad).unwrap_err(), FINGERPRINT_INVALID_PATH, "{bad:?}");
+        }
+        #[cfg(windows)]
+        assert_eq!(stat_file_fingerprint_sync("C:\\").unwrap_err(), FINGERPRINT_INVALID_PATH);
+        // 相对路径没有扩展名同样先报不支持
+        assert_eq!(stat_file_fingerprint_sync("noext").unwrap_err(), FINGERPRINT_UNSUPPORTED);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let secret = dir.0.join("secret.md");
+            fs::write(&secret, b"secret").unwrap();
+            fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+            let blocked = fs::File::open(&secret).is_err();
+            let result = stat_file_fingerprint_sync(secret.to_str().unwrap());
+            fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+            if blocked {
+                assert_eq!(result.unwrap_err(), FINGERPRINT_READ_FAILED);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // 不共享读写：模拟被其它程序独占或共享冲突，应报读取失败而不是删除。
+            let locked = dir.0.join("locked.md");
+            fs::write(&locked, b"locked file").unwrap();
+            let held = fs::File::options()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap();
+            let result = stat_file_fingerprint_sync(locked.to_str().unwrap());
+            drop(held);
+            assert_eq!(result.unwrap_err(), FINGERPRINT_READ_FAILED);
+        }
+    }
+
+    #[test]
+    fn list_dir_keeps_original_name_as_secondary_sort_key() {
+        let dir = TempDir::new();
+        let root = dir.0.to_str().unwrap();
+        for name in ["b.md", "a.md", "core.md"] {
+            fs::write(dir.0.join(name), b"x").unwrap();
+        }
+        fs::create_dir(dir.0.join("beta")).unwrap();
+        fs::create_dir(dir.0.join("Alpha")).unwrap();
+        fs::create_dir(dir.0.join(".hidden")).unwrap();
+        fs::create_dir(dir.0.join("target")).unwrap();
+        fs::create_dir(dir.0.join("图.assets")).unwrap();
+        let list = list_dir_sync(root.to_owned()).unwrap();
+        let names: Vec<_> = list.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a.md", "b.md", "core.md"]);
+        let dnames: Vec<_> = list.dirs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(dnames, ["Alpha", "beta"]);
+        #[cfg(unix)]
+        {
+            // 大小写不敏感卷上 A.md 会撞上已有的 a.md，只在实际能并存时验证第二排序键。
+            let created = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.0.join("A.md"))
+                .is_ok();
+            if created {
+                fs::write(dir.0.join("a0.md"), b"x").unwrap();
+                let list = list_dir_sync(root.to_owned()).unwrap();
+                let names: Vec<_> = list
+                    .files
+                    .iter()
+                    .filter(|f| f.name.starts_with(['A', 'a']))
+                    .map(|f| f.name.as_str())
+                    .collect();
+                assert_eq!(names, ["A.md", "a.md", "a0.md"]);
+            }
+        }
+        assert!(list_dir_sync(dir.0.join("no-such-dir").to_str().unwrap().to_owned()).is_err());
+    }
+
+    #[test]
+    fn failed_atomic_write_revokes_only_its_own_premark() {
+        let dir = TempDir::new();
+        let path = dir.path();
+        fs::write(&path, b"A").unwrap();
+        let watcher = FileWatcherState::default();
+        let fp_b = file_fingerprint(b"B");
+        // 替换前检查失败：已记下的预标记必须撤销
+        let err = atomic_write_doc(&path, Some(b"not-A"), b"B", Some(&watcher), &fp_b).unwrap_err();
+        assert!(err.starts_with("[CONFLICT]"), "{err}");
+        assert!(!watcher.has_internal_write(&path), "写失败应撤销本次预标记");
+        assert_eq!(fs::read(&path).unwrap(), b"A");
+        // 撤销更早的标记不能清掉更晚的写入
+        let old_ticket = watcher.mark_internal_write_fingerprint(&path, &fp_b).unwrap();
+        let newer = file_fingerprint(b"C");
+        let newer_ticket = watcher.mark_internal_write_fingerprint(&path, &newer).unwrap();
+        assert_ne!(old_ticket.seq(), newer_ticket.seq());
+        watcher.revoke_internal_write(&old_ticket);
+        assert!(watcher.has_internal_write(&path), "撤销旧标记不能清掉更晚的写入");
+        watcher.revoke_internal_write(&newer_ticket);
+        assert!(!watcher.has_internal_write(&path), "按预标记凭据撤销后不应残留");
+        // 成功的原子写入会用实际写出字节的 SHA-1 记下新的标记
+        atomic_write_doc(&path, Some(b"A"), b"B", Some(&watcher), &fp_b).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"B");
+        assert!(watcher.has_internal_write(&path));
+    }
+
+    #[test]
+    fn fingerprint_grows_then_shrinks_or_replaces_returns_new_content_not_too_large() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = TempDir::new();
+        let path = dir.path();
+        let name = path.to_str().unwrap().to_owned();
+        // 读中先涨到 15 MB，累计读到超限那一刻立刻缩回 3 字节：应重读并返回 3 字节内容，不能误报超限
+        fs::write(&path, vec![b'x'; FINGERPRINT_CHUNK_BYTES]).unwrap();
+        let phase = Arc::new(AtomicUsize::new(0));
+        let phase_hook = phase.clone();
+        FINGERPRINT_AFTER_CHUNK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |p: &Path, read: u64| {
+                if phase_hook.swap(1, Ordering::SeqCst) == 0 {
+                    let _ = fs::File::options().write(true).open(p).unwrap().set_len(15_000_000);
+                } else if read == MAX_FILE_BYTES + 1 {
+                    fs::write(p, b"end").unwrap();
+                }
+            }))
+        });
+        let result = stat_file_fingerprint_sync(&name);
+        FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = None);
+        let r = result.unwrap();
+        assert!(r.exists && !r.too_large, "{r:?}");
+        assert_eq!(r.disk_bytes, 3);
+        assert_eq!(r.fingerprint, Some(file_fingerprint(b"end")));
+        // 读中先涨到 15 MB，超限时路径已换成另一份小文件：同样重读并返回新文件内容
+        fs::write(&path, vec![b'y'; FINGERPRINT_CHUNK_BYTES]).unwrap();
+        let other = dir.0.join("替换稿.md");
+        fs::write(&other, b"NEW").unwrap();
+        let phase = Arc::new(AtomicUsize::new(0));
+        let phase_hook = phase.clone();
+        FINGERPRINT_AFTER_CHUNK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |p: &Path, read: u64| {
+                if phase_hook.swap(1, Ordering::SeqCst) == 0 {
+                    let _ = fs::File::options().write(true).open(p).unwrap().set_len(15_000_000);
+                } else if read == MAX_FILE_BYTES + 1 {
+                    let _ = fs::remove_file(p);
+                    fs::rename(&other, p).unwrap();
+                }
+            }))
+        });
+        let result = stat_file_fingerprint_sync(&name);
+        FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = None);
+        let r = result.unwrap();
+        assert!(r.exists && !r.too_large, "{r:?}");
+        assert_eq!(r.disk_bytes, 3);
+        assert_eq!(r.fingerprint, Some(file_fingerprint(b"NEW")));
+        assert_eq!(fs::read(&path).unwrap(), b"NEW");
+    }
+
+    #[cfg(windows)]
+    fn copy_windows_file_times(source: &Path, dest: &Path) {
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateFileW(
+                name: *const u16,
+                access: u32,
+                share: u32,
+                security: *const std::ffi::c_void,
+                disposition: u32,
+                flags: u32,
+                template: *mut std::ffi::c_void,
+            ) -> *mut std::ffi::c_void;
+            fn GetFileTime(
+                file: *mut std::ffi::c_void,
+                creation: *mut FileTime,
+                access: *mut FileTime,
+                write: *mut FileTime,
+            ) -> i32;
+            fn SetFileTime(
+                file: *mut std::ffi::c_void,
+                creation: *const FileTime,
+                access: *const FileTime,
+                write: *const FileTime,
+            ) -> i32;
+            fn CloseHandle(file: *mut std::ffi::c_void) -> i32;
+        }
+        fn wide(p: &Path) -> Vec<u16> {
+            use std::os::windows::ffi::OsStrExt;
+            p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        }
+        let invalid = -1isize as *mut std::ffi::c_void;
+        let open = |p: &Path, access: u32| -> *mut std::ffi::c_void {
+            let w = wide(p);
+            // FILE_SHARE_READ | WRITE | DELETE，OPEN_EXISTING，FILE_ATTRIBUTE_NORMAL
+            unsafe { CreateFileW(w.as_ptr(), access, 7, std::ptr::null(), 3, 0x80, std::ptr::null_mut()) }
+        };
+        let src = open(source, 0x80); // FILE_READ_ATTRIBUTES
+        assert_ne!(src, invalid);
+        let dst = open(dest, 0x100); // FILE_WRITE_ATTRIBUTES
+        assert_ne!(dst, invalid);
+        let mut creation = FileTime::default();
+        let mut access = FileTime::default();
+        let mut write = FileTime::default();
+        unsafe {
+            assert_ne!(GetFileTime(src, &mut creation, &mut access, &mut write), 0);
+            assert_ne!(SetFileTime(dst, &creation, &access, &write), 0);
+            CloseHandle(src);
+            CloseHandle(dst);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fingerprint_detects_same_size_same_mtime_replacement_on_windows() {
+        use std::sync::atomic::AtomicBool;
+        let dir = TempDir::new();
+        let path = dir.path();
+        let other = dir.0.join("同长同时间戳.md");
+        let original = vec![b'A'; FINGERPRINT_CHUNK_BYTES * 2];
+        let replacement = vec![b'B'; FINGERPRINT_CHUNK_BYTES * 2];
+        fs::write(&path, &original).unwrap();
+        fs::write(&other, &replacement).unwrap();
+        // 把替换文件 B 的创建时间、访问时间与修改时间全部改成和 A 完全一致
+        copy_windows_file_times(&path, &other);
+        let ma = fs::metadata(&path).unwrap();
+        let mb = fs::metadata(&other).unwrap();
+        assert_eq!(ma.len(), mb.len());
+        assert_eq!(ma.modified().unwrap(), mb.modified().unwrap());
+        let target = path.clone();
+        let source = other.clone();
+        let once = Arc::new(AtomicBool::new(false));
+        let once_hook = once.clone();
+        FINGERPRINT_AFTER_CHUNK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |_p: &Path, read: u64| {
+                if read == FINGERPRINT_CHUNK_BYTES as u64 && !once_hook.swap(true, Ordering::SeqCst) {
+                    // 读完 A 的第一块后把路径替换为同长度、同时间戳但不同文件 ID 的 B
+                    fs::remove_file(&target).unwrap();
+                    fs::rename(&source, &target).unwrap();
+                }
+            }))
+        });
+        let result = stat_file_fingerprint_sync(path.to_str().unwrap());
+        FINGERPRINT_AFTER_CHUNK.with(|h| *h.borrow_mut() = None);
+        let r = result.unwrap();
+        assert!(r.exists && !r.too_large, "{r:?}");
+        assert_eq!(r.disk_bytes, replacement.len() as u64);
+        assert_eq!(r.fingerprint, Some(file_fingerprint(&replacement)), "读中替换后必须返回新文件指纹，不能返回旧指纹");
     }
 }

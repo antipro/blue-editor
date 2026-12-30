@@ -295,11 +295,14 @@ export function createSplitScroll(elements: HTMLElement[], cancel: () => void) {
     frame = 0;
     pair = undefined;
     map = [];
-    preview = [];
     pending = false;
     takeSide(0);
     getBlocks = () => [];
-    if (release) clearMirrors();
+    // 关闭同步滚动时只解除两侧联动，保留预览锚点供大纲跳转高亮继续查询
+    if (release) {
+      preview = [];
+      clearMirrors();
+    }
   }
   const resize = new ResizeObserver(invalidate);
   for (const el of elements) {
@@ -333,10 +336,20 @@ export function createSplitScroll(elements: HTMLElement[], cancel: () => void) {
   document.fonts?.addEventListener('loadingdone', () => { clearMirrors(); invalidate(); });
   return {
     stop, invalidate,
+    /** 大纲跳转高亮用：预览侧某源码行对应的块元素，无精确锚点返回 null */
+    previewAnchor(line: number): Element | null {
+      return preview.find(a => a.line === line)?.element ?? null;
+    },
+    /** 预览重新渲染后更新行号锚点映射；同步滚动关闭时也照常维护，保证预览侧仍可定位高亮 */
+    setPreview(anchors: PreviewAnchor[]) {
+      preview = anchors;
+    },
     editing(side: Side) {
       takeSide(side);
-      pending = true;
-      map = [];
+      if (pair) {
+        pending = true;
+        map = [];
+      }
     },
     attach(left: HTMLElement, right: HTMLElement, blocks: () => PreviewAnchor[], anchors: PreviewAnchor[]) {
       pair = [left, right];

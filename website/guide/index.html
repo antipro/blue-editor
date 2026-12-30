@@ -1,0 +1,355 @@
+<!doctype html>
+<!-- 由 docs/USER_GUIDE.md 和 src/ui/helpCatalog.ts 生成，请运行 npm run guide:build 更新。 -->
+<html lang="zh-CN" data-skin="porcelain"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>使用手册 · Blue Editor</title><script src="../skin.js"></script><link rel="icon" href="../assets/app-icon.svg"><link rel="stylesheet" href="../themes.css"><link rel="stylesheet" href="../styles.css"><link rel="stylesheet" href="./guide.css"><script type="module" src="./guide.js"></script></head>
+<body id="top"><a class="skip" href="#manual">跳到正文</a><svg class="mist" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <filter id="grain" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="3" stitchTiles="stitch"/>
+        <feColorMatrix type="saturate" values="0"/>
+      </filter>
+      <pattern id="fibers" width="160" height="160" patternUnits="userSpaceOnUse">
+        <rect width="160" height="160" filter="url(#grain)"/>
+      </pattern>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#fibers)" opacity=".075"/>
+  </svg>
+<header class="mast"><a class="brand" href="#top"><img src="../assets/app-icon.svg" alt="Blue Editor" width="36" height="36">使用手册</a>
+<search id="search" hidden><label for="query">搜索手册</label><input id="query" type="search" placeholder="搜问题、功能或快捷键" autocomplete="off"><kbd>/</kbd><span role="status"></span><div id="results" hidden></div></search>
+<details id="contents"><summary>完整目录</summary><nav aria-label="使用手册目录"><a href="#online">全部功能</a>
+<a href="#desktop">桌面实景图解</a>
+<a href="#shortcuts">快捷键速查</a>
+<a href="#1-第一次打开写完并保存一篇文章">1. 第一次打开，写完并保存一篇文章</a>
+<a href="#2-找到文件整理长文章">2. 找到文件，整理长文章</a>
+<a href="#3-标题图片表格怎么排">3. 标题、图片、表格怎么排</a>
+<a href="#ai-稿件审阅与批注">AI 稿件审阅与批注</a>
+<a href="#4-插入流程图放大查看和导出">4. 插入流程图，放大查看和导出</a>
+<a href="#5-把文章发出去或者导出成文件">5. 把文章发出去，或者导出成文件</a>
+<a href="#多页-34-图文卡片">多页 3:4 图文卡片</a>
+<a href="#6-把编辑器调成自己喜欢的样子">6. 把编辑器调成自己喜欢的样子</a>
+<a href="#7-写错了怎么恢复换电脑怎么备份">7. 写错了怎么恢复，换电脑怎么备份</a>
+<a href="#8-常见问题">8. 常见问题</a>
+<a href="#安装与启动">安装与启动</a>
+<a href="#写作与排版">写作与排版</a>
+<a href="#导出与发布">导出与发布</a>
+<a href="#设置与数据">设置与数据</a>
+<a href="#常见误解与功能边界">常见误解与功能边界</a><a href="../">返回官网</a><a href="../#download">下载桌面版</a></nav></details>
+<a href="../">返回官网</a><a href="../#download"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>下载</a><div id="palette" role="group" aria-label="切换皮肤"></div></header>
+<main><div class="intro"><h1>改一句话，试试 <i>Blue Editor</i>。</h1><p>把秋天换成初雪试试</p></div><section id="try" class="workbench" data-mode="daily" aria-label="试写山中来信" hidden>
+<div class="toolbar">
+<div class="modes" role="group" aria-label="切换视图"><button data-mode="daily"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM9 11h6m-6 5h4"/></svg>正文</button><button data-mode="split"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16"/></svg>Markdown 对照</button><button data-mode="immersive"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="2.5"/></svg>沉浸</button><button data-mode="wechat"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/></svg>公众号预览</button><button data-mode="card"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h7v7l-4 5H3l3-5H3zM14 6h7v7l-4 5h-3l3-5h-3z"/></svg>金句卡</button></div>
+<div class="edits"><button id="original" hidden>看原句</button><button id="take"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>带走这封信 .md</button><button class="primary" id="typeset"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h10M9 5v14m-4 0h8m5-17v6m-3-3h6m-3 8v4m-2-2h4"/></svg><span>一键排版</span></button></div>
+</div>
+<div class="strip" id="comparison" hidden></div>
+<div class="strip" id="saved" hidden>刷新会重置练习稿。用桌面版打开下载的文件，停笔 2 秒自动保存。<a href="#1-第一次打开写完并保存一篇文章">第一次保存和插图 →</a></div>
+<div class="strip" id="publish"><button data-publish="wechat">微信公众号</button><button data-publish="zhihu">知乎专栏</button><button data-publish="juejin">掘金 / CSDN</button><span id="platform-note"></span></div>
+<div class="strip" id="concentrate"><button id="atmosphere">晨雾</button><button id="focus-mode" aria-pressed="false">专注模式</button><button id="type-mode" aria-pressed="false">打字机模式</button><span>点一下想写的段落，按 Esc 退出沉浸</span></div>
+<div class="strip" id="preferences" hidden></div>
+<div class="desk">
+<aside id="outline-links"><button id="dock">停靠右侧 →</button><div id="headings"></div></aside>
+<div class="pane manuscript"><article class="sheet" id="article" aria-label="试写正文"></article></div>
+<div id="divider" role="separator" tabindex="0" aria-label="调节分屏宽度，双击恢复对半" aria-orientation="vertical" aria-valuemin="28" aria-valuemax="72" aria-valuenow="50"></div>
+<div class="pane markdown"><textarea id="source" aria-label="Markdown 源码" spellcheck="false"></textarea></div>
+<div class="handset"><div class="pane"><article class="sheet" id="preview" aria-label="平台文章预览"></article></div></div>
+<div class="art"><canvas width="720" height="600" aria-label="金句预览"></canvas>
+<div class="pick"><span id="card-info"></span><button id="example">换用引句</button></div>
+<button id="save"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>保存金句卡 <small>PNG · 2×</small></button></div>
+</div>
+<div class="status"><button id="toggle-outline" aria-expanded="false" aria-controls="outline-links"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1"/></svg>大纲</button><span id="count"></span><button id="duration" aria-pressed="true" aria-label="切换预计阅读时间"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span></span></button><span id="hint"></span><span id="skin-name"></span></div>
+</section>
+<div class="journey"><a href="#task-wysiwyg">写第一篇</a><a href="#task-cn-fix">整理排版</a><a href="#task-wechat">发出去</a><a href="#task-history">找回旧稿</a></div>
+<noscript>可用浏览器的页内查找搜索手册。</noscript>
+<h2 id="online" tabindex="-1">全部功能 <small>· 共 34 项</small></h2>
+<div class="shelves"><section class="shelf"><h2><small>01</small>写作与编辑</h2><article data-search="" data-search-alias="真·所见即所得" id="task-wysiwyg" data-card="wysiwyg"><h3><a href="#task-wysiwyg">真·所见即所得</a></h3><p>直接在页面上打字就是最终排版效果，大文档秒开、输入零卡顿，不用切来切去预览。</p><div><small></small><a href="#1-第一次打开写完并保存一篇文章">展开完整章节</a></div></article><article data-search="" data-search-alias="斜杠插入块" id="task-slash" data-card="slash"><h3><a href="#task-slash">斜杠插入块</a></h3><p>空行敲 / 可插入标题、表格、代码块、公式、提示框等。快捷键：Ctrl/⌘+Shift+7 有序列表、Ctrl/⌘+Shift+8 无序列表、Ctrl/⌘+Shift+9 任务清单、Ctrl/⌘+Shift+B 引用块。</p><div><small>/</small><a href="#3-标题图片表格怎么排">展开完整章节</a></div></article><article data-search="" data-search-alias="标题级别修改" id="task-heading" data-card="heading"><h3><a href="#task-heading">标题级别修改</a></h3><p>敲 /h1～/h6 可设对应级别标题；改级别用 Ctrl/⌘+Alt+1～6，或在标题开头按 Backspace 逐级退回（H6 退到正文）；Ctrl/⌘+Alt+0 转为正文段落。</p><div><small>Ctrl/⌘+Alt+1～6</small><a href="#3-标题图片表格怎么排">展开完整章节</a></div></article><article data-search="" data-search-alias="选中文字快捷浮条" id="task-selection" data-card="selection"><h3><a href="#task-selection">选中文字快捷浮条</a></h3><p>选中一段文字会浮出小工具条，一键加粗、斜体、删除线、行内代码、引用块、插链接或生成金句卡片。Ctrl/⌘+Shift+S 在正文里是删除线，在正文外或源码模式下才是另存为。</p><div><small></small><a href="#3-标题图片表格怎么排">展开完整章节</a></div></article><article data-search="" data-search-alias="表格悬浮操作条" id="task-table" data-card="table"><h3><a href="#task-table">表格悬浮操作条</a></h3><p>鼠标点进表格任意单元格，上方浮现操作条，可增删行列、删表格，编辑就像表格软件一样顺手。</p><div><small></small><a href="#3-标题图片表格怎么排">展开完整章节</a></div></article><article data-search="" data-search-alias="图片粘贴与缩放" id="task-paste" data-card="paste"><h3><a href="#task-paste">图片粘贴与缩放</a></h3><p>直接 Ctrl+V 粘贴截图会自动压缩存本地；点中图片拖动右下角手柄即可缩放宽度。</p><div><small></small><a href="#3-标题图片表格怎么排">展开完整章节</a></div></article><article data-search="" data-search-alias="源码视图" id="task-source" data-card="source"><h3><a href="#task-source">源码视图</a></h3><p>在所见即所得和纯 Markdown 源码之间切换，改完切回来立刻渲染。</p><div><small>Ctrl/⌘+/</small><a href="#2-找到文件整理长文章">展开完整章节</a></div></article><article data-search="" data-search-alias="左右分屏对照" id="task-split" data-card="split"><h3><a href="#task-split">左右分屏对照</a></h3><p>一边写，一边看源码或预览。拖动中线调整左右宽度，双击恢复等宽。选中中线后也能按左右键调整、按回车复位。</p><div><small>Ctrl/⌘+\</small><a href="#2-找到文件整理长文章">展开完整章节</a></div></article><article data-search="" data-search-alias="AI 审稿 AI 稿件审阅批注 Agent 只读审阅 词级差异" id="task-review" data-card="review"><h3><a href="#task-review">AI 稿件审阅与批注</a></h3><p>点顶栏小锁进入只读审阅，在排版正文中选中文字写批注。在大纲旁切到「批注」，复制修改意见给 AI。外部改稿后可逐处对照，核对完点「标为已阅」。批注只保存在本机，不写入原稿。</p><div><small></small><a href="#ai-稿件审阅与批注">看完整文字步骤</a><a href="#demo-review">看桌面实景图解</a></div></article><article data-search="" data-search-alias="页内查找替换" id="task-find" data-card="find"><h3><a href="#task-find">页内查找替换</a></h3><p>在当前文档里查找关键词，逐个或全部替换为新词。</p><div><small>Ctrl/⌘+F</small><a href="#2-找到文件整理长文章">展开完整章节</a></div></article><div class="extra"><article data-search="" data-search-alias="五种提示框" id="task-callout"><h3><a href="#task-callout">五种提示框</a></h3><div><small></small><a href="#3-标题图片表格怎么排">展开完整章节</a></div></article><article data-search="" data-search-alias="Mermaid 图表" id="task-mermaid"><h3><a href="#task-mermaid">Mermaid 图表</a></h3><div><small></small><a href="#4-插入流程图放大查看和导出">展开完整章节</a></div></article><article data-search="" data-search-alias="KaTeX 数学公式" id="task-math"><h3><a href="#task-math">KaTeX 数学公式</a></h3><div><small></small><a href="#3-标题图片表格怎么排">展开完整章节</a></div></article><article data-search="" data-search-alias="徽章与 HTML 折叠块" id="task-badges"><h3><a href="#task-badges">徽章与 HTML 折叠块</a></h3><div><small></small><a href="#3-标题图片表格怎么排">展开完整章节</a></div></article></div></section>
+<section class="shelf"><h2><small>02</small>专注与排版</h2><article data-search="" data-search-alias="沉浸模式" id="task-immersive" data-card="immersive"><h3><a href="#task-immersive">沉浸模式</a></h3><p>暂时收起两侧栏，保留行宽和分屏。宽屏单栏时，在「写作偏好」里选晨雾或书案。专注和打字机可单独开关。</p><div><small>F11</small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="大纲目录" id="task-outline" data-card="outline"><h3><a href="#task-outline">大纲目录</a></h3><p>按 Ctrl+J（Mac 用 ⌘J）打开目录。用 ↑ ↓ 选章节或段落，按 Enter 跳转，按 Esc 关闭。</p><div><small>Ctrl/⌘+J</small><a href="#2-找到文件整理长文章">展开完整章节</a></div></article><article data-search="" data-search-alias="专注模式" id="task-focus" data-card="focus"><h3><a href="#task-focus">专注模式</a></h3><p>只高亮你正在写的那一段，其余内容柔化淡出，连续打字时顶底栏自动调暗，减少干扰。</p><div><small></small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="打字机模式" id="task-typewriter" data-card="typewriter"><h3><a href="#task-typewriter">打字机模式</a></h3><p>打字时光标所在行始终保持在屏幕中央并轻度高亮，写长文不用低头盯着屏幕最底边。</p><div><small></small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="自由缩放字号" id="task-zoom" data-card="zoom"><h3><a href="#task-zoom">自由缩放字号</a></h3><p>按住 Ctrl/⌘ 滚轮，或按 Ctrl/⌘+= / Ctrl/⌘+- 调节正文字号，Ctrl/⌘+0 恢复默认 15.5。正文内可调 11～32 像素；设置中心字号滑块为 12～28 像素（步进 0.5）。</p><div><small>Ctrl/⌘+滚轮</small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="中文排版管家" id="task-cn-fix" data-card="cnFix"><h3><a href="#task-cn-fix">中文排版管家</a></h3><p>一键自动修正中英文空格与标点（如「中文English」→「中文 English」），支持 Ctrl+Z 整批撤回。</p><div><small>Ctrl/⌘+Shift+T</small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a></div></article><article data-search="" data-search-alias="侧栏 / 大纲" id="task-sidebar" data-card="sidebar"><h3><a href="#task-sidebar">侧栏 / 大纲</a></h3><p>左侧文件树浏览与管理本地笔记，大纲页按标题快速跳转到文档任意位置。在大纲页点「停靠右侧」，可以一边看文件一边看章节。点「收回左侧」移回来。富文本正文外按 Ctrl/⌘+B 只切换左栏。</p><div><small>Ctrl/⌘+B</small><a href="#2-找到文件整理长文章">展开完整章节</a></div></article><article data-search="" data-search-alias="侧栏与写作偏好" id="task-width" data-card="width"><h3><a href="#task-width">侧栏与写作偏好</a></h3><p>拖动侧栏右缘调宽，双击复位。底栏「写作偏好」可调版心：紧凑 680、适中 780、宽敞 1080 像素，也能在 560～1600 像素之间自定义（步进 20）或铺满全宽。</p><div><small></small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><div class="extra"><article data-search="" data-search-alias="macOS 菜单与顶栏" id="task-mac"><h3><a href="#task-mac">macOS 菜单与顶栏</a></h3><div><small></small><a href="#1-第一次打开写完并保存一篇文章">展开完整章节</a></div></article></div></section>
+<section class="shelf"><h2><small>03</small>发布与导出</h2><article data-search="" data-search-alias="一稿多发" id="task-wechat" data-card="wechat"><h3><a href="#task-wechat">一稿多发</a></h3><p>同一篇文章一键复制成公众号（内联样式+外链脚注）、知乎、掘金的格式，到目标平台直接粘贴。</p><div><small>Ctrl/⌘+Shift+C</small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a></div></article><article data-search="" data-search-alias="金句分享卡片" id="task-quote" data-card="quote"><h3><a href="#task-quote">金句分享卡片</a></h3><p>选中一段金句一键生成 2× 高清分享图，6 套精品皮肤风格适配小红书 / 朋友圈。</p><div><small></small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a></div></article><article data-search="" data-search-alias="多页图文卡片 自动分页 批量导出 PNG 小红书" id="task-multiCard" data-card="multiCard"><h3><a href="#task-multiCard">多页 3:4 图文卡片</a></h3><p>在「发布 / 导出」的「金句卡」里选「多页图文」，或在命令面板搜「多页图文卡片」。支持自动分页、按二级标题或分隔线分页，可逐页复制和保存，桌面版还能批量导出 PNG。</p><div><small></small><a href="#多页-34-图文卡片">看完整文字步骤</a><a href="#demo-multi-card">看桌面实景图解</a></div></article><article data-search="" data-search-alias="免依赖导出" id="task-export" data-card="export"><h3><a href="#task-export">免依赖导出</a></h3><p>不用装 Pandoc / WPS / Word，直接导出 Word (.docx)、无页眉页脚 A4 PDF (.pdf)、单文件 HTML；桌面版还能把整篇文档导出为桌面版或手机版高清长图，复制图片或保存 PNG 都很方便。</p><div><small></small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a></div></article><article data-search="" data-search-alias="导出 EPUB 电子书" id="task-epub" data-card="epub"><h3><a href="#task-epub">导出 EPUB 3 电子书</a></h3><p>按标题生成目录，保存后可以离线阅读。</p><div><small></small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a><a download="" href="./assets/mountain-letter-v1.14.0.epub">下载 EPUB 样书</a></div></article><article data-search="" data-search-alias="打印当前文档" id="task-print" data-card="print"><h3><a href="#task-print">打印当前文档</a></h3><p>自动按当前排版样式与印刷配色打印，图表清晰，源码模式下也能直接使用。</p><div><small>Ctrl/⌘+P</small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a></div></article><article data-search="" data-search-alias="专业复制" id="task-copy" data-card="copy"><h3><a href="#task-copy">专业复制</a></h3><p>代码块右上角可复制纯代码；复制选中文字为精确 Markdown，可在命令面板搜「复制选区为 Markdown」，或在源码模式下按 Ctrl/⌘+Alt+C。富文本正文里 Ctrl+Alt+C 已被代码块快捷键占用。</p><div><small>Ctrl/⌘+Alt+C</small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a></div></article><div class="extra"><article data-search="" data-search-alias="无页眉页脚 PDF" id="task-pdf"><h3><a href="#task-pdf">无页眉页脚 PDF</a></h3><div><small></small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a></div></article><article data-search="" data-search-alias="高清长图" id="task-long-image"><h3><a href="#task-long-image">高清长图</a></h3><div><small></small><a href="#5-把文章发出去或者导出成文件">展开完整章节</a></div></article></div></section>
+<section class="shelf"><h2><small>04</small>效率、文件与自定义</h2><article data-search="" data-search-alias="设置中心" id="task-settings" data-card="settings"><h3><a href="#task-settings">设置中心</a></h3><p>一个地方管理皮肤、跟随系统深浅色、字号行距、自定义 CSS 主题与更新偏好，随时按 Ctrl+, 打开。</p><div><small>Ctrl/⌘+,</small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="自定义 CSS 主题" id="task-css" data-card="css"><h3><a href="#task-css">自定义 CSS 主题</a></h3><p>把 .css 放进本机 themes 目录，或直接在设置中心插入代码片段微调外观；写坏了可用命令面板一键重置。</p><div><small></small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="CSS 急救重置" id="task-reset" data-card="reset"><h3><a href="#task-reset">CSS 急救重置</a></h3><p>自定义 CSS 写坏导致界面不可用时，按 Windows Ctrl+Alt+Shift+0 或 macOS ⌘⌥⇧0，无需进设置即可清空外部主题与内联 CSS。</p><div><small>Ctrl/⌘+Alt+Shift+0</small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="多标签页" id="task-newTab" data-card="newTab"><h3><a href="#task-newTab">多标签页</a></h3><p>顶部可以同时打开多篇文档，点标签切换，标签上的小圆点表示有未保存修改。</p><div><small>Ctrl/⌘+N</small><a href="#2-找到文件整理长文章">展开完整章节</a></div></article><article data-search="" data-search-alias="搜索整个文件夹" id="task-search" data-card="search"><h3><a href="#task-search">搜索整个文件夹</a></h3><p>输入关键词后按回车，点击结果就能跳到对应位置。</p><div><small>Ctrl/⌘+Shift+F</small><a href="#2-找到文件整理长文章">展开完整章节</a></div></article><article data-search="" data-search-alias="万能命令面板" id="task-command" data-card="command"><h3><a href="#task-command">万能命令面板</a></h3><p>所有功能都在这一个框里：输入命令名、文件名或皮肤名（支持实时预览），回车即可执行。</p><div><small>Ctrl/⌘+K / Ctrl/⌘+Shift+P</small><a href="#1-第一次打开写完并保存一篇文章">展开完整章节</a></div></article><article data-search="" data-search-alias="版本时光机" id="task-history" data-card="history"><h3><a href="#task-history">版本时光机</a></h3><p>写作时定期留档，手动保存和关闭时保留最新版本。可以对比改动、一键恢复，也能按 Ctrl+Z 撤回。</p><div><small></small><a href="#7-写错了怎么恢复换电脑怎么备份">展开完整章节</a></div></article><article data-search="" data-search-alias="6 套精品皮肤切换" id="task-themes" data-card="themes"><h3><a href="#task-themes">6 套精品皮肤切换</a></h3><p>青瓷 / 笺纸 / 刊物 / 深靛 / 玄石 / 松烟，支持右下角调色盘悬停预览、一键明暗切换与跟随系统深浅色。</p><div><small>Ctrl/⌘+Shift+D</small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="在线更新 + 手动兜底" id="task-update" data-card="update"><h3><a href="#task-update">在线更新 + 手动兜底</a></h3><p>点击底部版本号或按 Ctrl+K / Ctrl+Shift+P 搜「检查更新」随时核验；自动更新失效时无缝切换至手动下载安装。</p><div><small></small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><div class="extra"><article data-search="" data-search-alias="外部修改与自动刷新" id="task-refresh"><h3><a href="#task-refresh">外部修改与自动刷新</a></h3><div><small></small><a href="#2-找到文件整理长文章">展开完整章节</a></div></article><article data-search="" data-search-alias="PicGo / PicList 图床" id="task-picgo"><h3><a href="#task-picgo">PicGo / PicList 图床</a></h3><div><small></small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="草稿、保存与备份" id="task-backup"><h3><a href="#task-backup">草稿、保存与备份</a></h3><div><small></small><a href="#7-写错了怎么恢复换电脑怎么备份">展开完整章节</a></div></article><article data-search="" data-search-alias="大文件保护" id="task-large"><h3><a href="#task-large">大文件保护</a></h3><div><small></small><a href="#8-常见问题">展开完整章节</a></div></article><article data-search="" data-search-alias="双击打开与退出" id="task-startup"><h3><a href="#task-startup">双击打开与退出</a></h3><div><small></small><a href="#6-把编辑器调成自己喜欢的样子">展开完整章节</a></div></article><article data-search="" data-search-alias="本地隐私与联网" id="task-privacy"><h3><a href="#task-privacy">本地隐私与联网</a></h3><div><small></small><a href="#8-常见问题">展开完整章节</a></div></article></div></section></div>
+<section id="lesson" class="pane" hidden="" tabindex="-1"><div><h2 id="lesson-title"></h2><p id="description"></p><div id="related"></div><a href="#online">↑ 换一个功能</a></div><div id="practice"></div></section>
+<div id="samples" hidden="">
+<div id="math-example"><p>直角边分别是 <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>a</mi></mrow><annotation encoding="application/x-tex">a</annotation></semantics></math></span> 和 <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>b</mi></mrow><annotation encoding="application/x-tex">b</annotation></semantics></math></span>，斜边长 <span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>c</mi></mrow><annotation encoding="application/x-tex">c</annotation></semantics></math></span>。</p><span class="katex"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>c</mi><mo>=</mo><msqrt><mrow><msup><mi>a</mi><mn>2</mn></msup><mo>+</mo><msup><mi>b</mi><mn>2</mn></msup></mrow></msqrt></mrow><annotation encoding="application/x-tex">c=\sqrt{a^2+b^2}</annotation></semantics></math></span></div>
+<div id="book"><section><h3>山中来信</h3><p>亲爱的朋友，今天我从山脚出发，想把沿路的声音写给你。</p><p>风走过松林的时候，整座山都在回信。</p></section><section><h3>石桥边</h3><p>溪水漫过一小块青石。我在桥头坐了一会儿，把这一天记在纸上。</p></section><section><h3>今天的手记</h3><p>往东走三百米，再往北走四百米。回望出发的地方，直线距离恰好是五百米。</p><p>天色暗了。等下次山花开的时候，一起走这段路吧。</p></section>
+<small>Blue Editor 桌面版 v1.14.0 预制样书 · 正文节选</small><details><summary>EPUBCheck 5.2.1 · 无错误和警告</summary>7923 字节 · SHA-256 <code>7166e08044933bb84af37ef38836e16e99fc420c10a3b1f8881fb73cb0c9999b</code><p>在 Vitest 的 jsdom 环境中调用 Blue Editor 桌面版 src/services/epub.ts 的 exportEpubBytes，直接保存返回字节，未通过桌面界面保存。</p></details></div>
+</div>
+<details class="volume"><summary id="desktop">桌面实景图解</summary><div class="grid"><article data-search id="demo-review"><h3>AI 稿件审阅与批注</h3>
+<img data-src="./assets/review.webp" width="900" height="540" loading="lazy" decoding="async" alt="AI 稿件审阅与批注操作示意"><noscript><a href="./assets/review.webp">查看原图</a></noscript><p>在右侧批注栏核对意见，点「查看改动」跳到原句。用上方的「上一处」「下一处」逐处检查，再标为已阅。</p>
+<a href="#task-review">在线试一试</a></article>
+<article data-search id="demo-multi-card"><h3>多页 3:4 图文卡片</h3>
+<img data-src="./assets/multi-card.webp" width="900" height="540" loading="lazy" decoding="async" alt="多页 3:4 图文卡片操作示意"><noscript><a href="./assets/multi-card.webp">查看原图</a></noscript><p>在「金句卡」中选「多页图文」，选分页方式和封面。点页码逐张检查，再保存当前页或批量导出。</p>
+<a href="#task-multiCard">在线试一试</a></article>
+<article data-search id="demo-picgo"><h3>本机图床自动上传</h3>
+<img data-src="./assets/picgo.webp" width="960" height="497" loading="lazy" decoding="async" alt="本机图床自动上传操作示意"><noscript><a href="./assets/picgo.webp">查看原图</a></noscript><p>先启动 PicGo 或 PicList，在设置 → 写作与文件 → 图片保存中测试连接。连接成功只表示本机服务有响应。</p>
+<a href="#faq-17">看步骤</a></article>
+<article data-search id="demo-refresh"><h3>文件变动后自动刷新</h3>
+<img data-src="./assets/refresh.webp" width="960" height="612" loading="lazy" decoding="async" alt="文件变动后自动刷新操作示意"><noscript><a href="./assets/refresh.webp">查看原图</a></noscript><p>目录新增文件会自动显示。外部修改文稿时，已保存的文稿会自动刷新，有未保存的修改则暂停自动保存，先比较两份稿件。</p>
+<a href="#faq-16">看步骤</a> <a href="#2-找到文件整理长文章">查看文件目录</a></article>
+<article data-search id="demo-history"><h3>找回旧稿</h3>
+<img data-src="./assets/history.webp" width="960" height="698" loading="lazy" decoding="async" alt="找回旧稿操作示意"><noscript><a href="./assets/history.webp">查看原图</a></noscript><p>在底栏打开时光机，选一个快照。对照「− 旧稿」与「＋ 当前稿」，确认后恢复。</p>
+<a href="#7-写错了怎么恢复换电脑怎么备份">看步骤</a></article>
+<article data-search id="demo-pdf"><h3>保存 A4 PDF</h3>
+<img data-src="./assets/pdf.webp" width="960" height="1358" loading="lazy" decoding="async" alt="保存 A4 PDF操作示意"><noscript><a href="./assets/pdf.webp">查看原图</a></noscript><p>Windows 导出不带页眉页脚。macOS 在系统打印面板取消页眉页脚，再选 PDF → 存储为 PDF。</p>
+<a href="#faq-10">看步骤</a></article>
+<article data-search id="demo-long-image"><h3>保存整篇长图</h3>
+<img data-src="./assets/long-image.webp" width="960" height="698" loading="lazy" decoding="async" alt="保存整篇长图操作示意"><noscript><a href="./assets/long-image.webp">查看原图</a></noscript><p>选桌面版或手机版宽度，预览后保存 PNG。整篇长图过高时会降低倍数，金句卡固定为 2×。</p>
+<a href="#faq-8">看步骤</a></article></div></details>
+<details class="volume" open><summary id="shortcuts">快捷键速查</summary>
+<div id="filters" hidden><fieldset><legend>系统</legend><label><input name="platform" type="radio" value="windows">Windows</label> <label><input name="platform" type="radio" value="mac">macOS</label></fieldset>
+<label>分类 <select id="category"><option value="">全部</option><option value="write">写作与编辑</option><option value="focus">专注与排版</option><option value="publish">发布与导出</option><option value="efficiency">效率、文件与自定义</option></select></label></div>
+<div class="scroll" tabindex="0" role="region" aria-label="快捷键表格"><table><caption>按操作查快捷键</caption><thead><tr><th scope="col">操作与生效位置</th><th scope="col" data-platform="windows">Windows</th><th scope="col" data-platform="mac">macOS</th></tr></thead><tbody><tr id="key-slash" data-search data-group="write"><th scope="row">斜杠插入块 <small>正文空行</small></th><td data-platform="windows"><kbd>/</kbd></td><td data-platform="mac"><kbd>/</kbd></td></tr>
+<tr id="key-heading" data-search data-group="write"><th scope="row">标题级别修改 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Alt+1～6</kbd></td><td data-platform="mac"><kbd>⌘+Option+1～6</kbd></td></tr>
+<tr id="key-source" data-search data-group="write"><th scope="row">源码视图 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+/</kbd></td><td data-platform="mac"><kbd>⌘+/</kbd></td></tr>
+<tr id="key-split" data-search data-group="write"><th scope="row">左右分屏对照 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+\</kbd></td><td data-platform="mac"><kbd>⌘+\</kbd></td></tr>
+<tr id="key-find" data-search data-group="write"><th scope="row">页内查找替换 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+F</kbd></td><td data-platform="mac"><kbd>⌘+F</kbd></td></tr>
+<tr id="key-immersive" data-search data-group="focus"><th scope="row">沉浸模式 <small>全局</small></th><td data-platform="windows"><kbd>F11</kbd></td><td data-platform="mac"><kbd>F11</kbd></td></tr>
+<tr id="key-outline" data-search data-group="focus"><th scope="row">大纲目录 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+J</kbd></td><td data-platform="mac"><kbd>⌘+J</kbd></td></tr>
+<tr id="key-zoom" data-search data-group="focus"><th scope="row">自由缩放字号 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+滚轮</kbd></td><td data-platform="mac"><kbd>⌘+滚轮</kbd></td></tr>
+<tr id="key-cnFix" data-search data-group="focus"><th scope="row">中文排版管家 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Shift+T</kbd></td><td data-platform="mac"><kbd>⌘+Shift+T</kbd></td></tr>
+<tr id="key-sidebar" data-search data-group="focus"><th scope="row">切换左栏 <small>富文本正文外</small></th><td data-platform="windows"><kbd>Ctrl+B</kbd></td><td data-platform="mac"><kbd>⌘+B</kbd></td></tr>
+<tr id="key-wechat" data-search data-group="publish"><th scope="row">发布 / 导出 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+Shift+C</kbd></td><td data-platform="mac"><kbd>⌘+Shift+C</kbd></td></tr>
+<tr id="key-print" data-search data-group="publish"><th scope="row">打印当前文档 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+P</kbd></td><td data-platform="mac"><kbd>⌘+P</kbd></td></tr>
+<tr id="key-copy" data-search data-group="publish"><th scope="row">复制 Markdown 源码 <small>源码模式</small></th><td data-platform="windows"><kbd>Ctrl+Alt+C</kbd></td><td data-platform="mac"><kbd>⌘+Option+C</kbd></td></tr>
+<tr id="key-settings" data-search data-group="efficiency"><th scope="row">设置中心 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+,</kbd></td><td data-platform="mac"><kbd>⌘+,</kbd></td></tr>
+<tr id="key-reset" data-search data-group="efficiency"><th scope="row">CSS 急救重置 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+Alt+Shift+0</kbd></td><td data-platform="mac"><kbd>⌘+Option+Shift+0</kbd></td></tr>
+<tr id="key-newTab" data-search data-group="efficiency"><th scope="row">新建标签页 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+N</kbd></td><td data-platform="mac"><kbd>⌘+N</kbd></td></tr>
+<tr id="key-search" data-search data-group="efficiency"><th scope="row">搜索整个文件夹 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+Shift+F</kbd></td><td data-platform="mac"><kbd>⌘+Shift+F</kbd></td></tr>
+<tr id="key-command" data-search data-group="efficiency"><th scope="row">万能命令面板 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+K</kbd> / <kbd>Ctrl+Shift+P</kbd></td><td data-platform="mac"><kbd>⌘+K</kbd> / <kbd>⌘+Shift+P</kbd></td></tr>
+<tr id="key-themes" data-search data-group="efficiency"><th scope="row">切换浅色和深色模式 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+Shift+D</kbd></td><td data-platform="mac"><kbd>⌘+Shift+D</kbd></td></tr>
+<tr id="key-bold" data-search data-group="write"><th scope="row">加粗 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+B</kbd></td><td data-platform="mac"><kbd>⌘+B</kbd></td></tr>
+<tr id="key-strike" data-search data-group="write"><th scope="row">删除线 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Shift+S</kbd></td><td data-platform="mac"><kbd>⌘+Shift+S</kbd></td></tr>
+<tr id="key-saveAs" data-search data-group="efficiency"><th scope="row">另存为 <small>正文外或源码模式</small></th><td data-platform="windows"><kbd>Ctrl+Shift+S</kbd></td><td data-platform="mac"><kbd>⌘+Shift+S</kbd></td></tr>
+<tr id="key-code" data-search data-group="write"><th scope="row">代码块 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Alt+C</kbd></td><td data-platform="mac"><kbd>⌘+Option+C</kbd></td></tr>
+<tr id="key-ordered" data-search data-group="write"><th scope="row">有序列表 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Shift+7</kbd></td><td data-platform="mac"><kbd>⌘+Shift+7</kbd></td></tr>
+<tr id="key-bullet" data-search data-group="write"><th scope="row">无序列表 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Shift+8</kbd></td><td data-platform="mac"><kbd>⌘+Shift+8</kbd></td></tr>
+<tr id="key-tasks" data-search data-group="write"><th scope="row">任务清单 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Shift+9</kbd></td><td data-platform="mac"><kbd>⌘+Shift+9</kbd></td></tr>
+<tr id="key-block" data-search data-group="write"><th scope="row">引用块 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Shift+B</kbd></td><td data-platform="mac"><kbd>⌘+Shift+B</kbd></td></tr>
+<tr id="key-paragraph" data-search data-group="write"><th scope="row">转为正文段落 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Alt+0</kbd></td><td data-platform="mac"><kbd>⌘+Option+0</kbd></td></tr>
+<tr id="key-back" data-search data-group="write"><th scope="row">降低标题级别 <small>标题开头</small></th><td data-platform="windows"><kbd>Backspace</kbd></td><td data-platform="mac"><kbd>Backspace</kbd></td></tr>
+<tr id="key-paste" data-search data-group="write"><th scope="row">粘贴 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+V</kbd></td><td data-platform="mac"><kbd>⌘+V</kbd></td></tr>
+<tr id="key-pastePlain" data-search data-group="write"><th scope="row">粘贴为纯文本 <small>富文本正文</small></th><td data-platform="windows"><kbd>Ctrl+Shift+V</kbd></td><td data-platform="mac"><kbd>⌘+Shift+V</kbd></td></tr>
+<tr id="key-undo" data-search data-group="write"><th scope="row">撤销 <small>编辑区</small></th><td data-platform="windows"><kbd>Ctrl+Z</kbd></td><td data-platform="mac"><kbd>⌘+Z</kbd></td></tr>
+<tr id="key-open" data-search data-group="efficiency"><th scope="row">打开文件 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+O</kbd></td><td data-platform="mac"><kbd>⌘+O</kbd></td></tr>
+<tr id="key-save" data-search data-group="efficiency"><th scope="row">保存 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+S</kbd></td><td data-platform="mac"><kbd>⌘+S</kbd></td></tr>
+<tr id="key-close" data-search data-group="efficiency"><th scope="row">关闭标签页 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+W</kbd></td><td data-platform="mac"><kbd>⌘+W</kbd></td></tr>
+<tr id="key-help" data-search data-group="efficiency"><th scope="row">使用帮助 <small>全局</small></th><td data-platform="windows"><kbd>F1</kbd></td><td data-platform="mac"><kbd>F1</kbd></td></tr>
+<tr id="key-larger" data-search data-group="focus"><th scope="row">放大字号 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+=</kbd></td><td data-platform="mac"><kbd>⌘+=</kbd></td></tr>
+<tr id="key-smaller" data-search data-group="focus"><th scope="row">缩小字号 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+-</kbd></td><td data-platform="mac"><kbd>⌘+-</kbd></td></tr>
+<tr id="key-normal" data-search data-group="focus"><th scope="row">恢复默认字号 <small>全局</small></th><td data-platform="windows"><kbd>Ctrl+0</kbd></td><td data-platform="mac"><kbd>⌘+0</kbd></td></tr>
+<tr id="key-rename" data-search data-group="efficiency"><th scope="row">重命名 <small>文件树</small></th><td data-platform="windows"><kbd>F2</kbd></td><td data-platform="mac"><kbd>F2</kbd></td></tr>
+<tr id="key-deleteFile" data-search data-group="efficiency"><th scope="row">删除 <small>文件树</small></th><td data-platform="windows"><kbd>Delete</kbd></td><td data-platform="mac"><kbd>Delete</kbd></td></tr>
+<tr id="key-escape" data-search data-group="focus"><th scope="row">关闭目录 <small>大纲目录</small></th><td data-platform="windows"><kbd>Esc</kbd></td><td data-platform="mac"><kbd>Esc</kbd></td></tr>
+<tr id="key-enter" data-search data-group="focus"><th scope="row">跳转 <small>大纲目录</small></th><td data-platform="windows"><kbd>Enter</kbd></td><td data-platform="mac"><kbd>Enter</kbd></td></tr>
+<tr id="key-up" data-search data-group="focus"><th scope="row">上一项 <small>大纲目录</small></th><td data-platform="windows"><kbd>↑</kbd></td><td data-platform="mac"><kbd>↑</kbd></td></tr>
+<tr id="key-down" data-search data-group="focus"><th scope="row">下一项 <small>大纲目录</small></th><td data-platform="windows"><kbd>↓</kbd></td><td data-platform="mac"><kbd>↓</kbd></td></tr></tbody></table></div></details>
+<details class="volume" open><summary>完整手册 · v1.15.2</summary><section id="manual" tabindex="-1"><p data-search="" id="part-1">Blue Editor 是一款装在本机的所见即所得 Markdown 写作工具：写完能复制到公众号、知乎，也能导出长图、Word、EPUB 电子书、HTML 和 PDF。多平台复制和 Word、PDF、HTML 导出使用独立排版，发布前请看预览。EPUB 电子书可以离线阅读，排版会跟随阅读器的字体、字号和配色设置。</p>
+<p data-search="" id="part-2">怎么读这份手册？</p>
+<ul>
+<li data-search="" id="part-3">第一次用，从<a href="#1-第一次打开写完并保存一篇文章">第 1 章</a>开始，几分钟就能写完第一篇。</li>
+<li data-search="" id="part-4">想快点把文章发出去，直接跳到<a href="#5-把文章发出去或者导出成文件">第 5 章</a>。</li>
+<li data-search="" id="part-5">遇到问题或报错，直接看<a href="#8-常见问题">第 8 章 常见问题</a>。</li>
+</ul>
+<h2 id="1-第一次打开写完并保存一篇文章" data-search tabindex="-1">1. 第一次打开，写完并保存一篇文章</h2>
+<p data-search="" id="part-6">这一章带你从新建到第一次保存，把一篇文章完整写下来。</p>
+<ol>
+<li data-search="" id="part-7">新建：点标签栏右侧的「+」，或按 <code>Ctrl+N</code>（macOS 为 <code>⌘+N</code>），会出现一篇「未命名.md」。</li>
+<li data-search="" id="part-8">写标题和正文：第一行写文章标题。想让它成为真正的一级标题，在空行输入 <code>/h1</code>，按回车确认，再输入标题；也可以按 <code>Ctrl+Alt+1</code>（macOS 为 <code>⌘+Option+1</code>）。回车换行继续写正文。</li>
+<li data-search="" id="part-9">第一次保存与插图：先按 <code>Ctrl+S</code>（macOS 为 <code>⌘+S</code>）保存 <code>.md</code> 文件，选好位置和文件名；再把截图复制后粘贴到正文，最后再保存一次。图片会直接进入同目录的默认 <code>.assets</code> 文件夹，不会内嵌在文章里把 <code>.md</code> 撑大、迅速达到大文件限制。</li>
+<li data-search="" id="part-10">自动保存：已保存过的文件停笔 2 秒自动保存，不用每次手动保存。还没起名的「未命名.md」没有固定位置，自动保存不会替你建文件，只留一份草稿，第一次一定要手动保存。如果别的软件同时改了这份文件，Blue Editor 会先核对磁盘内容：内容没变就安静跳过；有未保存改动时会弹出对比框并暂停这份文档的自动保存，等您决定保留哪一版，不会替您直接覆盖。文件从 2 MB（2,000,000 字节）起按大文档处理：不做全文对比，原稿本身已经是大文件时也会暂停时光机历史备份，只会提示保留当前稿；超过 10 MB 时只提示保留原稿，不会载入磁盘版本。</li>
+</ol>
+<p data-search="" id="part-11">想快速上手，按 <code>F1</code> 打开「功能说明与快捷键速查」，分写作与编辑、专注与排版、发布与导出、效率与更新四类，可搜关键词或点「试一下」直达。按 <code>Ctrl+K</code>（macOS <code>⌘+K</code>）或 <code>Ctrl+Shift+P</code>（macOS <code>⌘+Shift+P</code>）打开命令面板，输入命令名、文件名、标题或皮肤名，回车执行。</p>
+<p data-search="" id="part-12">在 macOS 上，屏幕顶部的系统菜单栏也提供「文件 / 编辑 / 视图 / 窗口 / 帮助」等常用入口：新建标签、打开文件或文件夹、保存、打印、查找、切换源码模式和分屏、打开帮助与快捷键都能直接点。菜单快捷键避开了正文编辑里已有快捷键的冲突，用中文输入法组词或编辑公式时也不会被菜单命令打断。</p>
+<h2 id="2-找到文件整理长文章" data-search tabindex="-1">2. 找到文件，整理长文章</h2>
+<p data-search="" id="part-13">这一章讲怎么在本地找文件、切换文件，以及长文章怎么快速跳到要改的地方。</p>
+<ol>
+<li data-search="" id="part-14">打开文件夹：点左侧栏顶部的文件夹图标，选一个目录，或把文件夹拖进窗口。左侧「文件」页会列出里面的文档；右键文件可新建、重命名、删除或在系统文件夹里显示。</li>
+<li data-search="" id="part-15">打开文件：点「文件」页的「打开」按钮，按 <code>Ctrl+O</code>（macOS <code>⌘+O</code>），或把 <code>.md</code> 文件拖进窗口。文档会留在顶栏标签页里，点一下切换；标签上的小圆点表示有未保存的改动。</li>
+<li data-search="" id="part-16">外部文件和目录树自动刷新：用别的软件在同一个文件夹里新增、删除、改名文档或子文件夹，或者改了当前打开的文档，Blue Editor 会自动跟上。平时主要盯着您正在浏览的根目录和展开的前两层目录，展开得更深或窗口切到别的程序一段时间后，切回 Blue Editor 时会再核对一遍（也会检查当前文档）。文件内容没变时不会动您的正文、光标、选区和滚动位置，列表也不会闪一下；正在新建、重命名、打开右键菜单、输入法正在组词或有弹窗时，更新会先等您忙完再悄悄补上，不会冲掉您正在敲的名字。外部修改已经落到当前文档时：如果文档没有未保存的改动，会先在时光机备份旧正文，再自动换成磁盘上的新版本（原稿已属大文件时暂停历史备份）；如果文档有没保存的改动，只会弹出「外部变更对比」让您看一眼红色（磁盘版本）和绿色（当前内容），点「保留当前修改」、按 Esc 或点外面都不会改您的稿子，同时会先暂停这份文档的自动保存，避免把外部内容覆盖掉。从 2 MB（2,000,000 字节）起的大文档不做全文对比，只保留顶部横幅和提示，点「加载磁盘版本」仍会核对指纹；超过 10 MB 时不载入磁盘版本，只提示保留当前稿。同一份外部版本只会自动问您一次，磁盘又出现更新的版本才会再问；想重新查看可以随时点顶部横幅里的「对比差异」。如果文件被别的软件删掉或改名，只会在顶部提示，不会把您的稿子当成未保存改动，也不会在后台偷偷把别的标签页切过去。</li>
+<li data-search="" id="part-17">搜索：侧栏切到「搜索」，或按 <code>Ctrl+Shift+F</code>（macOS <code>⌘+Shift+F</code>），输入关键词后按回车，点结果即可跳转。</li>
+<li data-search="" id="part-18">大纲：侧栏切到「大纲」，或按 <code>Ctrl+J</code>（macOS <code>⌘+J</code>）打开大纲浮层，点标题跳转，方向键选择，回车跳转，Esc 关闭，跳转后目标标题会短暂高亮。点「大纲」页右上角的「停靠右侧」图标，大纲就会移到正文右边，左边可以同时浏览文件或搜索。点右栏顶端的「收回左侧」图标就能移回来。也可以在命令面板搜「大纲停靠到右侧」或「大纲收回左侧」。分屏或窗口太窄时，大纲会暂时留在左侧，条件恢复后自动回到右侧，设置不会被改动；沉浸模式下会暂时隐藏两侧栏，按 <code>Ctrl+J</code>（macOS 为 <code>⌘+J</code>）可临时查看目录。</li>
+<li data-search="" id="part-19">分屏：按 <code>Ctrl+\</code>（macOS <code>⌘+\</code>）左右分屏，所见即所得配源码，源码模式配阅读预览。底部「同步滚动」默认开启，两边一起滚动；拖动中间分界线可在 28%～72% 间调宽，双击恢复等宽。在右侧选中源码时，点复制或生成金句卡只处理右侧选中的内容，不会读错成左侧正文的选区。右侧预览里的代码块与待办清单和编辑器使用同一套语法高亮与勾选样式；大文档里代码块特别多时，超出单次上色上限的代码块会先保持纯文本，避免卡顿。</li>
+</ol>
+<p data-search="" id="part-20">单独打开文件时不会加载父目录。大纲能停在右边时，左边仍可看文件或搜索。大纲在左边且当前是文件页时，会临时切到大纲。原来收起的左栏不会自动展开。想看同目录文件，点侧栏「文件」→「打开当前文件所在文件夹」，该目录就会成为工作区。</p>
+<h2 id="3-标题图片表格怎么排" data-search tabindex="-1">3. 标题、图片、表格怎么排</h2>
+<p data-search="" id="part-21">常用排版大多不用背 Markdown 语法：斜杠菜单、选中浮条、表格悬浮条和几个快捷键就能搞定。</p>
+<ul>
+<li data-search="" id="part-22">斜杠菜单：在空行输入 <code>/</code>，弹出 14 种内容块：<code>/h1</code>～<code>/h6</code> 六级标题、代码块、<code>/mermaid</code> 流程图、表格、提示框、任务清单、引用、公式块和分割线，支持中文、英文或拼音筛选，方向键选择，回车确认，Esc 关闭。</li>
+<li data-search="" id="part-23">选中文字：选中一段话会浮出小工具条，可加粗、斜体、删除线、行内代码、引用块、插入或编辑链接，也能生成金句卡。常用快捷键：<code>Ctrl+B</code> 加粗、<code>Ctrl+I</code> 斜体、<code>Ctrl+Shift+B</code> 切换引用块（macOS 把 <code>Ctrl</code> 换成 <code>⌘</code>，下同）；光标在富文本正文之外时，<code>Ctrl/⌘+B</code> 只切换左栏显隐。</li>
+<li data-search="" id="part-24">列表与删除线：<code>Ctrl+Shift+7</code> 切换有序列表，<code>Ctrl+Shift+8</code> 切换无序列表，<code>Ctrl+Shift+9</code> 切换任务清单；<code>Ctrl+Shift+S</code> 在正文里是切换删除线，光标不在正文里或切到源码模式后，同一个快捷键是「另存为」。macOS 用 <code>⌘+Shift+7</code> / <code>⌘+Shift+8</code> / <code>⌘+Shift+9</code> / <code>⌘+Shift+S</code>。</li>
+<li data-search="" id="part-25">标题：按 <code>Ctrl+Alt+1～6</code>（macOS 为 <code>⌘+Option+1～6</code>）把当前段落设为对应级别，按 <code>Ctrl+Alt+0</code>（macOS 为 <code>⌘+Option+0</code>）转为普通正文段落。光标在标题最开头按 <code>Backspace</code>，会按 H6→H5→…→H1→正文逐级退回，而不是并进上一段；每退一级单独记一步撤销。光标在中间时，退格照常删字。</li>
+<li data-search="" id="part-26">表格：输入 <code>/table</code> 插入 3×3 表格。点进单元格，上方会出现悬浮条，可加上下行、加左右列、删行、删列；点「删表」需再点一次确认。</li>
+<li data-search="" id="part-27">粘贴与图片：从 AI 对话框的复制按钮、记事本、终端或代码编辑器复制 Markdown 贴进正文，会自动排成标题、加粗、行内代码、列表、任务清单、表格、公式、引用和代码块；在代码块、行内代码里，或按 <code>Ctrl/⌘+Shift+V</code> 贴纯文本时保持原样，从网页复制的富文本和单条网址粘贴不受影响。截图复制后直接粘贴到正文，也可以直接从文件夹把图片拖进窗口插入正文。超过 180 KiB 的普通图片会在本地保存和上传前尝试压缩成 WebP（最宽 1920 像素），压缩后更大或转换失败就保留原图；小图和 GIF、SVG 保持原样。点中图片后拖右下角小手柄可调宽到 80～760 像素。已保存的文档，图片放在同目录的 <code>文档名.assets</code> 文件夹；未命名文档里粘贴仅允许内嵌 PNG、JPEG、GIF、WebP，首次保存后这些图片不会自动搬进 <code>.assets</code> 文件夹。</li>
+<li data-search="" id="part-28">徽章横排与居中：同一段里连续放两张或更多小图（纯 Markdown 图片语法，中间只隔一个换行也算），会自动排成一行；想居中，用 <code>&lt;div align=&quot;center&quot;&gt;</code> 和 <code>&lt;/div&gt;</code> 包起来即可。横排行里的小图默认限高 28 像素并保持原始比例，标准小徽章不会被放大；正文里的大图仍独占一行。</li>
+<li data-search="" id="part-29">数学公式：行内写 <code>$...$</code>，独立公式写 <code>$$...$$</code>，也支持 <code>\(...\)</code> 和 <code>\[...\]</code>。点击公式可原地修改，<code>Ctrl+Enter</code>（macOS <code>⌘+Enter</code>）保存，Esc 取消。</li>
+<li data-search="" id="part-30">提示框：输入 <code>/callout</code> 插入提示框，点左上角标题，会在「说明 / 提示 / 注意 / 重点 / 警示」五种类型间切换；也可以在排版正文里直接手打 <code>&gt; [!NOTE]</code>、<code>&gt; [!TIP]</code>、<code>&gt; [!WARNING]</code>、<code>&gt; [!IMPORTANT]</code> 或 <code>&gt; [!CAUTION]</code>，敲空格或回车就会转成对应提示框。</li>
+<li data-search="" id="part-31">HTML 块：直接写 HTML（如 <code>&lt;details&gt;</code> 折叠块或居中用的 <code>&lt;div align=&quot;center&quot;&gt;</code>），编辑器会按安全规则预览。鼠标移上去点「HTML」可改源码，改完点「完成」，不想改点「取消」。</li>
+</ul>
+<h3 id="ai-稿件审阅与批注" data-search data-search-alias="AI 审稿 AI 稿件审阅批注 Agent 只读审阅 词级差异" tabindex="-1">AI 稿件审阅与批注</h3>
+<p data-search="" id="review-1">让外部 Agent 改稿时，可以先在 Blue Editor 里把意见写在原句旁边。审稿和对照都在本机完成，不需要接入大模型。批注和对照用的原稿单独保存在本机，不会夹进 Markdown、发布内容或导出的文件。</p>
+<ol>
+<li data-search="" id="review-2"><strong>先保存，再锁定。</strong> 按 <code>Ctrl+S</code>（macOS <code>⌘+S</code>）保存当前稿，点顶栏小锁「只读审阅」。正文和源码都会锁定。小锁只防止你在编辑器里误改，其他工具仍能修改这个文件。再点一次小锁就能恢复编辑。</li>
+<li data-search="" id="review-3"><strong>选中原句。</strong> 在排版正文里拖选文字，点「写批注」，或按 <code>Ctrl+Alt+M</code>（macOS <code>⌘+Option+M</code>）。比如选中「成效显著」，写下「请补上试用人数和统计时间」。点「保存批注」或按 <code>Ctrl+Enter</code>（macOS <code>⌘+Enter</code>）。只想摘一句话时点「复制原文」。</li>
+<li data-search="" id="review-4"><strong>整理意见。</strong> 在「大纲」旁切到「批注」，也可以在命令面板里搜「打开批注栏」。点一条批注可回到原句，旁边的按钮能编辑或删除这条意见。</li>
+<li data-search="" id="review-5"><strong>交给 Agent。</strong> 点「复制 N 条修改意见给 AI」，清单会复制到剪贴板，同时打开预览。开头写明文件在工作区里的相对路径，单独打开文件或文件在工作区外时只写文件名。每条都附有所属标题、原文摘录和修改要求。确认后粘贴到你用的 Agent 里，让它修改同一份文件。Blue Editor 不会自动发送。</li>
+<li data-search="" id="review-6"><strong>核对本轮差异。</strong> 成功复制意见时，编辑器会记下这份原稿。外部改稿并保存后，回到 Blue Editor，点上方的「查看本轮差异」，用「上一处」「下一处」逐处核对。中文能看到增删了哪些字，英文能对照到词。批注下的「原文已更新 · 查看改动」也能带你跳到对应位置。</li>
+<li data-search="" id="review-7"><strong>开始下一轮。</strong> 「仅看终稿」只隐藏差异标记，随时能再看。确认改好后点「标为已阅」，后续改动就跟这份稿子比。批注仍然保留，下一次复制前，记得删掉已经解决的意见。</li>
+</ol>
+<h2 id="4-插入流程图放大查看和导出" data-search tabindex="-1">4. 插入流程图，放大查看和导出</h2>
+<p data-search="" id="part-32">用 Mermaid 可在正文里画流程图、时序图等 9 种图，画完还能放大看、导出成单张图片。</p>
+<ul>
+<li data-search="" id="part-33">插入：空行输入 <code>/mermaid</code>，或在命令面板搜「插入 Mermaid 流程图」，或手写一个 <code>```mermaid</code> 代码块。内置支持流程图、时序图、状态图、类图、ER 图、甘特图、思维导图、Git 分支图和饼图 9 种。</li>
+<li data-search="" id="part-34">示例：空行输入 <code>/mermaid</code> 插入代码块，把下面内容粘进去即可；源码里手写代码块时，把开头的 <code>text</code> 改成 <code>mermaid</code>（本页防止示例被直接画成图、看不到源码，才写成 <code>text</code>）：</li>
+</ul>
+<pre tabindex="0" aria-label="代码示例" id="part-35" data-search><code>flowchart LR
+  A[写初稿] --&gt; B{读着顺吗？}
+  B --&gt;|顺| C[发布]
+  B --&gt;|再改改| A
+</code></pre>
+<ul>
+<li data-search="" id="part-36">改图：点一下图表会展开源码，改完把光标移开（或点右上角「完成」）就自动收起变回图。</li>
+<li data-search="" id="part-37">编辑页工具栏：图表上方有适宽、缩小、放大和百分比；按住 <code>Ctrl</code>（macOS <code>⌘</code>）滚轮只缩放图表，不会改正文字号；放大后可拖动平移。旁边还有「查看大图」「导出 PNG」，右侧是复制和编辑按钮。</li>
+<li data-search="" id="part-38">大图预览：点「查看大图」会弹出大图预览弹窗，可点按钮或 <code>Ctrl/⌘+滚轮</code> 缩放、拖拽平移，双击在适宽和 100% 间切换；右上角可导出带当前主题底色的 SVG 或 PNG，深色皮肤也看得清。分屏时把鼠标移到图表上，右上角会出现「查看大图」。</li>
+</ul>
+<h2 id="5-把文章发出去或者导出成文件" data-search tabindex="-1">5. 把文章发出去，或者导出成文件</h2>
+<p data-search="" id="part-39">写完要发出去，先想清楚用途：贴到平台，选多平台复制；发小红书或朋友圈，用金句卡；发给别人或存档，就导出成文件。入口在顶栏「发布 / 导出」按钮，也可按 <code>Ctrl+Shift+C</code>（macOS <code>⌘+Shift+C</code>）或从命令面板打开。</p>
+<ul>
+<li data-search="" id="part-40"><strong>多平台复制</strong>：选目标平台（微信公众号、知乎专栏、掘金 / CSDN），再选排版主题（极简蓝调、素雅黑灰、极客青墨），可切换「桌面」「手机」预览，点「一键复制正文」后去平台粘贴。旁边「整理中文排版」可顺手修正中英文空格和标点。正文里有外链图片时，预览上方会提示核对平台草稿，复制成功的提示里也会带上外链图片张数。
+<ul>
+<li data-search="" id="part-41">公众号要特别注意：本地文件和内嵌截图会变成占位文字「[本地图片，请在后台重新上传]」；普通 HTTP/HTTPS 网络图片会保留；http/https 外链会被去掉，正文留上标 [1]、[2]，文末汇总成「参考资料」脚注，相对链接只留文字。图片本身套着链接（特别是相对链接）时可能整张消失且不留脚注，建议先取消链接，再看公众号预览。</li>
+<li data-search="" id="part-42">知乎专栏和掘金 / CSDN 会保留原链接，不生成脚注。</li>
+</ul>
+</li>
+<li data-search="" id="part-43"><strong>金句卡</strong>：选中一段话再打开发布台，切到「金句卡」，文案默认取选中文字或正文第一句较长的话，署名默认用文件名。你可以修改文案和署名，切换 6 套皮肤看看各自的浅底纹。日期就在署名旁，署名太长时底纹会变淡，放不下的文字会用省略号代替。确认效果后，点「复制高清卡片图」或「保存 PNG」。</li>
+<li data-search="" id="part-44"><strong>导出图片（长图）</strong>：仅桌面端（Windows 和 macOS）可用。选「桌面版」或「手机版」宽度，按当前皮肤配色生成整篇长图，可「复制图片」或「保存 PNG」。文章特别高时会自动降倍，详见<a href="#faq-8">第 8 章第 8 问</a>。如果本次打开软件后刚把图片上传到本机图床，面板里会多出当次选择：「本次会话刚上传的 N 张图片：使用上传前的本地图片」或「仅用外链」。有可用的本地副本时需要先明确选择一种图片方式，选定后才会按所选方式生成预览，切换后会重新生成；生成结果会分别说明复用了几张本地副本、最终有几张图片没能嵌入。这个选择只在本次弹窗有效，不会改全局设置。</li>
+<li data-search="" id="part-45"><strong>文档导出</strong>：
+<ul>
+<li data-search="" id="part-46">Word（<code>.docx</code>）：内置生成，不用装 Pandoc，保留标题、列表、代码块、引用、表格、图片和公式。无法转换的公式会保留 LaTeX 原文，图片读取失败会变成提示文字；保存后会明确告诉您复用了几张本地副本、有几张图片未能嵌入。</li>
+<li data-search="" id="part-47">EPUB 电子书（<code>.epub</code>）可从「文档导出」或命令面板的「导出 EPUB 电子书」保存。软件会按标题生成目录，较长的文章可自动分章。导出时会尝试联网读取外链图片，无法嵌入的图片会标明缺失，书中不保留图片外链。保存后可离线阅读，在阅读器里调整字号和配色。图表或公式转换失败时保留原文。阅读器不支持公式排版时，可点章末的「查看本章公式原文」。</li>
+<li data-search="" id="part-48"><strong>Word 和 EPUB 共用的当次图片方式</strong>：正文里有本次刚上传到本机图床的图片时，文档导出页顶部会请您在「使用上传前的本地图片」和「仅用外链」之间做一次选择，未选择前 Word 与 EPUB 按钮都暂不可用。本地原图不受跨域和断网影响，但可能没有水印、裁剪或脱敏处理，也可能保留拍摄信息；核验失败时会自动尝试外链，无网络或对方防盗链的外链图会在书里显示缺失占位。关闭弹窗或点「整理排版」后需要重新选择。这次选择不影响长图、HTML 和 PDF。</li>
+<li data-search="" id="part-49">单文件 HTML：样式、本地图片和公式字体都装进一个文件，双击就能打开；网络图片不会自动内嵌，导出后会提示有几张外链图片需要联网才能显示。</li>
+<li data-search="" id="part-50">无页眉页脚 PDF：Windows 选好位置就静默生成，白底 A4；macOS 会打开系统打印窗口，在左下角选「PDF → 存储为 PDF」，建议取消页眉页脚。正文有外链图片时，导出前会先提示有几张外链图片依赖网络（不算作缺图）。</li>
+</ul>
+</li>
+<li data-search="" id="part-51"><strong>打印</strong>：按 <code>Ctrl+P</code>（macOS <code>⌘+P</code>），或 macOS 菜单「文件 → 打印…」，会按当前排版样式和印刷配色打印，源码模式也能用。</li>
+</ul>
+<p data-search="" id="part-52">分屏预览、一稿多发复制、单文件 HTML 导出和打印共用编辑器原有的代码语法高亮（不增加安装包体积），代码块上色和待办清单的勾选样式在各处保持一致。已完成的任务只会划掉它自己的正文，不会把下面还没完成的子任务、代码块或引用块一起划掉，嵌套待办的段落顺序也不会乱。</p>
+<h3 id="多页-34-图文卡片" data-search data-search-alias="多页图文卡片 自动分页 批量导出 PNG 小红书" tabindex="-1">多页 3:4 图文卡片</h3>
+<p data-search="" id="multiCard-1">要把长文发到小红书或朋友圈，可以把全文排成一组 900 × 1200 像素的 PNG。只想分享选中的一句话，继续用单张金句卡就好。</p>
+<ol>
+<li data-search="" id="multiCard-2"><strong>打开多页图文。</strong> 点「发布 / 导出 → 金句卡 → 多页图文」。也可以按 <code>Ctrl+K</code>（macOS <code>⌘+K</code>），搜「多页图文卡片」并回车。即使打开前选了一段话，多页图文也会读取整篇文章。</li>
+<li data-search="" id="multiCard-3"><strong>选择分页方式。</strong> 「自动分页」按实际排版高度换页。「按二级标题」让每个 <code>## 标题</code> 另起一页。「按分隔线」在单独一行的 <code>---</code> 处换页，分隔线本身不印出来。后两种方式下，一节放不下也会自动续到下一张。</li>
+<li data-search="" id="multiCard-4"><strong>定封面和署名。</strong> 「首张封面」默认勾选，标题取第一个一级标题，没有时用文件名，下面摘出首段作引言。取消勾选就从正文开始。署名留空时显示 Blue Editor。选「卡片风格」可切换青瓷、笺纸、刊物、深靛、玄石和松烟，6 套皮肤各有专属矢量底纹。</li>
+<li data-search="" id="multiCard-5"><strong>逐页检查。</strong> 用左右箭头按钮或下方页码翻看。标题、正文、引用和列表可以跨页续排。看到「N 处内容请看原稿」时，先核对配图、表格、代码块和独立公式的位置。预览和导出的 PNG 逐像素一致。</li>
+<li data-search="" id="multiCard-6"><strong>带走一页或整套。</strong> 点「复制当前页」粘贴到聊天窗口，或点「保存当前页」另存一张 PNG。桌面版点「批量导出全部 N 张」后选上一级文件夹，等到提示导出完成再关闭面板。比如《山中来信》会新建 <code>山中来信-图文卡片</code>，里面是 <code>山中来信-01.png</code>、<code>山中来信-02.png</code> 等。勾选了封面，第一张就是封面。</li>
+</ol>
+<h2 id="6-把编辑器调成自己喜欢的样子" data-search tabindex="-1">6. 把编辑器调成自己喜欢的样子</h2>
+<p data-search="" id="part-53">设置中心分三个页签，改完立即生效并保存。按 <code>Ctrl+,</code>（macOS <code>⌘+,</code>）或点顶栏齿轮打开。</p>
+<ul>
+<li data-search="" id="part-54"><strong>外观与主题</strong>：皮肤与明暗里可选青瓷、笺纸、刊物、深靛、玄石、松烟 6 套；打开「跟随系统深浅色自动切换」后，可分别指定首选浅色和深色皮肤。正文排版可调字号（设置中心滑块 12～28 像素，步进 0.5，默认 15.5；在正文里也能用 <code>Ctrl+滚轮</code>、<code>Ctrl+=</code> / <code>Ctrl+-</code> 或底栏「写作偏好」的 A- / A+ 调节，范围 11～32 像素，<code>Ctrl+0</code> 恢复默认 15.5）、行距（紧凑 1.65、标准 1.82、宽松 2.0）、版心宽度（紧凑 680 像素、适中 780 像素、宽敞 1080 像素，也能在 560～1600 像素之间逐档微调，或勾选「铺满全宽」）。界面显示可选沉浸两翼「晨雾」或「书案」，以及顶栏是否显示「发布 / 导出」、底栏是否显示预计阅读时间。底栏调色盘可快速切换并悬停预览。</li>
+<li data-search="" id="part-55"><strong>写作与文件</strong>：
+<ul>
+<li data-search="" id="part-56">编辑与保存：「单回车直接换行」和「自动保存」默认开启：按一次回车就换行，停笔 2 秒自动保存，未命名文档只留草稿。</li>
+<li data-search="" id="part-57">启动与关闭：Windows 桌面可选双击 <code>.md</code> 时「在现有窗口新标签页打开」或「在新窗口打开」（macOS 不显示）；还可开启「启动时恢复上次会话」「启动时默认进入沉浸模式」「关闭最后一个标签页时直接退出应用」（默认关闭）。</li>
+<li data-search="" id="part-58">图片保存：选「按文档分开」（默认，每篇文档一个 <code>文档名.assets</code> 文件夹）或「同目录共用」（默认文件夹名 <code>assets</code>，可改）。只对新插入的图片生效，不影响已有图片。下方折叠区「本机图床自动上传（PicGo / PicList）」默认关闭；打开后，已保存文档里新粘贴，或直接拖进编辑区的图片文件，会先按原规则保存到本地并立即显示，再在后台交给本机已启动的 PicGo 或 PicList 上传，成功后把正文里的图片地址换成图床外链，本地副本继续保留。从文件夹直接把图片拖进窗口即可插入正文。端口默认 <code>36677</code>，只连接本机 <code>127.0.0.1</code>；点「测试连接」只会检查本机服务是否有响应，不会触发上传，也不会验证图床账号。输入非法端口时无法开启自动上传，必须填 1024 到 65535 之间的整数；开启和改端口都要等设置保存成功才生效；关闭会立刻停止新的上传，正在上传的图片将继续使用本地地址。未命名文档、源码模式、粘贴 HTML 和已有图片都不会上传。超过 180 KiB 的普通图片会在本地保存和上传前按现有规则先尝试转为 WebP（最宽 1920 像素），压缩失败或更大时保留原图，小图、GIF 和 SVG 保持原样。</li>
+</ul>
+</li>
+<li data-search="" id="part-59"><strong>更新与关于</strong>：可开关「启动后自动静默检查更新」，点「立即检查更新」手动检查，也能看版本。软件不会主动上传你的文章，文档、设置和主题都在本机；检查更新、加载正文里的网络图片，以及导出 Word、EPUB 或 PDF 时尝试读取网络图片都会联网。</li>
+</ul>
+<p data-search="" id="part-60">高级外观在「外观与主题」最下方，展开后可导入 <code>.css</code> 主题、新建示例模板、打开主题目录，或在「附加自定义 CSS」里用现成片段微调强调色、行距字距、画布底色，停笔后自动应用并保存。CSS 写坏、界面混乱时，按 <code>Ctrl+Alt+Shift+0</code>（macOS <code>⌘+Option+Shift+0</code>）即可清空外部主题和附加 CSS、恢复默认外观。</p>
+<h2 id="7-写错了怎么恢复换电脑怎么备份" data-search tabindex="-1">7. 写错了怎么恢复，换电脑怎么备份</h2>
+<p data-search="" id="part-61">写错了别慌：小改动用撤销，关掉软件想找回旧稿用时光机，没保存的用草稿，换电脑靠手动备份。</p>
+<ul>
+<li data-search="" id="part-62"><strong>撤销</strong>：编辑时按 <code>Ctrl+Z</code>（macOS <code>⌘+Z</code>）一步步往回退，只对当前打开期间的编辑有效。重新打开软件后，撤销记录就没了，这时要靠时光机。</li>
+<li data-search="" id="part-63"><strong>版本时光机</strong>：点底栏「时光机」，选左侧较早的时间核对红绿差异，点「恢复此版本」；最新一份和当前内容相同时按钮会变灰，换一份更早的即可。规则：首次保存修改前备份原文件；手动保存和关闭时留最新版本；自动保存最多每 5 分钟留一份；每个文件保留最近 100 份，超过 90 天清理。恢复后可按 <code>Ctrl+Z</code> 撤回。未命名文档不记录，文件达到 2 MB 暂停备份。历史记录按文档路径关联：换盘符、换用户名或跨系统后，复制了历史文件也可能看不到旧记录。</li>
+<li data-search="" id="part-64"><strong>草稿</strong>：编辑时会自动保存草稿；但选「不保存直接关闭」会清除对应草稿，只有意外退出，下次启动才有机会找回此前写好的草稿，选「恢复未保存草稿」接着写。重要内容请先选「保存并关闭」。</li>
+<li data-search="" id="part-65"><strong>备份</strong>：分三步：
+<ol>
+<li data-search="" id="part-66">复制 <code>.md</code> 文件时，把同目录的 <code>文档名.assets</code> 图片文件夹（或你设置的共用图片文件夹）一起复制。</li>
+<li data-search="" id="part-67">想带走设置、草稿、历史和自定义主题，先把所有未命名文章保存好，再退出软件。</li>
+<li data-search="" id="part-68">复制整个应用数据目录：Windows 在 <code>%APPDATA%\blue.editor.v1\</code>，macOS 在 <code>~/Library/Application Support/blue.editor.v1/</code>，放到新电脑的相同位置即可。历史记录按文档路径关联，换盘符、换用户名或跨系统后，复制了历史文件也可能看不到。</li>
+</ol>
+</li>
+</ul>
+<h2 id="8-常见问题" data-search tabindex="-1">8. 常见问题</h2>
+<h3 id="安装与启动" data-search tabindex="-1">安装与启动</h3>
+<details data-search id="faq-1"><summary><strong>1. Mac 提示无法验证开发者，第一次怎么打开？</strong></summary>
+<p>macOS 版用本地临时签名，未经过 Apple 公证。先打开一次，再到「系统设置 → 隐私与安全性」点「仍要打开」，或在终端执行 <code>xattr -cr &quot;/Applications/Blue Editor.app&quot;</code>。应用内自动更新后无需重新签名。</p>
+</details>
+<details data-search id="faq-2"><summary><strong>2. Windows 安装后打不开，提示缺少 WebView2 怎么办？</strong></summary>
+<p>Windows 11 和主流 Windows 10 已自带 WebView2 运行时，出现提示通常是用了删掉它的精简版系统。首次安装会自动提示补装，装好再打开；若仍提示，到微软官网下载安装 WebView2 Runtime 后重开。</p>
+</details>
+<h3 id="写作与排版" data-search tabindex="-1">写作与排版</h3>
+<details data-search id="faq-3"><summary><strong>3. 打开一个 Markdown 文件，为什么左边只有大纲，看不到同目录的文件？</strong></summary>
+<p>单独打开文件时不会加载父目录。大纲能停在右边时，左边仍可看文件或搜索。大纲在左边且当前是文件页时，会临时切到大纲。原来收起的左栏不会自动展开。点侧栏「文件」→「打开当前文件所在文件夹」，同目录文件就会出现，详见<a href="#2-找到文件整理长文章">第 2 章</a>。</p>
+</details>
+<details data-search id="faq-4"><summary><strong>4. 回车怎么直接换行了？标题开头按退格为什么还在标题里？</strong></summary>
+<p>「单回车直接换行」默认开启，按一次回车就换行；想按标准 Markdown 合并段落，去「设置 → 写作与文件」关掉即可。标题开头按 <code>Backspace</code> 是逐级退回（H6 一路退到正文），想直接变回正文，打开命令面板搜索「转为正文段落」。</p>
+</details>
+<details data-search id="faq-5"><summary><strong>5. 为什么按 <code>Ctrl+Alt+C</code> 变成了代码块，没复制 Markdown？</strong></summary>
+<p>编辑区里 <code>Ctrl+Alt+C</code>（macOS <code>⌘+Option+C</code>）在富文本正文中会被代码块快捷键占用：光标在正文时按它，会把当前段落或选中的段落切换成代码块，不会复制 Markdown。想复制选区为 Markdown，按 <code>Ctrl+K</code>（macOS <code>⌘+K</code>）打开命令面板，搜「复制选区为 Markdown」回车；切到源码模式后，按 <code>Ctrl+Alt+C</code>（macOS <code>⌘+Option+C</code>）就会复制选中的源码，用普通的 <code>Ctrl+C</code> 也一样。</p>
+</details>
+<details data-search id="faq-6"><summary><strong>6. Mermaid 图为什么插不进去，或者一直报错？</strong></summary>
+<p>常见原因有四个：光标在表格里不能插入，先移到正文；图表开头别带 <code>%%{...}%%</code> 或 <code>---</code> 配置，只留绘图内容；单张源码超过 50000 字符或 1000 行会提示太大，请拆图；只支持内置 9 种图，桑基图、时间线等会提示暂不支持并保留源码。语法错误能定位时会提示出错行号。</p>
+</details>
+<h3 id="导出与发布" data-search tabindex="-1">导出与发布</h3>
+<details data-search id="faq-7"><summary><strong>7. 复制到公众号，为什么图片没了，链接跑到文章末尾了？</strong></summary>
+<p>公众号里，本地文件和内嵌截图会变成占位文字「[本地图片，请在后台重新上传]」，普通 HTTP/HTTPS 网络图片会保留；http/https 外链变成上标 [1] 汇总到文末。图片本身套着链接（特别是相对链接）时可能整张消失且不留脚注，建议先取消链接，再看公众号预览。</p>
+</details>
+<details data-search id="faq-8"><summary><strong>8. 为什么导出的长图没有预想中清晰？PNG 尺寸怎么变小了？</strong></summary>
+<p>整篇长图优先按 2 倍生成，输出长图最高 12,000 像素，超高时每次降低 0.25 倍，最低 1 倍，仍超出会提示改用 PDF；单张 Mermaid 图 PNG 最多放大 2 倍，单边不超过 4096 像素、总像素不超过 800 万，太大时自动缩小，文件上限 4 MiB（4 × 1024 × 1024 字节），超过则无法转换。想要更清晰，长文分篇导出，单图可导出 SVG。</p>
+</details>
+<details data-search id="faq-9"><summary><strong>9. 导出 Word 和 EPUB 需要装 Pandoc 吗？发给别人选 Word、EPUB 还是 HTML？</strong></summary>
+<p>三种格式都能直接导出，不用装 Pandoc。</p>
+<ul>
+<li>要改稿、批注或投稿，发 Word（<code>.docx</code>）。标题、列表、代码块、引用、表格、图片和公式都能保留。无法转换的公式会保留 LaTeX 原文，图片读取失败时会显示提示文字。</li>
+<li>要在手机或阅读器上离线读长文，发 EPUB（<code>.epub</code>）。长文会自动分章，读者可以从目录跳转，也能调整字号和配色。导出前请联网，方便把网络图片一起存进书里。</li>
+<li>要让对方双击后直接用浏览器看，发单文件 HTML。网络图片不会自动嵌入，断网时可能看不到。</li>
+</ul>
+</details>
+<details data-search id="faq-10"><summary><strong>10. 为什么 Mac 导出 PDF 会弹出打印窗口？怎么直接打印文章？</strong></summary>
+<p>Windows 版会静默生成无页眉页脚 PDF；macOS 版走系统打印面板，在左下角选「PDF → 存储为 PDF」，建议取消页眉页脚。只想打印文章，按 <code>Ctrl+P</code>（macOS <code>⌘+P</code>），或点 macOS 菜单「文件 → 打印…」，会按排版样式和印刷配色输出，源码模式也能用。</p>
+</details>
+<h3 id="设置与数据" data-search tabindex="-1">设置与数据</h3>
+<details data-search id="faq-11"><summary><strong>11. 忘记保存就关了，文章还能找回来吗？</strong></summary>
+<p>有机会，但不保证。已保存的文件停笔 2 秒自动保存，正常关窗也会先保存；选「不保存直接关闭」会清除对应草稿，只有意外退出，下次启动才有机会找回此前写好的草稿，点「恢复未保存草稿」接着写。大文件暂停自动备份，未命名文档没有时光机，重要内容请先选「保存并关闭」。</p>
+</details>
+<details data-search id="faq-12"><summary><strong>12. 换电脑要备份哪些文件？修改 CSS 后界面乱了怎么恢复？</strong></summary>
+<p>文档要连着同目录的 <code>文档名.assets</code> 图片文件夹一起拷；想带上设置、草稿、历史或主题，先保存所有未命名文章，退出软件后再复制整个数据目录（Windows <code>%APPDATA%\blue.editor.v1\</code>，macOS <code>~/Library/Application Support/blue.editor.v1/</code>）。历史记录按文档路径关联，换盘符、换用户名或跨系统后，复制了历史文件也可能看不到。CSS 写坏了，按 <code>Ctrl+Alt+Shift+0</code>（macOS 为 <code>⌘+Option+Shift+0</code>）清空自定义外观。</p>
+</details>
+<h3 id="常见误解与功能边界" data-search tabindex="-1">常见误解与功能边界</h3>
+<details data-search id="faq-13"><summary><strong>13. 为什么打开大文件直接进入源码模式，还不能导出？</strong></summary>
+<p>这是大文件保护：文件达到 2 MB（2,000,000 字节）会自动切到单栏源码，暂停富文本、自动保存、时光机、大纲和发布导出；超过 10 MB（10,000,000 字节）会拒绝打开，保存后超过 10 MB 也拒绝写入。需要排版发布请先拆分。</p>
+</details>
+<details data-search id="faq-14"><summary><strong>14. 为什么命令面板里的修改标题、引用块、中文排版有时不能用？</strong></summary>
+<p>这几类命令只在所见即所得视图有效：切到源码模式或在分屏右侧源码里操作时，改标题会提示「请切回左侧正文后再修改标题级别」，引用块会提示「请切回左侧正文后再切换引用块」；光标在表格单元格里时，引用块命令也会提示「表格内暂不支持切换引用块」，先把光标移出表格再试。中文排版在源码模式和大文件下也会被拦下。按 <code>Ctrl+/</code>（macOS <code>⌘+/</code>）切回所见即所得，或点回左侧正文再试。</p>
+</details>
+<details data-search id="faq-15"><summary><strong>15. 文章会上传到哪里？能跨设备同步、自动上传图床吗？</strong></summary>
+<p>软件不会主动上传你的文章：文档、设置、草稿、历史快照和图片默认都在本机，没有账号和云同步。需要图床时，可在「设置 → 写作与文件 → 图片保存」下方展开「本机图床自动上传（PicGo / PicList）」手动开启（默认关闭），开启后只把新粘贴，或直接拖进编辑区的图片文件交给你自己电脑上运行的 PicGo 或 PicList（也可以直接从文件夹拖入图片），由它们按你配置的图床上传，详见<a href="#faq-17">第 17 问</a>。除此之外，检查更新、加载正文里的网络图片，以及导出 Word、EPUB 或 PDF 时尝试读取网络图片都会联网。换设备请按<a href="#7-写错了怎么恢复换电脑怎么备份">第 7 章</a>手动备份。</p>
+</details>
+<details data-search id="faq-16"><summary><strong>16. 我正在写的时候别的软件改了同一个文件，会丢稿吗？会自动弹出对比框吗？</strong></summary>
+<p>不会丢稿。Blue Editor 先只核对文件指纹（内容摘要），发现改了才会处理：当前稿没有未保存改动时，会先把旧正文存进时光机，再安静换成磁盘上的新版本（原稿已属大文件时暂停这次历史备份）；当前稿有未保存改动时，会保留顶部提示并暂停这份文档的自动保存，然后在您正看着这份文档、窗口也在前台且没有输入法组词或弹窗时，自动弹出「外部变更对比」让您选。大文档的例外：从 2 MB（2,000,000 字节）起不做全文对比，只显示顶部横幅和提示，避免卡顿；超过 10 MB 时只提示保留原稿，不载入磁盘版本。同一个磁盘版本只自动弹一次，点「保留当前修改」、按 Esc 或点外面都只关掉对比框，稿子和草稿都还在，顶部横幅也还在；点横幅「忽略」后同一版本不会再打扰，自动保存仍保持暂停，直到您主动保存成功或明确加载磁盘版本。想再看可以点横幅里的「对比差异」，磁盘出现更新的版本才会再自动提醒。对比框里点「加载磁盘版本」前会再核对一次指纹，如果期间磁盘又变了、文件被删除、暂时读不到或您继续打了字，会停下并提示重新对比，不会误载另一版。文件被别的软件删掉时只会提示并暂停自动保存，不会把没有改过的文档标成未保存。</p>
+</details>
+<details data-search id="faq-17"><summary><strong>17. 怎么用本机 PicGo / PicList 自动上传图片？连不上或上传失败怎么办？</strong></summary>
+<ol>
+<li>先在自己电脑上启动 PicGo（v3.x）或 PicList（v3.x），在客户端里配好图床并确认 HTTP 服务已开启；默认端口是 <code>36677</code>，以客户端日志或设置里实际监听的端口为准。两个客户端同时开着时，心跳测试不能分辨连到的是哪一个，建议只开需要用的那个。</li>
+<li>在 Blue Editor 点「设置 → 写作与文件 → 图片保存」，展开下方「本机图床自动上传（PicGo / PicList）」，打开开关并确认端口，点「测试连接」：提示「连接成功：本机服务有响应，尚未验证图床账号」只代表本机服务在监听，不代表图床账号一定可用，可以粘贴一张测试图试传；提示「没有连上」通常是客户端没启动或端口不对；提示「响应不兼容」说明该端口不是 PicGo / PicList 的服务；提示「超时」请稍后再试。若客户端设置了服务密钥，编辑器不会保存密钥，上传可能会失败并保留本地图片。</li>
+<li>打开一个已经保存过的 <code>.md</code> 文档，在富文本里粘贴，或把图片文件直接拖进编辑区（也可以直接从文件夹拖入图片）：图片会先按现有规则保存到本地并立即显示（超过 180 KiB 的普通图片在本地保存和上传前会先尝试转为 WebP，最宽 1920 像素，压缩失败或更大时保留原图；小图、GIF 和 SVG 保持原样），上传中的图片带虚线框，随后后台逐张上传；成功后正文地址会换成图床外链，本地副本仍然保留，撤销或重做都能正常工作。上传期间可以继续打字、切换文档或关闭窗口，迟到的结果不会写进别的文档。已上传的图片如果被删除、替换或改了地址，就不会再被导出复用。</li>
+<li>上传失败、超时、连不上或返回的链接不是正常网页图片时，正文会继续保留本地图片，不会丢图，也不会把失败的图片误换成坏地址；右下角会汇总提示「已上传 X 张，Y 张保留在本地」。如果提示「图床可能已收到未确认的图片，请先查看相册」，表示请求已发出但没等到明确结果，请先到客户端相册确认，避免重复上传。若图片超过上传大小限制、本次上传数量已达上限、图片格式不支持自动上传，或图床服务要求身份验证（需要先在 PicGo / PicList 中完成密钥配置），正文同样会保留本地图片并给出简短的中文说明。</li>
+<li>建议在 PicGo / PicList 里关闭「上传后自动复制链接」，否则每次上传成功可能覆盖您刚复制的内容。上传的图片会保留原始文件，可能带有拍摄信息；外链图片在离线或对方禁止外链时可能无法查看或导出。需要离线交付时，可在发布台选择「使用上传前的本地图片」。Word 与 EPUB 共用本次选择，长图独立选择，关闭发布台后选择失效。有可用的本地副本时必须先明确选择一种图片方式才会导出，这个选项依赖本次打开软件后的上传记录，重开软件、重载文档或改名另存后需要重新上传才会再次出现。</li>
+</ol>
+</details>
+<details data-search id="faq-18"><summary><strong>18. 为什么不内置把 Word、PDF 或网页一键转成 Markdown？</strong></summary>
+<p>PDF 的分栏、Word 的合并单元格和网页里的导航菜单，转换时都容易打乱正文顺序。可以让外部 AI Agent 搭配 MarkItDown、Pandoc 等工具转换，再对照原文检查标题、表格和图片。把整理好的 <code>.md</code> 保存到已打开的文件夹里，左侧目录树会自动刷新。用外部工具继续改同一份文件时，Blue Editor 也会检测变化，方便接着写作和发布。</p>
+</details>
+<details data-search id="faq-19"><summary><strong>19. 为什么选中文字后没出现「写批注」？</strong></summary>
+<p>先点顶栏小锁进入只读审阅，再在排版正文里选字。源码模式下按 <code>Ctrl+/</code>（macOS <code>⌘+/</code>）切回正文，分屏时在左侧正文操作。如果提示定位不到原文，缩小到一句话再试。稿件达到 2 MB 时会暂停批注和对照。未命名稿的审阅记录只跟着当前标签，建议先存成文件。</p>
+</details>
+<details data-search id="faq-20"><summary><strong>20. 同一篇稿子改了好几轮，怎么知道哪条批注已经改好？</strong></summary>
+<p>「查看本轮差异」会把当前稿和上次复制意见或标为已阅时的稿子比较。中间保存多次，看到的是合在一起的变化。想分轮核对，先看完本轮再复制下一轮意见。「原文已更新」只能说明文字变了，请对照修改要求自己判断。看到「原文位置已变化 · 待核对」时，按摘录查找原句。改动太多暂停对照时，可以到时光机挑一份旧稿比较。</p>
+</details>
+<details data-search id="faq-21"><summary><strong>21. 卡片里的配图和表格为什么变成了提示文字？</strong></summary>
+<p>多页图文主要排文字。配图、表格、围栏代码块和 <code>$$</code> 独立公式会在卡片上留一句提示，原稿仍然完整。需要让读者直接看到这些内容时，可改用「导出图片」保存整篇长图，或导出 PDF。</p>
+</details>
+<details data-search id="faq-22"><summary><strong>22. 同一篇文章批量导出两次，会覆盖之前的卡片吗？</strong></summary>
+<p>不会。选同一个上级文件夹再导出时，遇到同名就新建 <code>山中来信-图文卡片-2</code>、<code>山中来信-图文卡片-3</code> 等子文件夹。如果中途写入失败，提示会告诉你哪一页失败、已经保存了几张。检查剩余空间和文件夹写入权限后，重新导出整套即可。</p>
+</details>
+</section></details></main>
+<div id="notice" role="status"></div><dialog id="popup" aria-labelledby="popup-title" closedby="any"><button id="close">关闭</button><h1 id="popup-title"></h1><div id="modal-body"></div></dialog></body></html>

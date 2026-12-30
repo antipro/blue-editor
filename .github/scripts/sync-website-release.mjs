@@ -136,7 +136,7 @@ function validateRelease(release, repo) {
     if (asset.state !== undefined && asset.state !== 'uploaded') {
       return { ok: false, reason: `官方安装包尚未上传完成（state=${String(asset.state)}）：${name}` };
     }
-    files[id] = { url, size: `${(asset.size / 1048576).toFixed(2)} MB` };
+    files[id] = { url, size: `${(asset.size / 1048576).toFixed(2)} MiB` };
   }
 
   return {

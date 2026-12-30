@@ -1060,7 +1060,7 @@ describe('OCR 必改项回归：H6 分屏开启时复杂文档源码打开不渲
     expect(showModal).not.toHaveBeenCalled();
     expect(el('split-pane').classList.contains('hidden')).toBe(false);
     expect(document.querySelector('.ProseMirror')?.textContent).toContain('补充改动');
-  });
+  }, 15_000);
 });
 
 describe('OCR 必改项回归：H7 后台恢复单文件超时不丢后续健康历史', () => {

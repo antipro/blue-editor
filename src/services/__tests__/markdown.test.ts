@@ -1,6 +1,7 @@
 import { createBlueEditor } from '../../editor/createEditor';
 import { describe, expect, it, vi } from 'vitest';
 import type { JSONContent } from '@tiptap/core';
+import type { Node as PMNode } from '@tiptap/pm/model';
 import {
   decodeRawHtmlB64,
   editorJsonToMarkdown,
@@ -42,6 +43,54 @@ describe('Issue #12 括号公式', () => {
       onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
     });
   }
+
+  it.each([
+    ['$10-$20（含税），另有$x^2$', '$10-$20（含税），另有', 'x^2'],
+    ['$10-$20，另有$x^2$', '$10-$20，另有', 'x^2'],
+    ['$10~$20 元，另有$x$', '$10~$20 元，另有', 'x'],
+    ['$10–$20 USD（含税），另有$x^2$', '$10–$20 USD（含税），另有', 'x^2'],
+    ['$10～$20（含税）$a+b$', '$10～$20（含税）', 'a+b'],
+    ['花费 $5 和 $10 计算 $a+b$', '花费 $5 和 $10 计算 ', 'a+b'],
+    ['$1,000.50–$2,000.25, see$x$', '$1,000.50–$2,000.25, see', 'x'],
+    ['$20 配合$x^2$', '$20 配合', 'x^2'],
+    ['$20，另有$1+1=2$', '$20，另有', '1+1=2'],
+    ['$20，另有\\(x^2\\)', '$20，另有', 'x^2'],
+    ['$20,$x$', '$20,', 'x'],
+    ['$1 + 1 = 2$', '', '1 + 1 = 2'],
+    ['$5!$', '', '5!'],
+    ['$1,2,3$', '', '1,2,3'],
+    ['$2 x$', '', '2 x'],
+    ['$2 xy$', '', '2 xy'],
+    ['$2 x + 1$', '', '2 x + 1'],
+    ['$3.14 r^2$', '', '3.14 r^2'],
+    ['$2 \\times 3$', '', '2 \\times 3'],
+    ['$$a+b$$', '', 'a+b'],
+  ])('价格和数学公式保存重开时保持分开 %s', (source, text, latex) => {
+    const host = createMathEditor();
+    try {
+      host.setMarkdown(source);
+      for (const input of [source, host.getMarkdown()]) {
+        const root = parseFragment(markdownToEditorHtml(input));
+        expect(root.textContent?.trimEnd()).toBe(text.trimEnd());
+        expect([...root.querySelectorAll('[data-latex]')].map(el => el.getAttribute('data-latex'))).toEqual([latex]);
+      }
+    } finally { host.destroy(); }
+  });
+
+  it.each(['$ x$', '$x $', '$2^3$4', '$x$1', '$10-$20'])('不合规的美元界定符留在正文 %s', source => {
+    const root = parseFragment(markdownToEditorHtml(source));
+    expect(root.querySelector('[data-latex]')).toBeNull();
+    expect(root.textContent?.trim()).toBe(source);
+  });
+
+  it('编辑器里已有的公式紧跟数字，保存重开仍保留公式和数字', () => {
+    const saved = editorJsonToMarkdown({ type: 'doc', content: [{ type: 'paragraph', content: [
+      { type: 'mathInline', attrs: { latex: '2^3' } }, { type: 'text', text: '4' },
+    ] }] });
+    const root = parseFragment(markdownToEditorHtml(saved));
+    expect(root.querySelector('[data-latex]')?.getAttribute('data-latex')).toBe('2^3');
+    expect(root.textContent?.trim()).toBe('4');
+  });
 
   it('未闭合方括号遇到单行公式就停止查找结束符', () => {
     const root = parseFragment(markdownToEditorHtml('\\[\n正文\n\n\\[x\\]\n\n后文\n\\]'));
@@ -876,7 +925,7 @@ describe('文档软换行', () => {
     expect(editorJsonToMarkdown({ content: [table] })).toBe('| 甲&#10;乙<br>丙<br>丁 |\n| --- |\n');
   });
 
-  it.each([['NOTE', '说明'], ['TIP', '提示'], ['WARNING', '注意'], ['IMPORTANT', '重点']])('识别嵌套 %s，保留正文换行，锚点仍指向原行', (kind, label) => {
+  it.each([['NOTE', '说明'], ['TIP', '提示'], ['WARNING', '注意'], ['IMPORTANT', '重点'], ['CAUTION', '警示']])('识别嵌套 %s，保留正文换行，锚点仍指向原行', (kind, label) => {
     const md = `> [!${kind}]\n> 甲\n> 乙\n>\n> > [!TIP]  \n> > 内文\n\n末段`;
     const rich = parseFragment(markdownToEditorHtml(md));
     expect(rich.querySelectorAll('[data-type="callout"]')).toHaveLength(2);
@@ -890,6 +939,304 @@ describe('文档软换行', () => {
       expect(fragment.querySelector('p')?.innerHTML).toBe(on ? '甲<br>乙' : '甲 乙');
       expect(fragment.querySelector('.callout-box .callout-box p')?.innerHTML).toBe('内文');
     }
+  });
+
+  it('五种提示框（含小写 [!caution]）解析与 Markdown 保存往返无损', () => {
+    for (const kind of ['NOTE', 'TIP', 'WARNING', 'IMPORTANT', 'CAUTION']) {
+      for (const written of [kind, kind.toLowerCase()]) {
+        const md = `> [!${written}]\n> 正文第一行\n>\n> 正文第二行`;
+        const rich = parseFragment(markdownToEditorHtml(md));
+        const box = rich.querySelector('[data-type="callout"]');
+        expect(box?.getAttribute('data-kind')).toBe(kind.toLowerCase());
+        const saved = editorJsonToMarkdown({
+          content: [{
+            type: 'callout',
+            attrs: { kind: kind.toLowerCase() },
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: '正文第一行' }] },
+              { type: 'paragraph', content: [{ type: 'text', text: '正文第二行' }] },
+            ],
+          }],
+        });
+        expect(saved).toBe(`> [!${kind}]\n> 正文第一行\n>\n> 正文第二行\n`);
+        const again = parseFragment(markdownToEditorHtml(saved));
+        expect(again.querySelector('[data-type="callout"]')?.getAttribute('data-kind')).toBe(kind.toLowerCase());
+      }
+    }
+    expect(parseFragment(markdownToCleanHtml('> [!CAUTION]\n> 警示内容', { softLineBreaks: true })).querySelector('.callout-head')?.textContent).toBe('警示');
+  });
+
+  it('提示框首节点为分隔线时保存补空引用行，重新解析仍是提示框加分隔线', () => {
+    const saved = editorJsonToMarkdown({
+      content: [{
+        type: 'callout',
+        attrs: { kind: 'caution' },
+        content: [{ type: 'horizontalRule' }],
+      }],
+    });
+    expect(saved).toBe('> [!CAUTION]\n>\n> ---\n');
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    const box = rich.querySelector('[data-type="callout"]');
+    expect(box?.getAttribute('data-kind')).toBe('caution');
+    expect(box?.querySelector('hr')).not.toBeNull();
+
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown(saved);
+      const first = host.editor.state.doc.firstChild;
+      expect(first?.type.name).toBe('callout');
+      expect(first?.attrs.kind).toBe('caution');
+      expect(first?.child(0).type.name).toBe('horizontalRule');
+      expect(host.getMarkdown()).toBe(saved);
+    } finally { host.destroy(); }
+  });
+
+  it('提示框首节点为非 1 起始的有序列表时保存补空引用行，重开仍为有序列表', () => {
+    const saved = editorJsonToMarkdown({
+      content: [{
+        type: 'callout',
+        attrs: { kind: 'caution' },
+        content: [{
+          type: 'orderedList',
+          attrs: { start: 3 },
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: '要点' }] }] },
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: '第二项' }] }] },
+          ],
+        }],
+      }],
+    });
+    expect(saved).toBe('> [!CAUTION]\n>\n> 3. 要点\n> 4. 第二项\n');
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    const box = rich.querySelector('[data-type="callout"]');
+    expect(box?.getAttribute('data-kind')).toBe('caution');
+    expect(box?.querySelector('ol')?.getAttribute('start')).toBe('3');
+    expect([...box!.querySelectorAll('li')].map(li => li.textContent)).toEqual(['要点', '第二项']);
+
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown('> [!CAUTION]\n>\n> 3. 要点\n> 4. 第二项');
+      const first = host.editor.state.doc.firstChild;
+      expect(first?.type.name).toBe('callout');
+      expect(first?.attrs.kind).toBe('caution');
+      expect(first?.child(0).type.name).toBe('orderedList');
+      expect(first?.child(0).attrs.start).toBe(3);
+      expect(host.getMarkdown()).toBe(saved);
+    } finally { host.destroy(); }
+  });
+
+  it('提示框首块有序列表即使从 1 开始且首项为空，保存补空引用行且重开保持列表结构', () => {
+    const saved = editorJsonToMarkdown({
+      content: [{
+        type: 'callout',
+        attrs: { kind: 'caution' },
+        content: [{
+          type: 'orderedList',
+          attrs: { start: 1 },
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph' }] },
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'body' }] }] },
+          ],
+        }],
+      }],
+    });
+    expect(saved).toBe('> [!CAUTION]\n>\n> 1. \n> 2. body\n');
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    const box = rich.querySelector('[data-type="callout"]');
+    expect(box?.getAttribute('data-kind')).toBe('caution');
+    expect(box?.querySelectorAll('ol > li')).toHaveLength(2);
+    expect(box?.querySelectorAll('ol > li')[1].textContent).toBe('body');
+  });
+
+  it('普通引用中的字面 [!TIP][abc] 经实体转义保存后重开仍为普通引用且不丢字', () => {
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      host.setMarkdown('> \\[!TIP][abc]');
+      expect(host.editor.state.doc.firstChild?.type.name).toBe('blockquote');
+      expect(host.editor.state.doc.firstChild?.textContent).toBe('[!TIP][abc]');
+      const saved = host.getMarkdown();
+      host.setMarkdown(saved);
+      expect(host.editor.state.doc.firstChild?.type.name).toBe('blockquote');
+      expect(host.editor.state.doc.firstChild?.textContent).toBe('[!TIP][abc]');
+    } finally { host.destroy(); }
+  });
+
+  it('普通引用块首行是字面 [!CAUTION] 后跟硬换行/图片/公式/行内代码时保存重开仍是普通引用块且内容无损', () => {
+    const div = () => document.createElement('div');
+    const createHost = () => createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    const cases: Array<{ name: string; content: JSONContent[]; saved: string; verify: (p: PMNode) => void }> = [
+      {
+        name: '硬换行',
+        content: [
+          { type: 'text', text: '[!CAUTION]' },
+          { type: 'hardBreak' },
+          { type: 'text', text: '后续' },
+        ],
+        saved: '> \\[!CAUTION]  \n> 后续\n',
+        verify: (p) => {
+          expect(p.childCount).toBe(3);
+          expect(p.child(0).textContent).toBe('[!CAUTION]');
+          expect(p.child(1).type.name).toBe('hardBreak');
+          expect(p.child(2).textContent).toBe('后续');
+        },
+      },
+      {
+        name: '图片',
+        content: [
+          { type: 'text', text: '[!CAUTION]' },
+          { type: 'image', attrs: { src: 'https://a.cn/x.png', alt: '图' } },
+        ],
+        saved: '> \\[!CAUTION]![图](https://a.cn/x.png)\n',
+        verify: (p) => {
+          expect(p.childCount).toBe(2);
+          expect(p.child(0).textContent).toBe('[!CAUTION]');
+          expect(p.child(1).type.name).toBe('image');
+          expect(p.child(1).attrs.src).toBe('https://a.cn/x.png');
+          expect(p.child(1).attrs.alt).toBe('图');
+        },
+      },
+      {
+        name: '行内公式',
+        content: [
+          { type: 'text', text: '[!CAUTION]' },
+          { type: 'mathInline', attrs: { latex: 'x^2' } },
+        ],
+        saved: '> \\[!CAUTION]$x^2$\n',
+        verify: (p) => {
+          expect(p.childCount).toBe(2);
+          expect(p.child(0).textContent).toBe('[!CAUTION]');
+          expect(p.child(1).type.name).toBe('mathInline');
+          expect(p.child(1).attrs.latex).toBe('x^2');
+        },
+      },
+      {
+        name: '行内代码',
+        content: [
+          { type: 'text', text: '[!CAUTION]' },
+          { type: 'text', text: 'code', marks: [{ type: 'code' }] },
+        ],
+        saved: '> \\[!CAUTION]`code`\n',
+        verify: (p) => {
+          expect(p.childCount).toBe(2);
+          expect(p.child(0).textContent).toBe('[!CAUTION]');
+          expect(p.child(1).textContent).toBe('code');
+          expect(p.child(1).marks.some(mark => mark.type.name === 'code')).toBe(true);
+        },
+      },
+    ];
+    for (const { name, content, saved, verify } of cases) {
+      const host = createHost();
+      try {
+        host.editor.commands.setContent({ type: 'doc', content: [{ type: 'blockquote', content: [{ type: 'paragraph', content }] }] });
+        const markdown = host.getMarkdown();
+        expect(markdown, name).toBe(saved);
+        for (const html of [
+          markdownToEditorHtml(markdown),
+          markdownToCleanHtml(markdown, { softLineBreaks: true }),
+          markdownToCleanHtml(markdown),
+        ]) {
+          expect(html, name).not.toContain('data-type="callout"');
+          expect(html, name).not.toContain('callout-head');
+          expect(html, name).not.toContain('data-literal-callout');
+        }
+        host.setMarkdown(markdown);
+        const first = host.editor.state.doc.firstChild!;
+        expect(first.type.name, name).toBe('blockquote');
+        expect(first.childCount, name).toBe(1);
+        const paragraph = first.child(0);
+        expect(paragraph.type.name, name).toBe('paragraph');
+        verify(paragraph);
+        expect(host.getMarkdown(), name).toBe(saved);
+      } finally { host.destroy(); }
+    }
+  });
+
+  it('普通引用开头的 [!CAUTION](网址) 保存重开后仍是链接', () => {
+    const href = 'https://example.test/guide';
+    const saved = editorJsonToMarkdown({
+      content: [{ type: 'blockquote', content: [{ type: 'paragraph', content: [
+        { type: 'text', text: '!CAUTION', marks: [{ type: 'link', attrs: { href } }] },
+      ] }] }],
+    });
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    expect(rich.querySelector('blockquote a')?.getAttribute('href')).toBe(href);
+    expect(saved).toBe(`> [!CAUTION](${href})\n`);
+  });
+
+  it('普通引用有前导空段落时，首个可见段落的字面标记也不会变成提示框', () => {
+    const saved = editorJsonToMarkdown({
+      content: [{ type: 'blockquote', content: [
+        { type: 'paragraph' },
+        { type: 'paragraph', content: [{ type: 'text', text: '[!CAUTION] 说明文字' }] },
+      ] }],
+    });
+    const rich = parseFragment(markdownToEditorHtml(saved));
+    expect(rich.querySelector('blockquote p')?.textContent).toBe('[!CAUTION] 说明文字');
+  });
+
+  it('源码显式转义的字面标记与真正提示框互不干扰', () => {
+    const literal = parseFragment(markdownToEditorHtml('> \\[!CAUTION]<br>\n> 后续'));
+    const bq = literal.querySelector('blockquote');
+    expect(bq?.hasAttribute('data-literal-callout')).toBe(false);
+    expect(literal.querySelector('[data-type="callout"]')).toBeNull();
+    expect(bq?.querySelector('p br')).not.toBeNull();
+    expect(bq?.textContent).toContain('[!CAUTION]');
+    expect(bq?.textContent).toContain('后续');
+
+    const genuine = parseFragment(markdownToEditorHtml('> [!CAUTION]\n> 警示内容'));
+    expect(genuine.querySelector('[data-type="callout"]')?.getAttribute('data-kind')).toBe('caution');
+
+    const nested = parseFragment(markdownToEditorHtml('> [!NOTE]\n> > \\[!TIP] 字面\n> > 内文'));
+    const outer = nested.querySelector('[data-type="callout"]');
+    expect(outer?.getAttribute('data-kind')).toBe('note');
+    expect(outer?.querySelector('blockquote')?.textContent).toContain('[!TIP] 字面');
+    expect(outer?.querySelector('blockquote [data-type="callout"]')).toBeNull();
+
+    const div = () => document.createElement('div');
+    const host = createBlueEditor({
+      element: div(), scrollContainer: div(), slashMenuEl: div(), tableBarEl: div(), bubbleBarEl: div(),
+      getDocPath: () => null, isTypewriter: () => false, isFocusMode: () => false,
+      onChange: vi.fn(), onSelectionChange: vi.fn(), onOpenCard: vi.fn(), onOpenLink: vi.fn(), onToast: vi.fn(),
+    });
+    try {
+      // 源码里显式写 <br> 的字面标记重开后硬换行同样不丢
+      host.setMarkdown('> \\[!CAUTION]<br>\n> 后续');
+      const literalFirst = host.editor.state.doc.firstChild!;
+      expect(literalFirst.type.name).toBe('blockquote');
+      const literalParagraph = literalFirst.child(0);
+      expect(literalParagraph.childCount).toBe(3);
+      expect(literalParagraph.child(0).textContent).toBe('[!CAUTION]');
+      expect(literalParagraph.child(1).type.name).toBe('hardBreak');
+      expect(literalParagraph.child(2).textContent).toBe('后续');
+
+      host.setMarkdown('> [!CAUTION]\n> 警示内容');
+      expect(host.editor.state.doc.firstChild?.type.name).toBe('callout');
+      const saved = host.getMarkdown();
+      expect(saved).toBe('> [!CAUTION]\n> 警示内容\n');
+      host.setMarkdown(saved);
+      expect(host.editor.state.doc.firstChild?.type.name).toBe('callout');
+      expect(host.editor.state.doc.firstChild?.attrs.kind).toBe('caution');
+      expect(host.getMarkdown()).toBe(saved);
+    } finally { host.destroy(); }
   });
 
   it('折叠正文随偏好刷新，公式、图表和代码的源码不变', () => {
@@ -1733,5 +2080,212 @@ describe('普通围栏代码含引用前缀的 ``` 行不干扰外层居中与 M
     } finally {
       host.destroy();
     }
+  });
+});
+describe('markdownToEpubFragment EPUB 专用解析', () => {
+  it('被拒绝的图片生成无地址无 alt 的标记，不泄露原 alt 与地址，也不碰代码与转义示例', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const md = [
+      '![TOKEN_A](//invalid.test/x?a=b)',
+      '',
+      '![TOKEN_B](javascript:bad)',
+      '',
+      '![TOKEN_C](data:image/svg+xml;base64,AAA)',
+      '',
+      '![TOKEN_D]()',
+      '',
+      '![TOKEN_E](<> "标题")',
+      '',
+      '![TOKEN_F][bad]',
+      '',
+      '![TOKEN_G][]',
+      '',
+      '![TOKEN_H]',
+      '',
+      '<img src="javascript:bad" alt="TOKEN_I">',
+      '',
+      '<img src="https://cdn.test/x.png?sig=SECRET" alt="TOKEN_J">',
+      '',
+      '![TOKEN_K](javascript:bad "title")',
+      '',
+      '![正常](https://cdn.test/ok.png?sig=OK "标题")',
+      '',
+      '转义 \\![TOKEN_L](javascript:bad)',
+      '',
+      '`![TOKEN_M](javascript:bad)`',
+      '',
+      '[bad]: javascript:bad?x=1',
+      '[TOKEN_G]: //invalid.test/g.png?a=b',
+      '[TOKEN_H]: javascript:bad?h=1',
+    ].join('\n');
+    const fragment = markdownToEpubFragment(md, false);
+    const html = [...fragment.childNodes].map((n) => (n.nodeType === 1 ? (n as Element).outerHTML : '')).join('');
+    expect(html).not.toContain('TOKEN_A');
+    expect(html).not.toContain('TOKEN_B');
+    expect(html).not.toContain('TOKEN_C');
+    expect(html).not.toContain('TOKEN_D');
+    expect(html).not.toContain('TOKEN_E');
+    expect(html).not.toContain('TOKEN_F');
+    expect(html).not.toContain('TOKEN_G');
+    expect(html).not.toContain('TOKEN_H');
+    expect(html).not.toContain('TOKEN_K');
+    expect(html).not.toContain('javascript:bad?x=1');
+    expect(html).not.toContain('invalid.test');
+    // 原始 HTML 的 <img> 也会进入同一资源阶段：非法 src 被移除，合法 src 保留，alt 由后续净化剥离
+    const rawImgs = [...fragment.querySelectorAll('img')].filter((img) => img.hasAttribute('alt'));
+    expect(rawImgs.map((img) => img.getAttribute('alt'))).toEqual(['TOKEN_I', 'TOKEN_J']);
+    expect(rawImgs[0].hasAttribute('src')).toBe(false);
+    expect(rawImgs[1].getAttribute('src')).toContain('cdn.test/x.png');
+    const imgs = [...fragment.querySelectorAll('img')].filter((img) => !img.hasAttribute('alt'));
+    expect(imgs.length).toBeGreaterThanOrEqual(10);
+    for (const img of imgs) {
+      expect(img.hasAttribute('title')).toBe(false);
+    }
+    const valid = imgs.find((img) => (img.getAttribute('src') || '').includes('ok.png'));
+    expect(valid).toBeTruthy();
+    const code = fragment.querySelector('code');
+    expect(code?.textContent).toBe('![TOKEN_M](javascript:bad)');
+    expect(fragment.textContent).toContain('TOKEN_L');
+  });
+
+  it('折叠块继承正文图片和链接，局部定义不传给同级块', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const blocks = ['一', '二'].map((label, index) => `<details><summary>${label}</summary>\n\n![图][p] [链接][l] [局部][x]\n\n${index ? '' : '[x]: https://local.test/x\n[p]: https://ignored.test/p\n\n'}</details>`);
+    const fragment = markdownToEpubFragment([...blocks, '[p]: https://cdn.test/p.png\n[l]: https://example.org/link'].join('\n\n'), false);
+    expect([...fragment.querySelectorAll('img')].map(img => img.getAttribute('src'))).toEqual(Array(2).fill('https://cdn.test/p.png'));
+    expect(fragment.querySelectorAll('a[href="https://example.org/link"]')).toHaveLength(2);
+    expect(fragment.querySelectorAll('a[href="https://local.test/x"]')).toHaveLength(1);
+  });
+
+  it('正文和同级折叠块的脚注分别使用定义处的图片和链接', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const blocks = ['a', 'b'].map(id => [
+      `<details><summary>${id}</summary>`, `见[^${id}]`,
+      `[^${id}]: ![图][p] [参考][q] ![外图][pic] [外链][url]`,
+      `[p]: ${id}.png\n[q]: https://example.org/${id}`, '</details>',
+    ].join('\n\n'));
+    const fragment = markdownToEpubFragment([...blocks, '正文[^main]', '[^main]: ![外图][pic] [外链][url]',
+      '[pic]: main.png\n[url]: https://example.org/main'].join('\n\n'), false);
+    for (const id of ['a', 'b', 'main']) {
+      const note = fragment.querySelector(`[data-epub-footnote="${id}"]`)!;
+      const ids = id === 'main' ? [id] : [id, 'main'];
+      expect([...note.querySelectorAll('img')].map(img => img.getAttribute('src'))).toEqual(ids.map(i => `${i}.png`));
+      for (const i of ids) expect(note.querySelector(`a[href="https://example.org/${i}"]`)).toBeTruthy();
+    }
+  });
+
+  it('只给 EPUB 保留表题和合法有符号整数列表编号', async () => {
+    const { markdownToEpubFragment, markdownToCleanHtml } = await import('../markdown');
+    const md = '<div><table><caption id="cap">表</caption><tr><td>值</td></tr></table>' + ['5', '-2', '0', '2.5', '5a', '1000000000', '-1000000000'].map(n => `<ol start="${n}"><li>内容</li></ol>`).join('') + '</div>';
+    const fragment = markdownToEpubFragment(md, false);
+    expect(fragment.querySelector('caption')?.id).toBe('cap');
+    expect([...fragment.querySelectorAll('ol[start]')].map(el => el.getAttribute('start'))).toEqual(['5', '-2', '0']);
+    expect(markdownToCleanHtml(md)).not.toMatch(/<caption| start=/);
+  });
+
+  it('脚注定义在前或在后均可解析，按首次引用编号，支持重复定义、未定义引用与未引用定义', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const md = [
+      '定义在后[^later] 和[^1]。',
+      '',
+      '再次[^1] 未定义[^missing]。',
+      '',
+      '[^1]: 第一条 **加粗**',
+      '    第二行 ![图](https://cdn.test/f.png?sig=SECRET)',
+      '',
+      '[^later]: 后置定义',
+      '',
+      '[^1]: 重复定义正文',
+      '',
+      '[^unused]: 未引用定义内容',
+    ].join('\n');
+    const fragment = markdownToEpubFragment(md, false);
+    const refs = [...fragment.querySelectorAll('sup[data-epub-noteref]')];
+    expect(refs.map((ref) => ref.getAttribute('data-epub-noteref'))).toEqual(['later', '1', '1']);
+    expect(refs.map((ref) => ref.textContent)).toEqual(['1', '2', '2']);
+    const container = fragment.querySelector('[data-epub-footnotes]');
+    expect(container).not.toBeNull();
+    const asides = [...container!.querySelectorAll('aside[data-epub-footnote]')];
+    expect(asides.map((el) => el.getAttribute('data-epub-footnote'))).toEqual(['later', '1']);
+    const firstBody = asides[1];
+    expect(firstBody.querySelector('strong')?.textContent).toBe('加粗');
+    expect(firstBody.querySelector('br')).not.toBeNull();
+    expect(firstBody.querySelector('img')?.getAttribute('src')).toBe('https://cdn.test/f.png?sig=SECRET');
+    expect(fragment.textContent).toContain('[^1]: 重复定义正文');
+    expect(fragment.textContent).toContain('[^unused]: 未引用定义内容');
+    expect(fragment.textContent).toContain('[^missing]');
+    expect(fragment.querySelectorAll('sup[data-epub-noteref]')).toHaveLength(3);
+  });
+
+  it('脚注定义正文禁用递归脚注，图片仍进入资源阶段', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const md = '引用[^a]\n\n[^a]: 见 [^b] 和 ![图](https://cdn.test/a.png)\n\n[^b]: 另一条';
+    const fragment = markdownToEpubFragment(md, false);
+    const refs = [...fragment.querySelectorAll('sup[data-epub-noteref]')];
+    expect(refs).toHaveLength(1);
+    expect(refs[0].getAttribute('data-epub-noteref')).toBe('a');
+    const aside = fragment.querySelector('aside[data-epub-footnote="a"]')!;
+    expect(aside.textContent).toContain('[^b]');
+    expect(aside.querySelector('img')?.getAttribute('src')).toBe('https://cdn.test/a.png');
+  });
+
+  it('保留公式占位而不生成通用双层 KaTeX 输出', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const fragment = markdownToEpubFragment('行内 $x^2$ 与块公式：\n\n$$ \\frac{a}{b} $$', false);
+    expect(fragment.querySelector('.katex')).toBeNull();
+    expect(fragment.querySelector('.katex-html')).toBeNull();
+    const placeholders = [...fragment.querySelectorAll('[data-latex]')];
+    expect(placeholders.map((el) => el.getAttribute('data-latex'))).toEqual(['x^2', '\\frac{a}{b}']);
+    expect(placeholders[1].getAttribute('data-type')).toBe('math-block');
+  });
+
+  it('details 展开为 callout，summary 转首段加粗，嵌套 details 递归展开并保留公式与图片', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const md = [
+      '前文',
+      '',
+      '<details open><summary>外层标题</summary>',
+      '外层正文 **粗体** $x^2$',
+      '',
+      '<details><summary>内层标题</summary>',
+      '内层正文 ![图](https://cdn.test/in.png)',
+      '',
+      '</details>',
+      '</details>',
+      '',
+      '后文',
+    ].join('\n');
+    const fragment = markdownToEpubFragment(md, false);
+    expect(fragment.querySelector('details, summary')).toBeNull();
+    const callouts = [...fragment.querySelectorAll('div.callout')];
+    expect(callouts).toHaveLength(2);
+    expect(callouts[0].querySelector('p > strong')?.textContent).toBe('外层标题');
+    expect(callouts[1].querySelector('p > strong')?.textContent).toBe('内层标题');
+    expect(callouts[0].querySelector(':scope > p ~ .raw-details-body strong')?.textContent).toBe('粗体');
+    expect(fragment.querySelectorAll('[data-latex]')).toHaveLength(1);
+    expect(fragment.querySelector('img')?.getAttribute('src')).toBe('https://cdn.test/in.png');
+    expect(fragment.textContent).toContain('后文');
+  });
+
+  it('任务清单静态为勾选符号，表格不包 table-scroll', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const fragment = markdownToEpubFragment('- [x] 完成\n- [ ] 待办\n\n| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |', false);
+    expect(fragment.querySelector('input')).toBeNull();
+    const list = fragment.querySelector('ul.tasks')!;
+    expect(list).not.toBeNull();
+    expect(list.querySelectorAll('li')).toHaveLength(2);
+    expect(list.textContent).toContain('☑ 完成');
+    expect(list.textContent).toContain('☐ 待办');
+    expect(fragment.querySelector('.table-scroll')).toBeNull();
+    expect(fragment.querySelector('table')).not.toBeNull();
+  });
+
+  it('EPUB 解析不污染普通渲染结果', async () => {
+    const { markdownToEpubFragment } = await import('../markdown');
+    const md = '![TOKEN](//invalid.test/x?a=b)\n\n$x^2$';
+    markdownToEpubFragment(md, false);
+    const normal = markdownToCleanHtml(md, { renderMath: true, softLineBreaks: false });
+    expect(normal).toContain('TOKEN');
+    expect(normal).toContain('class="katex"');
   });
 });

@@ -141,3 +141,30 @@ describe('双向滚动', () => {
     expect(intent.accepts(1, 42)).toBe(true);
   });
 });
+
+describe('预览行号锚点', () => {
+  it('关闭同步滚动只停联动，预览锚点继续可查；完整重置才清空', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} });
+    const scroll = createSplitScroll([], () => {});
+    const second = document.createElement('h2');
+    const third = document.createElement('h3');
+    scroll.setPreview([{ element: second, line: 4 }, { element: third, line: 8 }]);
+    expect(scroll.previewAnchor(4)).toBe(second);
+    expect(scroll.previewAnchor(8)).toBe(third);
+    expect(scroll.previewAnchor(5)).toBeNull();
+    // 关闭同步滚动期间编辑 / 停止联动都不清空预览锚点
+    scroll.editing(0);
+    scroll.stop(false);
+    expect(scroll.previewAnchor(4)).toBe(second);
+    expect(scroll.previewAnchor(8)).toBe(third);
+    // 预览重新渲染后替换为新节点，旧行号不再残留
+    const fresh = document.createElement('h2');
+    scroll.setPreview([{ element: fresh, line: 4 }]);
+    expect(scroll.previewAnchor(4)).toBe(fresh);
+    expect(scroll.previewAnchor(8)).toBeNull();
+    // 关闭分屏 / 重置分屏时清空
+    scroll.stop();
+    expect(scroll.previewAnchor(4)).toBeNull();
+    vi.unstubAllGlobals();
+  });
+});

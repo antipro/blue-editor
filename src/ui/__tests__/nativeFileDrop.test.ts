@@ -7,6 +7,8 @@ const classify = vi.fn(async (paths: string[]): Promise<ClassifiedDroppedPath[]>
 const openFile = vi.fn(async (_path: string): Promise<unknown> => undefined);
 const openDir = vi.fn(async (_path: string) => {});
 const toast = vi.fn();
+const insertImages = vi.fn(async (_paths: string[]) => {});
+let imageTarget = 0;
 const unsubscribe = vi.fn();
 let emit: (event: NativeDragDropPayload) => void;
 let destroy: () => void;
@@ -30,6 +32,8 @@ beforeEach(async () => {
     classifyDroppedPaths: classify,
     openWorkspaceDir: openDir,
     openFileByPath: openFile,
+    insertDroppedImages: insertImages,
+    getImageTarget: () => imageTarget,
     showToast: toast,
   });
   overlay = document.querySelector('.native-drop-overlay')!;
@@ -127,6 +131,53 @@ describe('原生拖放提示', () => {
   });
 });
 
+describe('从资源管理器拖入图片', () => {
+  const image = (path: string): ClassifiedDroppedPath => ({ path, kind: 'image' });
+
+  it('纯图片只交给编辑器，按拖入顺序去重', async () => {
+    enter();
+    expect(overlay.textContent).toBe('松开以打开文档、文件夹或插入图片');
+    classify.mockResolvedValueOnce(['C:/a.png', 'c:\\a.png', 'B.jpg'].map(image));
+    await drop('图片');
+    expect(insertImages).toHaveBeenCalledExactlyOnceWith(['C:/a.png', 'B.jpg']);
+    expect(openFile).not.toHaveBeenCalled();
+    expect(openDir).not.toHaveBeenCalled();
+  });
+
+  it('混入文档时先打开文档，提示图片单独拖入', async () => {
+    classify.mockResolvedValueOnce([image('a.png'), markdown('b.md')]);
+    await drop('a.png', 'b.md');
+    expect(openFile).toHaveBeenCalledOnce();
+    expect(insertImages).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith('图片请单独拖入要插入的文档');
+  });
+
+  it('有无法访问的项目、超过上限或分类时切换文档，都提示后停止', async () => {
+    classify.mockResolvedValueOnce([image('a.png'), { path: 'b', kind: 'unavailable' }]);
+    await drop('a.png', 'b');
+    expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('无法访问'));
+    const batch = Array.from({ length: 21 }, (_, i) => `${i}.png`);
+    classify.mockResolvedValueOnce(batch.map(image));
+    await drop(...batch);
+    expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('20 张'));
+    classify.mockResolvedValueOnce([image('a.png')]);
+    const task = drop('a.png');
+    imageTarget++;
+    await task;
+    expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('文档已切换'));
+    expect(insertImages).not.toHaveBeenCalled();
+  });
+
+  it('插入失败时提示并允许下一次重试', async () => {
+    classify.mockResolvedValueOnce([image('a.png')]).mockResolvedValueOnce([image('b.png')]);
+    insertImages.mockRejectedValueOnce(new Error('插入失败'));
+    await drop('a.png');
+    expect(toast).toHaveBeenCalledWith('图片未能插入，请重试');
+    await drop('b.png');
+    expect(insertImages).toHaveBeenLastCalledWith(['b.png']);
+  });
+});
+
 describe('顺序打开拖入的项目', () => {
   it('弹窗已打开或分类期间打开都静默停止', async () => {
     const dlg = dialog();
@@ -163,7 +214,8 @@ describe('顺序打开拖入的项目', () => {
     expect(order).toEqual(['dir', 'C:/a.md', 'b.txt']);
     expect(openDir).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledOnce();
-    expect(toast).toHaveBeenCalledWith('已打开第一个文件夹，其余 1 个文件夹未切换；已跳过 3 个不支持或无法访问的项目');
+    expect(insertImages).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith('已打开第一个文件夹，其余 1 个文件夹未切换；图片请单独拖入要插入的文档；已跳过 2 个不支持或无法访问的项目');
   });
 
   it('超过 100 项不分类，正好 100 项只打开前 20 个不同文档', async () => {
@@ -184,8 +236,7 @@ describe('顺序打开拖入的项目', () => {
   });
 
   it.each([
-    ['image', '暂不支持拖入图片，请复制后粘贴'],
-    ['unsupported', '支持拖入 Markdown、文本文件或文件夹'],
+    ['unsupported', '支持拖入 Markdown、文本文件、文件夹或图片'],
     ['unavailable', '无法访问拖入的文件或文件夹'],
   ] as const)('%s 给出对应提示', async (kind, message) => {
     classify.mockResolvedValueOnce([{ path: 'a', kind }]);

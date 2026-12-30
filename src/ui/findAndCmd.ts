@@ -9,11 +9,11 @@ import { bridge, isMac, wasSettingsLoadFailed, type AppSettings } from '../servi
 import { SKINS, getSkinMeta } from '../styles/skins';
 import { $ } from './dom';
 import { hitIndexForLine } from './tabSafety';
-import type { SidebarPane, SidebarOptions } from './sidebarState';
+import { normalizeOutlineDock, type OutlineDock, type SidebarPane, type SidebarOptions } from './sidebarState';
 import { closeTreeContextMenu, closeWorkspaceDir, getWorkspaceFilesFlat, hasWorkspaceDir } from './fileTree';
 import { openHelpDialog } from './helpDialog';
 import { openHistoryDialog } from './historyDialog';
-import { handleExportDocx, handleExportHtml, handleExportPdf, openPublishDialog } from './publishDialog';
+import { handleExportDocx, handleExportEpub, handleExportHtml, handleExportPdf, openPublishDialog } from './publishDialog';
 import { openSettingsDialog, setAutoSave, setReadingTime, setSoftLineBreaks } from './settingsDialog';
 import {
   activateCustomTheme,
@@ -36,6 +36,10 @@ import {
 import { openUpdateDialog } from './updateDialog';
 
 export interface FindCmdDeps {
+  blockReviewEdit?: () => boolean;
+  toggleReview?: () => void;
+  openReview?: () => void;
+  copyReview?: () => void;
   isLargeFile?: () => boolean;
   prepare?: () => boolean;
   revision?: () => number | undefined;
@@ -51,6 +55,8 @@ export interface FindCmdDeps {
   getSettings: () => AppSettings;
   showToast: (msg: string) => void;
   toggleSidebar: (force?: boolean, persist?: boolean) => void;
+  /** 把大纲停靠到左侧或右侧；只在执行对应命令时读取，渲染命令列表时不调用 */
+  setOutlineDock?: (target: OutlineDock) => void;
   /** byUser 标记用户主动切页（包括不写入偏好的入口），后台恢复收尾不得再改回旧页签 */
   switchSidebarPane: (pane: SidebarPane, opts?: SidebarOptions & { byUser?: boolean }) => void;
   toggleSplitPane: (force?: boolean) => void;
@@ -89,7 +95,7 @@ let findTerm = '';
 let findIdx = -1;
 let foundAt = '';
 const large = () => !!d().isLargeFile?.();
-const version = () => `${d().getActiveTabId?.()}/${d().revision?.()}`;
+const version = () => `${d().getActiveTabId?.()}/${d().revision?.()}/${d().isSourceMode()}`;
 const patternFor = (term: string) => new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
 function findLarge(term: string, step: number, start?: number) {
   const text = $<HTMLTextAreaElement>('source-editor').value;
@@ -131,7 +137,11 @@ export function isFindBarFocused(): boolean {
 }
 
 export function closeFindBar(): void {
-  $('findbar').classList.add('hidden');
+  const bar = $('findbar');
+  bar.classList.add('hidden');
+  // 焦点可能在查找、替换输入框或条内按钮上，统一在这里收起再交还正文。
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && bar.contains(active)) active.blur();
   $('find-input').blur();
   findHits = [];
   findIdx = -1;
@@ -184,10 +194,11 @@ function showFindMatch(range: { from: number; to: number } | null): void {
   else d().getEditorHost().showFindMatch(range);
 }
 
-export function rebuildFindHits(term: string): void {
+export function rebuildFindHits(term: string, anchorPos?: number): void {
   findHits = [];
   findIdx = -1;
   findTerm = term;
+  foundAt = version();
   if (large()) { $('find-count').textContent = ''; return; }
   if (!term) {
     $('find-count').textContent = '0/0';
@@ -196,11 +207,22 @@ export function rebuildFindHits(term: string): void {
   }
   // 直接在原文上匹配，避免 İ 等字符转小写后改变后续位置。
   const pattern = patternFor(term);
-  const collect = (text: string, pos: number) => {
+  const scan = (text: string, pos: number) => {
     for (const match of text.matchAll(pattern)) {
       const from = pos + match.index;
       findHits.push({ from, to: from + match[0].length, text: match[0] });
     }
+  };
+  const collect = (text: string, pos: number) => {
+    // 替换后的锚点落在某个文本片段内部时，在锚点处拆成前后两段分别扫描，
+    // 避免锚点前的旧匹配抢先占位，把紧邻锚点的重叠匹配漏掉。
+    if (anchorPos !== undefined && pos < anchorPos && anchorPos < pos + text.length) {
+      const localAnchor = anchorPos - pos;
+      scan(text.slice(0, localAnchor), pos);
+      scan(text.slice(localAnchor), pos + localAnchor);
+      return;
+    }
+    scan(text, pos);
   };
   if (d().isSourceMode()) collect($<HTMLTextAreaElement>('source-editor').value, 0);
   else d().getEditorHost().editor.state.doc.descendants((node, pos) => {
@@ -210,20 +232,63 @@ export function rebuildFindHits(term: string): void {
   if (!findHits.length) showFindMatch(null);
 }
 
+// 从 afterPos 起往后找第一个起点不小于 afterPos 的真实匹配，找不到返回 null。
+function findNextHitFrom(term: string, afterPos: number): number | null {
+  const pattern = patternFor(term);
+  if (d().isSourceMode()) {
+    const text = $<HTMLTextAreaElement>('source-editor').value;
+    if (afterPos >= text.length) return null;
+    const match = pattern.exec(text.slice(afterPos));
+    return match ? afterPos + match.index : null;
+  }
+  let found = -1;
+  d().getEditorHost().editor.state.doc.descendants((node, pos) => {
+    if (found >= 0 || !node.isText || !node.text) return;
+    if (pos + node.text.length <= afterPos) return;
+    const localStart = Math.max(0, afterPos - pos);
+    const match = pattern.exec(node.text.slice(localStart));
+    if (match) found = pos + localStart + match.index;
+  });
+  return found >= 0 ? found : null;
+}
+
 export function jumpFind(step: number): void {
   const term = $<HTMLInputElement>('find-input').value;
   if (!term) return;
   if (large()) return findLarge(term, step);
-  if (!findHits.length) rebuildFindHits(term);
+  // 两种编辑视图都在输入时递增版本号，只在用户继续查找时重算位置。
+  const stale = findTerm === term && foundAt !== version();
+  if (stale || findTerm !== term || !findHits.length) rebuildFindHits(term);
   if (!findHits.length) return;
-  findIdx = ((findIdx + step) % findHits.length + findHits.length) % findHits.length;
+  if (stale) {
+    const src = d().isSourceMode() ? $<HTMLTextAreaElement>('source-editor') : null;
+    const selection = src ? null : d().getEditorHost().editor.state.selection;
+    if (step > 0) {
+      const cursor = src ? src.selectionEnd : selection.to;
+      const next = findHits.findIndex(hit => hit.from >= cursor);
+      findIdx = next < 0 ? 0 : next;
+    } else {
+      const cursor = src ? src.selectionStart : selection.from;
+      findIdx = findHits.length - 1;
+      while (findIdx >= 0 && findHits[findIdx].to > cursor) findIdx--;
+      if (findIdx < 0) findIdx = findHits.length - 1;
+    }
+  } else {
+    if (findIdx < 0 && step < 0) findIdx = 0;
+    findIdx = ((findIdx + step) % findHits.length + findHits.length) % findHits.length;
+  }
   const { from, to } = findHits[findIdx];
   showFindMatch({ from, to });
   $('find-count').textContent = `${findIdx + 1}/${findHits.length}`;
 }
 
 function replaceCurrentHit(): void {
-  if (d().prepare?.() === false || (large() && foundAt !== version())) return;
+  if (d().blockReviewEdit?.()) return;
+  if (d().prepare?.() === false) return;
+  if (foundAt !== version()) {
+    if (!large()) jumpFind(1);
+    return;
+  }
   if (findIdx < 0 || findIdx >= findHits.length) return;
   const rep = $<HTMLInputElement>('replace-input').value;
   const hit = findHits[findIdx];
@@ -236,16 +301,37 @@ function replaceCurrentHit(): void {
     resetFindHits();
     return;
   }
+  let afterPos: number;
   if (src) {
     src.setRangeText(rep, hit.from, hit.to);
     src.dispatchEvent(new Event('input', { bubbles: true }));
-  } else view.dispatch(state.tr.insertText(rep, hit.from, hit.to).setMeta('blueBulkEdit', true));
+    afterPos = hit.from + rep.length;
+  } else {
+    const tr = state.tr.insertText(rep, hit.from, hit.to).setMeta('blueBulkEdit', true);
+    // 替换后的结束位置：新词包含旧词时从新词之后继续找，避免卡在刚改过的位置。
+    afterPos = tr.mapping.map(hit.to, 1);
+    view.dispatch(tr);
+  }
   if (large()) return findLarge(term, 1, hit.from + rep.length);
-  rebuildFindHits(term);
-  jumpFind(1);
+  const nextFrom = findNextHitFrom(term, afterPos);
+  if (nextFrom !== null) {
+    // 在下一个真实匹配处切分：既选中它继续往后替换，也保留它前面由替换合并产生的新匹配。
+    rebuildFindHits(term, nextFrom);
+    const next = findHits.findIndex(item => item.from === nextFrom);
+    findIdx = next < 0 ? 0 : next;
+  } else {
+    // 后方没有匹配时折回文首，全文完整扫描，不在锚点处切分。
+    rebuildFindHits(term);
+    findIdx = findHits.length ? 0 : -1;
+  }
+  if (!findHits.length) return;
+  const { from, to } = findHits[findIdx];
+  showFindMatch({ from, to });
+  $('find-count').textContent = `${findIdx + 1}/${findHits.length}`;
 }
 
 function replaceAllHits(): void {
+  if (d().blockReviewEdit?.()) return;
   if (large()) return d().showToast('大文件暂不支持全部替换，请逐处替换');
   if (d().prepare?.() === false || large()) return;
   const term = $<HTMLInputElement>('find-input').value;
@@ -293,7 +379,7 @@ function replaceAllHits(): void {
   }
   if (src) src.dispatchEvent(new Event('input', { bubbles: true }));
   else editor.view.dispatch(tr);
-  d().showToast(`已替换 ${count} 处${src ? '' : '（可按 Ctrl+Z 撤销）'}`);
+  d().showToast(`已替换 ${count} 处${src ? '' : `（可按 ${isMac() ? '⌘+Z' : 'Ctrl+Z'} 撤销）`}`);
   rebuildFindHits(term);
   if (findHits.length) showFindMatch(null);
 }
@@ -383,6 +469,7 @@ function captureInsertion() {
   const { editor } = d().getEditorHost();
   const { doc, selection } = editor.state;
   return () => {
+    if (d().blockReviewEdit?.()) return;
     if (tab !== d().getActiveTabId?.() || src !== activeSource()
       || (src ? value !== src.value : editor !== d().getEditorHost().editor || doc !== editor.state.doc
         || !selection.eq(editor.state.selection))) {
@@ -397,6 +484,7 @@ let insertAtOpening: () => void;
 
 /** 命令面板改标题级别：只在所见即所得视图生效，源码或分屏右栏源码中提示切回左侧正文 */
 function changeHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6): void {
+  if (d().blockReviewEdit?.()) return;
   if (d().isSourceMode() || activeSource()) {
     d().showToast('请切回左侧正文后再修改标题级别');
     return;
@@ -410,6 +498,7 @@ function changeHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6): void {
 
 /** 命令面板切换引用块：保护规则与标题命令一致，源码或分屏右栏源码中不误改左侧富文本正文 */
 function toggleBlockquoteFromPalette(): void {
+  if (d().blockReviewEdit?.()) return;
   if (d().isSourceMode() || activeSource()) {
     d().showToast('请切回左侧正文后再切换引用块');
     return;
@@ -433,7 +522,12 @@ function collectCommands(): CmdEntry[] {
   const base: CmdEntry[] = [
     { title: '一稿多发：公众号 / 知乎 / 掘金', sub: '全内联样式一键复制', kbd: 'Ctrl+Shift+C', run: () => openPublishDialog('wechat') },
     { title: '小红书 / 朋友圈金句卡片', sub: '2x 高清分享图生成器', run: () => openPublishDialog('card') },
+    { title: '多页图文卡片', sub: '将整篇文章分成多张 3:4 图片，逐页预览或保存', run: () => openPublishDialog('card', undefined, 'multi') },
+    { title: '切换只读审阅模式', sub: '锁定原稿，或恢复编辑', run: () => d().toggleReview?.() },
+    { title: '打开批注栏', sub: '查看摘录和修改意见', run: () => d().openReview?.() },
+    { title: '复制修改意见给 AI', sub: '整理本篇批注，记下本轮原稿', run: () => d().copyReview?.() },
     { title: '导出 Word 文档 (.docx)', sub: '内置生成，无需安装 Pandoc', run: () => void handleExportDocx() },
+    { title: '导出 EPUB 电子书 (.epub)', sub: '内置生成，无需安装 Pandoc', run: () => void handleExportEpub() },
     { title: '导出单文件 HTML', sub: '本地图片内嵌为单文件', run: () => void handleExportHtml() },
     { title: '导出无页眉页脚 PDF (.pdf)', sub: '离屏静默直出，无需 WPS / Word / Pandoc', run: () => void handleExportPdf() },
     { title: '打开设置中心', sub: '皮肤、字号、自定义 CSS 与界面偏好', kbd: 'Ctrl+,', run: () => void openSettingsDialog() },
@@ -478,6 +572,13 @@ function collectCommands(): CmdEntry[] {
     { title: '切换源码视图', sub: '所见即所得 ↔ 纯净源码', kbd: 'Ctrl+/', run: () => d().toggleSourceMode() },
     { title: '切换沉浸模式', sub: '收起侧栏，居中写作', kbd: 'F11', run: d().toggleImmersive },
     { title: '大纲目录', sub: '按章节或段落跳转', kbd: 'Ctrl+J', run: d().togglePeek },
+    {
+      title: normalizeOutlineDock(settings.outlineDock) === 'right' ? '大纲收回左侧' : '大纲停靠到右侧',
+      sub: normalizeOutlineDock(settings.outlineDock) === 'right'
+        ? '移回左侧栏并显示大纲，空间不够时也会取消自动停靠'
+        : '把大纲移到正文右边，一边看文件或搜索一边看章节',
+      run: () => d().setOutlineDock?.(normalizeOutlineDock(settings.outlineDock) === 'right' ? 'left' : 'right'),
+    },
     { title: '沉浸背景：晨雾', sub: '让两侧的柔光融入纸面', run: () => d().setImmersiveWing('mist') },
     { title: '沉浸背景：书案', sub: '让纸张边缘落下一层浅影', run: () => d().setImmersiveWing('desk') },
     { title: '重置分屏为左右等宽', sub: '也可以双击分屏中线', run: d().resetSplitRatio },
@@ -650,6 +751,10 @@ export function bindFindAndCmdEvents(): void {
       e.preventDefault();
       jumpFind(e.shiftKey ? -1 : 1);
     }
+  });
+  // Esc 挂在查找条容器上：焦点在查找、替换输入框或条内按钮时都能关闭并交还正文焦点。
+  $('findbar').addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       closeFindBar();

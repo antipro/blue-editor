@@ -2,7 +2,18 @@
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => document.querySelectorAll(selector);
-const root = document.documentElement;
+function redirectPractice() {
+  const { hash } = location;
+  if (hash !== '#try' && !hash.startsWith('#try=')) return false;
+  const guide = new URL('./guide/', location.href);
+  if (!['http:', 'https:'].includes(guide.protocol) || guide.origin !== location.origin) return false;
+  const scene = hash.slice(5);
+  if (['cn-fix', 'split', 'themes', 'wechat', 'quote'].includes(scene)) guide.hash = `task-${scene}`;
+  location.replace(guide.href);
+  return true;
+}
+window.addEventListener('hashchange', redirectPractice);
+
 let toastTimer;
 function notify(text) {
   clearTimeout(toastTimer);
@@ -10,46 +21,7 @@ function notify(text) {
   toastTimer = setTimeout(() => { $('#notice').textContent = ''; }, 1800);
 }
 
-// 与桌面版 skins.ts 的纸张、桌面和点墨颜色保持一致。
-const skins = [
-  ['porcelain', '青瓷', '#FCFEFF', '#E1EEF2', '#1954BC'],
-  ['paper', '笺纸', '#FFF4DB', '#EDDBBA', '#9F3021'],
-  ['editorial', '刊物', '#F5F6EC', '#D8E2D6', '#005B40'],
-  ['midnight', '深靛', '#182740', '#0D172C', '#7DCFFF'],
-  ['obsidian', '玄石', '#1C1E1B', '#10110F', '#B7D77D'],
-  ['dusk', '松烟', '#201C18', '#161311', '#D4A36A'],
-];
-function setSkin(id) {
-  const [skin, name] = skins.find(item => item[0] === id) || skins[0];
-  root.dataset.skin = skin;
-  $('#skin-name').textContent = name;
-  for (const button of $$('[data-theme]')) button.setAttribute('aria-pressed', button.dataset.theme === skin);
-  document.dispatchEvent(new Event('skinchange'));
-}
-for (const [id, name, page, panel, accent] of skins) {
-  for (const parent of [$('#palette'), $('#swatches')]) {
-    const button = document.createElement('button');
-    button.dataset.theme = id;
-    button.setAttribute('aria-label', name);
-    button.title = name;
-    if (parent.id === 'palette') {
-      button.style.setProperty('--dot', accent);
-    } else {
-      const label = document.createElement('span');
-      label.textContent = name;
-      button.append(label);
-      button.style.setProperty('--panel', panel);
-      button.style.setProperty('--page', page);
-      button.style.setProperty('--dye', accent);
-    }
-    button.addEventListener('click', () => {
-      setSkin(id);
-      try { localStorage.setItem('blue-editor:skin', id); } catch { /* 禁用存储时仅本页生效。 */ }
-    });
-    parent.append(button);
-  }
-}
-try { setSkin(localStorage.getItem('blue-editor:skin')); } catch { setSkin('porcelain'); }
+blueSkin.render($('#palette'));
 
 const commands = {
   scoop: 'scoop bucket add betterblueblue https://github.com/betterblueblue/scoop-bucket\nscoop install betterblueblue/blue-editor',
@@ -78,8 +50,7 @@ function showQuickDownload() {
   const windows = recommended === 'windows';
   quick.href = $(`#${recommended}`).href;
   quick.querySelector('use').setAttribute('href', windows ? '#win' : '#apple');
-  quick.querySelector('span').textContent = windows ? '下载 Windows 版' :
-    `下载 Mac 版 · ${recommended === 'intel' ? 'Intel' : 'Apple Silicon'}`;
+  quick.title = windows ? 'Windows · x64' : `macOS · ${recommended === 'intel' ? 'Intel' : 'Apple Silicon'}`;
 }
 if (/^Win/i.test(platform)) recommended = 'windows';
 if (platform === 'macOS' || (/^Mac/i.test(platform) && navigator.maxTouchPoints < 2)) {
@@ -113,7 +84,7 @@ function applyRelease(release) {
     const url = `https://github.com/${repo}/releases/download/${tag}/${name}`;
     const asset = assets.find(item => item?.name === name && item.browser_download_url === url);
     if (!asset || !Number.isSafeInteger(asset.size) || asset.size <= 0) return false;
-    files.push({id, url, size: `${(asset.size / 1048576).toFixed(2)} MB`});
+    files.push({id, url, size: `${(asset.size / 1048576).toFixed(2)} MiB`});
   }
   for (const {id, url, size} of files) {
     $(`#${id}`).href = url;
@@ -150,4 +121,4 @@ async function syncRelease() {
   } catch { /* 断网、限流或超时，保留 HTML 自带的下载信息。 */ }
   finally { clearTimeout(timer); }
 }
-syncRelease();
+if (!redirectPractice()) syncRelease();

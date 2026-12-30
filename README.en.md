@@ -6,7 +6,7 @@
 
 <p align="center">
   A fast, local Markdown editor for WYSIWYG writing and publishing<br>
-  Tauri 2 + Rust + ProseMirror · ~3.45 MB Installer · Windows &amp; macOS
+  Tauri 2 + Rust + ProseMirror · 3.37 MiB Windows Installer · Windows &amp; macOS
 </p>
 
 <p align="center">
@@ -33,11 +33,23 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+**New in v1.15.0** · [Review and annotate AI drafts](docs/USER_GUIDE.md#ai-稿件审阅与批注) · [Multi-page 3:4 cards](docs/USER_GUIDE.md#多页-34-图文卡片)
+
 ![Blue Editor v1.9.9 demo: the main editor in Porcelain, large Mermaid diagram preview, switching between six themes, Midnight split view, a Pine Ink quote card, and the WeChat 375 px phone preview](docs/screenshots/demo.gif)
 
 ## Features
 
-Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the native desktop installer around 3.45 MB.
+Blue Editor reads and writes local Markdown files. You can work offline without an account. Using the system webview keeps the Windows installer at 3.37 MiB.
+
+### Review and annotate AI drafts
+
+Click the lock in the top bar to review a draft in read-only mode. Select a passage and add a comment. From **批注** next to the outline, copy all feedback in one click and paste it into your external agent. Each request includes the original passage and its section heading, with the file name or workspace-relative path at the top. Once the agent edits the same file, choose **查看本轮差异** to step through word-level changes. Mark the draft as reviewed to compare the next round against this version.
+
+Review works locally without an AI model. Blue Editor stores comments separately on your device and leaves them out of the Markdown file, published text, and exports.
+
+### Multi-page 3:4 cards
+
+Open **发布 / 导出 → 金句卡 → 多页图文** to turn the whole article into a set of 900 × 1200 PNGs. Pick one of six themes with distinct vector patterns, add a cover and byline, and let the text flow across pages. You can also start a new page at each `##` heading or `---` divider. Each PNG matches its preview pixel for pixel. Copy one page or export the numbered set to a new subfolder. Repeat exports get a unique folder name so earlier sets stay intact.
 
 ### Two writing modes
 
@@ -55,7 +67,7 @@ On wide screens, choose Morning Mist (晨雾) or Writing Desk (书案) for the m
 
 - **Document outline**: Press `Ctrl+J` (`Cmd+J` on macOS) in any mode, or click **大纲目录** at the top left in immersive mode. Click a heading to jump to it. Notes without headings show the opening words of each paragraph instead. Use `↑` and `↓` to select, `Enter` to jump, or `Esc` to close. When you open a single `.md` file, the sidebar temporarily switches to the outline, and you can open the containing folder or close the current folder in one click.
 
-### Six themes inspired by the Chinese study
+### Six built-in light and dark themes
 
 The light themes are Porcelain (青瓷), Cinnabar (笺纸), and Gazette (刊物). The dark themes range from cool to warm: Midnight (深靛) uses deep blues, Basalt (玄石) a neutral matte charcoal, and Pine Ink (松烟) a warm tea-brown ink with amber accents inspired by pine resin. Hover over the palette in the bottom bar to preview a theme, or follow the system appearance.
 
@@ -63,9 +75,10 @@ The light themes are Porcelain (青瓷), Cinnabar (笺纸), and Gazette (刊物)
 
 - **Local history**: Blue Editor saves drafts automatically, keeps up to 100 snapshots, and watches for changes made by other apps. Compare edits line by line before restoring a version.
 - **WYSIWYG editing**: Type `/` to insert a block or select text to add a link. Preview equations live with KaTeX and read code with syntax highlighting. Fix Chinese punctuation and spacing in one click, then undo the entire pass with `Ctrl+Z`.
-- **Native Mermaid diagrams**: Write a `` ```mermaid `` code block directly in your document to draw 9 common diagram types, including flowcharts, sequence diagrams, state diagrams, class diagrams, ER diagrams, Gantt charts, mind maps, Git graphs, and pie charts. You can also insert ready-made examples from the `/` menu or the `Ctrl+K` command palette. Diagrams load on demand, so documents without diagrams stay light and open instantly, and their colors follow all six themes as well as the system light/dark mode. Wide diagrams scale to fit by default, and you can zoom in and drag to pan. Open any diagram in a separate dialog for a large preview, or export a single diagram as SVG or PNG with the current theme's background; whole documents can also be exported to images, PDF, single-file HTML, and Word.
+- **Native Mermaid diagrams**: Write a `` ```mermaid `` code block directly in your document to draw 9 common diagram types, including flowcharts, sequence diagrams, state diagrams, class diagrams, ER diagrams, Gantt charts, mind maps, Git graphs, and pie charts. You can also insert ready-made examples from the `/` menu or the `Ctrl+K` command palette. Diagrams load on demand, so documents without diagrams stay light and open instantly, and their colors follow all six themes as well as the system light/dark mode. Wide diagrams scale to fit by default, and you can zoom in and drag to pan. Open any diagram in a separate dialog for a large preview, or export a single diagram as SVG or PNG with the current theme's background; whole documents can also be exported to images, PDF, single-file HTML, Word, and EPUB 3. EPUB books include diagrams as PNG images for offline reading.
 - **Publish across platforms**: Check the layout in a 375 px mobile preview, then copy formatted text for WeChat Official Accounts, Zhihu, or Juejin in one click. The WeChat format turns external links into footnotes. Turn a selection into a 2× PNG quote card for Xiaohongshu or WeChat Moments.
-- **Export**: Save as an HD long image (PNG, with desktop and mobile layouts), Word (`.docx`), single-file HTML, or PDF without headers or footers. No Office or Pandoc required. Plain Markdown badges are laid out in a centered row that stays aligned in the editor, publish preview, and print. For very long articles, long-image export automatically steps down the scale between 1× and 2×.
+- **External changes and image uploads**: Open files and the folder tree refresh automatically when you make changes in another app. Optional uploads through a local PicGo or PicList client are off by default and apply to newly pasted or dropped images.
+- **Export**: Save as an HD long image (PNG, with desktop and mobile layouts), Word (`.docx`), EPUB 3 (`.epub`), single-file HTML, or PDF without headers or footers. No Office or Pandoc required. EPUB books work offline. Long documents split into chapters automatically, with both EPUB 3 and NCX tables of contents for newer and older readers. Plain Markdown badges are laid out in a centered row that stays aligned in the editor, publish preview, and print. For very long articles, long-image export automatically steps down the scale between 1× and 2×.
 
 ## Design Philosophy and Boundaries
 
@@ -75,7 +88,7 @@ The earliest v0.5.x releases were built with Electron and Vditor. The installer 
 
 ### How it differs from Typora
 
-Typora is a classic, mature paid editor, polished over many years with a strong ecosystem around it. Blue Editor is not meant to replace it. It leans instead toward being ready out of the box for everyday writing and publishing: it is free and open source under the MIT license, easy on the eyes, and ships with six Chinese study-inspired themes, one-click Chinese typography cleanup, math formulas, nine Mermaid diagram types, and a local version history. When a draft is done, you can copy it straight to WeChat Official Accounts, Zhihu, or Juejin in one click, or export it as an HD long image, Word, PDF, single-file HTML, or a quote card, without hunting for themes, installing plugins, or fighting with formatting.
+Typora is a classic, mature paid editor, polished over many years with a strong ecosystem around it. Blue Editor is not meant to replace it. It leans instead toward being ready out of the box for everyday writing and publishing: it is free and open source under the MIT license, easy on the eyes, and ships with six built-in light and dark themes, one-click Chinese typography cleanup, math formulas, nine Mermaid diagram types, and a local version history. When a draft is done, you can copy it straight to WeChat Official Accounts, Zhihu, or Juejin in one click, or export it as an HD long image, Word, PDF, single-file HTML, an offline EPUB 3 book (no Pandoc required), or a quote card, without hunting for themes, installing plugins, or fighting with formatting.
 
 ### Who it is for
 
@@ -83,7 +96,7 @@ People who write articles, technical notes, work summaries, and long-form posts 
 
 ### What it is not meant for
 
-Blue Editor is a WYSIWYG editor built for everyday writing, and it is not meant to stretch far beyond that. It is not the right tool for opening huge Markdown or log files tens of megabytes, hundreds of megabytes, or even several gigabytes in size. The app does include tiered safeguards for large files so it will not simply freeze, but for reading and searching text that large, VS Code, Sublime Text, or a dedicated large-file viewer will serve you better. And to keep the interface clean and the installer small, we do not currently plan to build in AI chat or autocompletion, cloud sync accounts, or a Word-style permanent toolbar.
+Blue Editor is a WYSIWYG editor built for everyday writing, and it is not meant to stretch far beyond that. It is not the right tool for opening huge Markdown or log files tens of megabytes, hundreds of megabytes, or even several gigabytes in size. The app does include tiered safeguards for large files so it will not simply freeze, but for reading and searching text that large, VS Code, Sublime Text, or a dedicated large-file viewer will serve you better. And to keep the interface clean and the installer small, we do not currently plan to build in AI chat or autocompletion, cloud sync accounts, a Word-style permanent toolbar, or a universal importer that converts complex Word, PDF, or HTML documents into Markdown. That kind of format conversion and layout cleanup is better left to an external AI agent working with tools like MarkItDown or Pandoc; once the resulting `.md` file is written back into the folder, Blue Editor picks it up through automatic external file refresh and takes over writing and publishing. Each tool does what it does best.
 
 ## Screenshots
 
@@ -129,18 +142,18 @@ scoop install betterblueblue/blue-editor
 
 ### Download manually
 
-Get the latest build from [GitHub Releases](https://github.com/betterblueblue/blue-editor/releases/latest):
+Download v1.15.0 from [GitHub Releases](https://github.com/betterblueblue/blue-editor/releases/tag/v1.15.0):
 
 | Platform | Installer |
 | --- | --- |
-| Windows x64 | NSIS installer · portable `.exe` |
-| macOS | Apple Silicon `.dmg` · Intel `.dmg` |
+| Windows x64 | NSIS installer (3.37 MiB) · portable `.exe` (6.47 MiB) |
+| macOS | Apple Silicon `.dmg` (5.49 MiB) · Intel `.dmg` (5.65 MiB) |
 
 > macOS builds are ad-hoc signed and not yet Apple notarized. If Gatekeeper blocks the first launch, try opening the app once and then click **Open Anyway** in **System Settings → Privacy & Security** (or run `xattr -cr "/Applications/Blue Editor.app"` in Terminal). In-app updates do not require re-signing.
 
 > Windows 11 and up-to-date Windows 10 include WebView2 Runtime; on stripped-down Windows builds without it, the installer will prompt to install it once.
 
-> New to Blue Editor? Read the [Chinese user guide and FAQ](docs/USER_GUIDE.md) (简体中文).
+> New to Blue Editor? Try the [interactive online guide](https://betterblueblue.github.io/blue-editor/guide/) or read the [Chinese user guide and FAQ](docs/USER_GUIDE.md) (简体中文).
 
 ## Keyboard Shortcuts
 
@@ -217,8 +230,8 @@ The older version included heavier features such as ECharts and Pandoc-based aca
 
 ## Contributors
 
-- **[@Ahaxzh](https://github.com/Ahaxzh)**: contributed through PR #18 — inline centered layout for plain Markdown badges, fit-to-width zoom and drag-to-pan for Mermaid diagrams, and a fix for the stray outline when a document opens with a centered HTML block; through PR #22 — bringing badged rows and centered blocks to multi-platform copy, split preview, HTML and long-image export, automatic downscaling for very long image exports, and draggable floating scroll indicators; and through PR #23 — expanding the macOS native menu bar with common File, Edit, View, and Help actions.
-- **[@canvascat](https://github.com/canvascat)**: contributed through PR #24 — unified task-list checkbox and syntax-highlighting styles across split preview, multi-platform publishing, single-file HTML export, and source printing by reusing the existing highlighter with no new dependencies.
+- **[@Ahaxzh](https://github.com/Ahaxzh)**: contributed through PR #18 — inline centered layout for plain Markdown badges, fit-to-width zoom and drag-to-pan for Mermaid diagrams, and a fix for the stray outline when a document opens with a centered HTML block; through PR #22 — bringing badged rows and centered blocks to multi-platform copy, split preview, HTML and long-image export, automatic downscaling for very long image exports, and draggable floating scroll indicators; through PR #23 — expanding the macOS native menu bar with common File, Edit, View, and Help actions; and through PR #26 — adding a brief highlight on the target heading after outline jumps.
+- **[@canvascat](https://github.com/canvascat)**: contributed through PR #24 — unified task-list checkbox and syntax-highlighting styles across split preview, multi-platform publishing, single-file HTML export, and source printing by reusing the existing highlighter with no new dependencies. PR #27 vertically centered the native macOS traffic lights and adjusted the left padding in the title bar.
 - **[@HEOJUNFO](https://github.com/HEOJUNFO)**: reported and reproduced the adjacent-line formatted span spacing bug via PR #10 and contributed regression test cases (fixed in v1.9.1).
 
 Issues and pull requests are always welcome.

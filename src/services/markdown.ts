@@ -2,6 +2,7 @@
 
 import MarkdownIt from 'markdown-it';
 import htmlBlocks from 'markdown-it/lib/common/html_blocks.mjs';
+import { normalizeReference } from 'markdown-it/lib/common/utils.mjs';
 import katex from 'katex';
 import type { JSONContent } from '@tiptap/core';
 import { isAllowedImage as isSafeImage, isValidBase64ImageDataUrl, sanitizeSafeHtml, withImageValidationScope } from './htmlSanitizer';
@@ -23,6 +24,21 @@ const mdHtmlParser = new MarkdownIt({
   html: true,
   linkify: false,
   breaks: false,
+});
+
+// 普通引用块首段若是源码里显式转义的 `\[!KIND]`，给该引用块加临时属性，
+// 后续 DOM 后处理据此保留为普通引用块，不误升级为提示框。
+mdHtmlParser.core.ruler.before('text_join', 'literal_callout_marker', (state) => {
+  const tokens = state.tokens;
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i].type !== 'blockquote_open') continue;
+    if (tokens[i + 1].type !== 'paragraph_open' || tokens[i + 2].type !== 'inline') continue;
+    const first = tokens[i + 2].children?.[0];
+    // markdown-it v14 在 text_join 之前把源码里的 `\[` 转义与 `&#91;` 等实体都解析成 text_special（content 为 `[`）。
+    if (first?.type === 'text_special' && first.content === '[') {
+      tokens[i].attrSet('data-literal-callout', '1');
+    }
+  }
 });
 
 const imageExt = /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
@@ -56,10 +72,31 @@ mdHtmlParser.validateLink = url => {
   return defaultValidateLink(url);
 };
 
+interface EpubFootnoteDef {
+  label: string;
+  body: string;
+  references: RenderEnv['references'];
+}
+
+/** 仅在单次 EPUB 片段解析中存在的状态，不设为全局标志，避免影响编辑器、发布与打印渲染 */
+interface EpubRenderState {
+  footnoteDefs: Map<string, EpubFootnoteDef>;
+  rejectedRefs: Set<string>;
+  inFootnoteBody: boolean;
+  references?: Record<string, { href: string; title: string }>;
+}
+
+function createEpubRenderState(): EpubRenderState {
+  return { footnoteDefs: new Map(), rejectedRefs: new Set(), inFootnoteBody: false };
+}
+
 interface RenderEnv {
   rawHtmlBlocks: string[];
   mathToNodes: boolean;
   softBreakMode: 'preserve' | 'break' | 'join' | 'legacy';
+  epub?: boolean;
+  epubState?: EpubRenderState;
+  references?: Record<string, { href: string; title: string }>;
 }
 
 const inlineBr = /^<br\s*\/?>$/i;
@@ -130,6 +167,70 @@ function rawBlockMarker(raw: string): string {
   return `<div data-type="raw-html-block" data-raw-b64="${encodeRawHtml(raw)}"></div>`;
 }
 
+// 文件头只从文档第一行开始。带引号的键可以包含中文和冒号，裸键只接受常用的 ASCII 标识符。
+const metadataKey = /^(?:[A-Za-z_][A-Za-z0-9_.-]*|"(?:[^"\\]|\\.)+"|'(?:[^']|'')+')[ \t]*:(?:[ \t]+|$)/;
+const blockScalar = /^[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:[ \t]+#.*)?$/;
+function hasInlineFormatting(value: string): boolean {
+  if (!/[~*_\[]/.test(value)) return false;
+  return mdHtmlParser.parseInline(value, {})[0].children?.some(token =>
+    ['s_open', 'strong_open', 'em_open', 'link_open', 'image'].includes(token.type)) ?? false;
+}
+
+mdHtmlParser.block.ruler.before('hr', 'frontmatter', (state, start, end, silent) => {
+  if (start !== 0 || state.level !== 0 || state.bMarks[0] !== 0 || state.src.slice(0, state.eMarks[0]).trimEnd() !== '---') return false;
+  let field: 'none' | 'empty' | 'single' | 'block' = 'none';
+  let afterBlank = false;
+  for (let line = 1; line < end; line++) {
+    const value = state.src.slice(state.bMarks[line], state.eMarks[line]).trimEnd();
+    if (!value) {
+      if (field === 'none') return false;
+      afterBlank = true;
+      continue;
+    }
+    const listItem = /^-(?:\s|$)/.test(value.trimStart());
+    const continuation = state.tShift[line] > 0 || listItem;
+    const isEnd = value === '---' || value === '...';
+    const isComment = value.trimStart().startsWith('#');
+    const isNextKey = !continuation && metadataKey.test(value);
+    // 普通字段隔空行后，允许接新的合法 YAML 键、注释、闭合符或缩进续行；列表仍只能跟在空键后。
+    if (afterBlank && field !== 'block' && !isEnd && !isComment && !isNextKey &&
+        (!continuation || (listItem && field !== 'empty'))) return false;
+    afterBlank = false;
+    if (isEnd) {
+      if (field === 'none') return false;
+      if (silent) return true;
+      const token = state.push('frontmatter', '', 0);
+      token.content = state.src.slice(0, state.eMarks[line]);
+      state.line = line + 1;
+      token.map = [start, state.line];
+      return true;
+    }
+    if (field !== 'none' && continuation) {
+      field = 'block';
+      continue;
+    }
+    if (value.trimStart().startsWith('#')) continue;
+    const key = metadataKey.exec(value);
+    if (!key) return false;
+    const scalar = value.slice(key[0].length);
+    if (!/^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?$/.test(scalar) && hasInlineFormatting(scalar)) return false;
+    field = !scalar || scalar.startsWith('#') ? 'empty' : blockScalar.test(scalar) ? 'block' : 'single';
+  }
+  return false;
+});
+mdHtmlParser.renderer.rules.frontmatter = (tokens, i) => rawBlockMarker(tokens[i].content);
+
+// 两条分隔线紧夹着一行提示时，单独解析正文，避免末尾的 --- 把它变成 Setext 标题。
+mdHtmlParser.block.ruler.before('lheading', 'separated_note', (state, start, end, silent) => {
+  if (start !== 1 || start + 1 >= end || state.level || state.tokens[0]?.type !== 'hr' ||
+      state.src.slice(0, state.eMarks[0]).trimEnd() !== '---' ||
+      state.src.slice(state.bMarks[start + 1], state.eMarks[start + 1]).trimEnd() !== '---') return false;
+  const line = state.src.slice(state.bMarks[start], state.eMarks[start]);
+  if (!/[:：]/.test(line) && !hasInlineFormatting(line)) return false;
+  if (!silent) state.md.block.tokenize(state, start, start + 1);
+  return true;
+});
+
 // 块级 HTML 走 raw 块；行内 HTML 除 <br> 外一律安全转义，避免吞字与 XSS
 mdHtmlParser.renderer.rules.html_block = (tokens, idx, _options, env) => {
   const raw = tokens[idx].content || '';
@@ -139,11 +240,84 @@ mdHtmlParser.renderer.rules.html_block = (tokens, idx, _options, env) => {
   return rawBlockMarker(raw);
 };
 
-mdHtmlParser.renderer.rules.html_inline = (tokens, idx) => {
+mdHtmlParser.renderer.rules.html_inline = (tokens, idx, _options, env) => {
   const raw = tokens[idx].content || '';
   if (inlineBr.test(raw.trim())) return '<br>';
+  if ((env as RenderEnv | undefined)?.epub) {
+    const sanitized = epubSanitizedInlineTag(raw.trim(), tokens, idx);
+    if (sanitized !== null) return sanitized;
+  }
   return mdHtmlParser.utils.escapeHtml(raw);
 };
+
+const epubInlineTagRe = /^<(\/?)([a-z][a-z0-9]*)((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>$/i;
+
+// EPUB 只接管与图片相关的行内原始标签，属性经同一白名单消毒；其余行内 HTML 仍按字面文本转义。
+// 原始 <a> 仅在包裹图片时才接管，用于解包外层链接并去掉其中的签名地址。
+function epubSanitizedInlineTag(trimmed: string, tokens: Array<{ type: string; content?: string }>, idx: number): string | null {
+  const match = epubInlineTagRe.exec(trimmed);
+  if (!match) return null;
+  const closing = match[1] === '/';
+  const tag = match[2].toLowerCase();
+  if (tag !== 'img' && tag !== 'source' && tag !== 'picture' && tag !== 'a') return null;
+  if (tag === 'a' && !epubAnchorWrapsImage(tokens, idx)) return null;
+  if (closing) return `</${tag}>`;
+  if (tag === 'img' || tag === 'source') return sanitizeSafeHtml(trimmed);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = sanitizeSafeHtml(`${trimmed}</${tag}>`);
+  const el = tpl.content.querySelector(tag);
+  if (!el) return '';
+  let out = `<${tag}`;
+  for (const attr of [...el.attributes]) out += ` ${attr.name}="${escapeAttr(attr.value)}"`;
+  return `${out}>`;
+}
+
+function epubAnchorWrapsImage(tokens: Array<{ type: string; content?: string }>, idx: number): boolean {
+  const current = epubInlineTagRe.exec((tokens[idx].content || '').trim());
+  if (!current) return false;
+  const forward = current[1] !== '/';
+  const step = forward ? 1 : -1;
+  let depth = 0;
+  for (let j = idx + step; j >= 0 && j < tokens.length; j += step) {
+    const token = tokens[j];
+    if (token.type === 'image') return true;
+    if (token.type !== 'html_inline') continue;
+    const match = epubInlineTagRe.exec((token.content || '').trim());
+    if (!match) continue;
+    const tag = match[2].toLowerCase();
+    const closing = match[1] === '/';
+    if (tag === 'a') {
+      if (closing === forward) {
+        if (depth === 0) return false;
+        depth--;
+      } else {
+        depth++;
+      }
+    } else if (forward && !closing && (tag === 'img' || tag === 'picture' || tag === 'source')) {
+      return true;
+    } else if (!forward && (tag === 'img' || tag === 'picture' || tag === 'source')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 金额后的标点或叙述文字不属于公式。保留纯数字、带小数、阶乘和运算符的表达式。
+function startsWithPrice(latex: string, next: string): boolean {
+  const amount = /^\d+(?:,\d{3})*(?:\.\d+)?/.exec(latex);
+  if (!amount) return false;
+  const rest = latex.slice(amount[0].length);
+  // 币种缩写或英文括号说明（如 (incl. tax)）后接中文或标点常出现在价格叙述中；单凭英文字母不能判为价格，如 $2 xy$。
+  if (/^\s*(?:[A-Za-z]{3}\s*)?(?:[\p{Script=Han}，。！？、；：（）【】《》「」“”‘’…～]|\(\s*\p{Script=Han})/u.test(rest)) return true;
+  if (/^\s*\([^()\r\n]*[A-Za-z]{2,}[^()\r\n]*\)\s*(?:[,;:.!?，。；：、]|\p{Script=Han})/u.test(rest)) return true;
+  // 区分价格后面的叙述和公式里的阶乘（如 共有$5!$种排列）、比例、数列等写法。
+  const punctuation = /^\s*[,;:.!?]\s*/.exec(rest);
+  if (!punctuation) return false;
+  const innerFollowing = rest.slice(punctuation[0].length);
+  if (innerFollowing) return /^[\p{L}\\({]/u.test(innerFollowing);
+  if (punctuation[0].trim() === '!') return false;
+  return /^[\p{L}\\({]/u.test(next);
+}
 
 // 由分词器识别公式。代码、HTML 块和链接目标由各自的规则直接读取。
 mdHtmlParser.inline.ruler.before('escape', 'math_inline', (state, silent) => {
@@ -151,6 +325,7 @@ mdHtmlParser.inline.ruler.before('escape', 'math_inline', (state, silent) => {
   if (!state.env.mathToNodes || (src[pos] !== '$' && !src.startsWith('\\(', pos))) return false;
   const close = src[pos] === '$' ? '$' : '\\)';
   const start = pos + close.length;
+  if (close === '$' && /\s/.test(src[start])) return false;
   let end = start;
   for (; end < posMax && !src.startsWith(close, end); end++) {
     if (src[end] === '\n' || (close === '\\)' && src.startsWith('\\(', end))) return false;
@@ -176,7 +351,11 @@ mdHtmlParser.inline.ruler.before('escape', 'math_inline', (state, silent) => {
   }
   if (end + close.length > posMax || end === start) return false;
   const latex = src.slice(start, end);
-  if (close === '$' ? /^\s|\s$/.test(latex) : !latex.trim()) return false;
+  if (close === '$') {
+    // $10-$20 的第二个 $ 不能闭合公式，也不能抢走后面真正的公式起点。
+    const next = end + 1 < posMax ? src[end + 1] : '';
+    if (/\s/.test(src[end - 1]) || /[0-9]/.test(next) || startsWithPrice(latex, next)) return false;
+  } else if (!latex.trim()) return false;
   state.pos = end + close.length;
   if (!silent) {
     const token = state.push('math_inline', 'span', 0);
@@ -306,6 +485,13 @@ mdHtmlParser.inline.ruler.after('image', 'local_path', (state, silent) => {
 // 图片描述保留转义后的符号和公式原文。
 const renderImage = mdHtmlParser.renderer.rules.image!;
 mdHtmlParser.renderer.rules.image = (tokens, i, options, env, renderer) => {
+  if ((env as RenderEnv | undefined)?.epub) {
+    // EPUB 不保留作者原 alt 与 title，地址只交给资源阶段内部处理，最终统一换成中性说明
+    const rawSrc = tokens[i].attrGet('src') ?? '';
+    const target = /^[a-z]:%5c/i.test(rawSrc) ? rawSrc.replace(/%5c/gi, '/') : rawSrc;
+    if (!target || !isAllowedImage(target)) return '<img data-epub-missing="1">';
+    return `<img src="${escapeAttr(target)}">`;
+  }
   for (const child of tokens[i].children ?? []) {
     if (child.type === 'text_special' || child.type === 'math_inline' || child.type === 'inline_spaces') child.type = 'text';
   }
@@ -319,6 +505,279 @@ mdHtmlParser.renderer.rules.image = (tokens, i, options, env, renderer) => {
   }
   if (path !== src) tokens[i].attrSet('src', path);
   return renderImage(tokens, i, options, env, renderer);
+};
+
+// ---------- EPUB 专用解析规则（仅在 env.epub 为 true 的单次调用中生效） ----------
+
+const epubFootnoteLabel = /^[\p{L}\p{N}_-]{1,64}$/u;
+
+// 顶层脚注定义 `[^标签]: 正文` 与四空格续行；第一次定义生效，重复定义交回原生段落渲染
+mdHtmlParser.block.ruler.before('reference', 'epub_footnote_def', (state, startLine, endLine, silent) => {
+  const env = state.env as RenderEnv;
+  if (!env?.epub || !env.epubState) return false;
+  if (state.level !== 0) return false;
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+  const start = state.bMarks[startLine] + state.tShift[startLine];
+  const firstLine = state.src.slice(start, state.eMarks[startLine]);
+  const match = /^\[\^([\p{L}\p{N}_-]{1,64})\]:/u.exec(firstLine);
+  if (!match) return false;
+  const label = match[1];
+  const lines: string[] = [firstLine.slice(match[0].length).replace(/^[ \t]+/, '')];
+  let nextLine = startLine + 1;
+  let lastLine = startLine + 1;
+  let pendingBlanks = 0;
+  while (nextLine < endLine) {
+    const rawStart = state.bMarks[nextLine];
+    const rawLine = state.src.slice(rawStart, state.eMarks[nextLine]);
+    if (state.isEmpty(nextLine)) { pendingBlanks++; nextLine++; continue; }
+    if (state.sCount[nextLine] - state.blkIndent >= 4) {
+      while (pendingBlanks > 0) { lines.push(''); pendingBlanks--; }
+      lines.push(rawLine.replace(/^(?: {4}|\t)/, ''));
+      nextLine++;
+      lastLine = nextLine;
+      continue;
+    }
+    break;
+  }
+  const body = lines.join('\n').replace(/\s+$/, '');
+  if (!body.trim()) return false;
+  if (silent) return true;
+  if (env.epubState.footnoteDefs.has(label)) {
+    // 重复定义保留为普通可见段落，只按行内 Markdown 解析正文并禁用递归脚注
+    const token = state.push('epub_footnote_dup', '', 0);
+    token.block = true;
+    token.meta = { label, body };
+    token.map = [startLine, lastLine];
+    state.line = lastLine;
+    return true;
+  }
+  // 每个折叠块独享一张表，markdown-it 会继续在原表中补齐后置定义。
+  env.epubState.footnoteDefs.set(label, { label, body, references: env.references });
+  const token = state.push('epub_footnote_def', '', 0);
+  token.block = true;
+  token.meta = { label };
+  token.map = [startLine, lastLine];
+  state.line = lastLine;
+  return true;
+});
+
+// 被公共 URL 校验拒绝的引用定义按块规则消费掉，避免原定义文本退回输出
+mdHtmlParser.block.ruler.before('reference', 'epub_rejected_ref', (state, startLine, _endLine, silent) => {
+  const env = state.env as RenderEnv;
+  if (!env?.epub || !env.epubState) return false;
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+  const start = state.bMarks[startLine] + state.tShift[startLine];
+  const line = state.src.slice(start, state.eMarks[startLine]);
+  const match = /^\[([^\[\]\n]{1,999})\]:[ \t]*(.*)$/.exec(line);
+  if (!match) return false;
+  const key = normalizeReference(match[1]);
+  if (!key) return false;
+  const rest = match[2];
+  const dest = state.md.helpers.parseLinkDestination(rest, 0, rest.length);
+  if (!dest.ok) return false;
+  const href = state.md.normalizeLink(dest.str);
+  if (state.md.validateLink(href)) return false;
+  if (silent) return true;
+  env.epubState.rejectedRefs.add(key);
+  const token = state.push('epub_rejected_ref', '', 0);
+  token.block = true;
+  token.meta = { key };
+  token.map = [startLine, startLine + 1];
+  state.line = startLine + 1;
+  return true;
+});
+
+// 脚注引用必须在原生 link 规则之前识别，否则 `[^1]` 会被当成普通引用链接
+mdHtmlParser.inline.ruler.before('link', 'epub_footnote_ref', (state, silent) => {
+  const env = state.env as RenderEnv;
+  const epub = env?.epubState;
+  if (!env?.epub || !epub || epub.inFootnoteBody) return false;
+  const { src, pos, posMax } = state;
+  if (src.charCodeAt(pos) !== 0x5B || src.charCodeAt(pos + 1) !== 0x5E) return false;
+  const close = src.indexOf(']', pos + 2);
+  if (close < 0 || close >= posMax) return false;
+  const label = src.slice(pos + 2, close);
+  if (!epubFootnoteLabel.test(label)) return false;
+  if (!epub.footnoteDefs.has(label)) return false;
+  if (!silent) {
+    const token = state.push('epub_noteref', 'sup', 0);
+    token.meta = { label };
+  }
+  state.pos = close + 1;
+  return true;
+});
+
+// 在原生 link 规则之前接管语法完整却被 validateLink 拒绝的行内链接：保留标签内格式，去掉非法地址
+mdHtmlParser.inline.ruler.before('link', 'epub_rejected_link', (state, silent) => {
+  const env = state.env as RenderEnv;
+  if (!env?.epub) return false;
+  const src = state.src;
+  const startPos = state.pos;
+  const max = state.posMax;
+  if (src.charCodeAt(startPos) !== 0x5b) return false;
+  // 转义后的 `\![...]` 与图片语法保持原样，不在这里改写
+  if (startPos > 0 && src.charCodeAt(startPos - 1) === 0x21) return false;
+  const labelStart = startPos + 1;
+  const labelEnd = state.md.helpers.parseLinkLabel(state, startPos, true);
+  if (labelEnd < 0) return false;
+  let cursor = labelEnd + 1;
+  if (cursor >= max || src.charCodeAt(cursor) !== 0x28) return false;
+  cursor++;
+  const skipSpace = () => {
+    while (cursor < max) {
+      const c = src.charCodeAt(cursor);
+      if (c === 0x20 || c === 0x09 || c === 0x0a) cursor++;
+      else break;
+    }
+  };
+  skipSpace();
+  if (cursor >= max) return false;
+  const dest = state.md.helpers.parseLinkDestination(src, cursor, max);
+  if (!dest.ok) return false;
+  const href = state.md.normalizeLink(dest.str);
+  if (state.md.validateLink(href)) return false;
+  cursor = dest.pos;
+  const beforeTitle = cursor;
+  skipSpace();
+  const titleRes = state.md.helpers.parseLinkTitle(src, cursor, max);
+  if (cursor < max && beforeTitle !== cursor && titleRes.ok) {
+    cursor = titleRes.pos;
+    skipSpace();
+  }
+  if (cursor >= max || src.charCodeAt(cursor) !== 0x29) return false;
+  const end = cursor + 1;
+  if (silent) {
+    state.pos = end;
+    return true;
+  }
+  // 生成不带 href 的链接容器，保留标签内行内格式；后续清洗会把它转为普通 span
+  state.push('link_open', 'a', 1);
+  state.pos = labelStart;
+  state.posMax = labelEnd;
+  const linkState = state as unknown as { linkLevel: number };
+  linkState.linkLevel++;
+  state.md.inline.tokenize(state);
+  linkState.linkLevel--;
+  state.push('link_close', 'a', -1);
+  state.pos = end;
+  state.posMax = max;
+  return true;
+});
+
+// 在原生 image 规则之前拦截语法完整但被拒绝的图片：非法协议、空目标、被拒引用定义等
+mdHtmlParser.inline.ruler.before('image', 'epub_image_guard', (state, silent) => {
+  const env = state.env as RenderEnv;
+  if (!env?.epub) return false;
+  const src = state.src;
+  const startPos = state.pos;
+  const max = state.posMax;
+  if (src.charCodeAt(startPos) !== 0x21 || src.charCodeAt(startPos + 1) !== 0x5B) return false;
+  const labelStart = startPos + 2;
+  const labelEnd = state.md.helpers.parseLinkLabel(state, startPos + 1, false);
+  if (labelEnd < 0) return false;
+  let cursor = labelEnd + 1;
+  let end = -1;
+  let rejected = false;
+  const skipSpace = () => {
+    while (cursor < max) {
+      const c = src.charCodeAt(cursor);
+      if (c === 0x20 || c === 0x09 || c === 0x0a) cursor++;
+      else break;
+    }
+  };
+  if (cursor < max && src.charCodeAt(cursor) === 0x28) {
+    cursor++;
+    skipSpace();
+    if (cursor >= max) return false;
+    const dest = state.md.helpers.parseLinkDestination(src, cursor, max);
+    if (dest.ok) {
+      const href = state.md.normalizeLink(dest.str);
+      const valid = state.md.validateLink(href);
+      cursor = dest.pos;
+      const beforeTitle = cursor;
+      skipSpace();
+      const titleRes = state.md.helpers.parseLinkTitle(src, cursor, max);
+      if (cursor < max && beforeTitle !== cursor && titleRes.ok) {
+        cursor = titleRes.pos;
+        skipSpace();
+      }
+      if (cursor < max && src.charCodeAt(cursor) === 0x29) {
+        end = cursor + 1;
+        if (!valid || !isAllowedImage(href)) rejected = true;
+      }
+    } else if (cursor < max && src.charCodeAt(cursor) === 0x29) {
+      // 空目标 ![alt]()：原生规则会生成空 src 图片，这里统一改为无地址标记
+      end = cursor + 1;
+      rejected = true;
+    }
+  } else {
+    let label: string | null = null;
+    let after = cursor;
+    if (cursor < max && src.charCodeAt(cursor) === 0x5B) {
+      const secondEnd = state.md.helpers.parseLinkLabel(state, cursor, false);
+      if (secondEnd >= 0) {
+        const secondLabel = src.slice(cursor + 1, secondEnd);
+        label = secondLabel || src.slice(labelStart, labelEnd);
+        after = secondEnd + 1;
+      } else {
+        label = src.slice(labelStart, labelEnd);
+      }
+    } else {
+      label = src.slice(labelStart, labelEnd);
+    }
+    if (!label) return false;
+    const key = normalizeReference(label);
+    if (!key) return false;
+    const refs = (env as unknown as { references?: Record<string, { href: string }> }).references;
+    if (refs && typeof refs[key] !== 'undefined') return false;
+    // 未找到可用定义（包括被拒绝的引用定义）时统一生成无地址标记，不把 alt 退化成明文
+    end = after;
+    rejected = true;
+  }
+  if (!rejected || end < 0) return false;
+  if (!silent) {
+    const token = state.push('epub_image_missing', 'img', 0);
+    token.meta = { rejected: true };
+  }
+  state.pos = end;
+  return true;
+});
+
+mdHtmlParser.renderer.rules.epub_image_missing = () => '<img data-epub-missing="1">';
+mdHtmlParser.renderer.rules.epub_rejected_ref = () => '';
+mdHtmlParser.renderer.rules.epub_noteref = (tokens, idx) =>
+  `<sup data-epub-noteref="${escapeAttr(tokens[idx].meta.label)}"></sup>`;
+
+function renderEpubFootnoteBody(body: string, env: RenderEnv): string {
+  const state = env.epubState;
+  if (!state) return '';
+  const previousFootnote = state.inFootnoteBody;
+  const previousMode = env.softBreakMode;
+  state.inFootnoteBody = true;
+  // 定义内的续行换行要保留为可见换行
+  env.softBreakMode = 'break';
+  try {
+    return mdHtmlParser.renderInline(body, env as unknown as object);
+  } finally {
+    state.inFootnoteBody = previousFootnote;
+    env.softBreakMode = previousMode;
+  }
+}
+
+mdHtmlParser.renderer.rules.epub_footnote_def = (tokens, idx, _options, env) => {
+  const label = String(tokens[idx].meta?.label ?? '');
+  const state = (env as RenderEnv | undefined)?.epubState;
+  const def = state?.footnoteDefs.get(label);
+  if (!def) return '';
+  const bodyHtml = renderEpubFootnoteBody(def.body, env as unknown as RenderEnv);
+  return `<div data-epub-footnote-def="${escapeAttr(label)}"><p>[^${mdHtmlParser.utils.escapeHtml(label)}]: ${bodyHtml}</p></div>`;
+};
+
+mdHtmlParser.renderer.rules.epub_footnote_dup = (tokens, idx, _options, env) => {
+  const label = String(tokens[idx].meta?.label ?? '');
+  const body = String(tokens[idx].meta?.body ?? '');
+  const bodyHtml = renderEpubFootnoteBody(body, env as unknown as RenderEnv);
+  return `<p>[^${mdHtmlParser.utils.escapeHtml(label)}]: ${bodyHtml}</p>`;
 };
 
 mdHtmlParser.renderer.rules.split_marker = (tokens, i) => `<!--${tokens[i].content}-->`;
@@ -335,11 +794,42 @@ function backtickFence(text: string, minLen: number): string {
   return '`'.repeat(Math.max(minLen, maxRun + 1));
 }
 
+// EPUB 模式按标签深度配对嵌套的 details 或 picture，整块交给后续展开处理
+function stashBalancedBlocks(input: string, tagName: string, stash: (raw: string) => string): string {
+  const tag = new RegExp(`<${tagName}\\b[^>]*>|<\\/${tagName}\\s*>`, 'gi');
+  let out = '';
+  let last = 0;
+  let depth = 0;
+  let blockStart = -1;
+  let match: RegExpExecArray | null;
+  while ((match = tag.exec(input))) {
+    if (!/^<\//.test(match[0])) {
+      if (depth === 0) blockStart = match.index;
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0 && blockStart >= 0) {
+        out += input.slice(last, blockStart) + stash(input.slice(blockStart, tag.lastIndex));
+        last = tag.lastIndex;
+        blockStart = -1;
+      }
+    }
+  }
+  out += input.slice(last);
+  return out;
+}
+
 /**
  * Markdown 公共渲染管线：提取 raw HTML 块，再用带 html:true 的 markdown-it 解析
  * 数学公式是否转成自定义节点由 mathToNodes 控制，纯净预览保持一致的历史行为
  */
-function renderMarkdownCore(markdown: string, mathToNodes: boolean, track = false, softBreakMode: RenderEnv['softBreakMode'] = 'legacy'): string {
+function renderMarkdownCore(
+  markdown: string,
+  mathToNodes: boolean,
+  track = false,
+  softBreakMode: RenderEnv['softBreakMode'] = 'legacy',
+  epubState?: EpubRenderState,
+): string {
   let pre = markdown.replace(/\r\n?/g, '\n');
   // 每次替换只扫描一次原串。临时空行归到块首，块后的换行接回原文末行。
   let lines = track ? pre.split('\n').map((_, i) => i) : [];
@@ -386,7 +876,7 @@ function renderMarkdownCore(markdown: string, mathToNodes: boolean, track = fals
     mdHtmlParser.block.parse(pre, mdHtmlParser, { mathToNodes }, blocks);
     const rows = pre.split('\n');
     for (const { type, map } of blocks) {
-      if (!map || (type !== 'fence' && type !== 'code_block')) continue;
+      if (!map || (type !== 'fence' && type !== 'code_block' && type !== 'frontmatter')) continue;
       for (let row = map[0]; row < map[1]; row++) rows[row] = stashCode(rows[row]);
     }
     pre = rows.join('\n');
@@ -399,13 +889,19 @@ function renderMarkdownCore(markdown: string, mathToNodes: boolean, track = fals
     rawHtmlBlocks.push(restoreCodeSlots(m, codeSlots));
     return `\n\n@@BLUE_HTML_BLOCK_${rawHtmlBlocks.length - 1}@@\n\n`;
   };
-  replace(/<details\b[^>]*>[\s\S]*?<\/details>/gi, stashRaw);
+  if (epubState) pre = stashBalancedBlocks(pre, 'details', stashRaw);
+  else replace(/<details\b[^>]*>[\s\S]*?<\/details>/gi, stashRaw);
   // 单独的 <a id="..."></a> 会被 markdown-it 当行内 HTML，这里升级成轻量 raw 块
   replace(/^[ \t]*<a\b[^>]*>\s*<\/a>[ \t]*$/gim, stashRaw);
 
   // 3. 还原受保护的代码，交给 markdown-it 解析。
   replace(/@@BLUE_CODE_(\d+)@@/g, (_m, idx) => codeSlots[Number(idx)] ?? '', true);
-  const env: RenderEnv = { rawHtmlBlocks, mathToNodes, softBreakMode };
+  const env: RenderEnv = {
+    rawHtmlBlocks,
+    mathToNodes,
+    softBreakMode,
+    ...(epubState ? { epub: true, epubState, references: { ...epubState.references } } : {}),
+  };
   let html: string;
   if (track) {
     const tokens = mdHtmlParser.parse(pre, env);
@@ -419,6 +915,9 @@ function renderMarkdownCore(markdown: string, mathToNodes: boolean, track = fals
     });
     html = mdHtmlParser.renderer.render(marked, mdHtmlParser.options, env);
   } else html = mdHtmlParser.render(pre, env);
+  if (epubState && env.references) {
+    epubState.references = env.references;
+  }
 
   // 4. 还原 details 和空锚点占位符。
   html = html.replace(/<p>\s*@@BLUE_HTML_BLOCK_(\d+)@@\s*<\/p>/g, (_m, idx) => {
@@ -500,12 +999,17 @@ function buildEditorHtml(markdown: string): string {
 }
 
 function upgradeCallouts(root: DocumentFragment, editor: boolean) {
-  const labels: Record<string, string> = { note: '说明', tip: '提示', warning: '注意', important: '重点' };
+  const labels: Record<string, string> = { note: '说明', tip: '提示', warning: '注意', important: '重点', caution: '警示' };
   // 从内往外移动原节点，标题只吃掉紧挨着它的一个分隔符。
   for (const bq of [...root.querySelectorAll('blockquote')].reverse()) {
+    // 源码里显式转义的字面 `\[!KIND]` 是普通引用块，去掉临时属性并跳过，保留原始内容。
+    if (bq.hasAttribute('data-literal-callout')) {
+      bq.removeAttribute('data-literal-callout');
+      continue;
+    }
     const p = bq.firstElementChild;
     const first = p?.firstChild;
-    const match = first?.nodeValue?.match(/^\[!(NOTE|TIP|WARNING|IMPORTANT)\]/i);
+    const match = first?.nodeValue?.match(/^\[!(NOTE|TIP|WARNING|IMPORTANT|CAUTION)\]/i);
     if (!p || p.tagName !== 'P' || first?.nodeType !== Node.TEXT_NODE || !match) continue;
     const kind = match[1].toLowerCase();
     const rest = first.nodeValue!.slice(match[0].length);
@@ -520,12 +1024,12 @@ function upgradeCallouts(root: DocumentFragment, editor: boolean) {
       }
     }
     if (!p.textContent?.trim() && !p.children.length && bq.children.length > 1) p.remove();
-    const box = document.createElement('div');
+    const box = root.ownerDocument.createElement('div');
     box.dataset.kind = kind;
     if (editor) box.dataset.type = 'callout';
     else {
       box.className = 'callout-box';
-      const head = document.createElement('div');
+      const head = root.ownerDocument.createElement('div');
       head.className = 'callout-head';
       head.textContent = labels[kind];
       box.append(head);
@@ -710,6 +1214,8 @@ function serializeInline(nodes?: JSONContent[], mode: 'paragraph' | 'cell' | 'at
       const dollar = `$${latex}$`;
       // 用同一套分词规则检查转义和结束符，避免保存后只读回半个公式。
       const intact = (source: string) => {
+        // 编辑器里公式后直接键入数字时，改用括号界定，避免保存再开变成普通文字。
+        if (source === dollar && /^[0-9]/.test(nodes[index + 1]?.text ?? '')) return false;
         const tokens = mdHtmlParser.parseInline(source, { mathToNodes: true })[0].children;
         return tokens?.length === 1 && tokens[0].type === 'math_inline' && tokens[0].content === source;
       };
@@ -758,34 +1264,48 @@ function serializeParagraph(nodes?: JSONContent[], blockStart = true): string {
   return body.replace(/  \n|\n/g, br => br === '\n' ? inlineLf : '<br>');
 }
 
+function serializeTableCell(cell: JSONContent): string {
+  return (cell.content ?? []).map((child, index, children) => {
+    if (child.type === 'image') return imageMarkdown(child);
+    const previous = children[index - 1]?.type;
+    const separator = previous === 'paragraph' || previous === 'mathBlock' ? '<br>' : '';
+    // 表格里只能写一行。块公式也走行内公式的换行、注释和定界符处理。
+    const nodes = child.type === 'mathBlock' ? [{ ...child, type: 'mathInline' }]
+      : child.type === 'mathInline' ? [child] : child.content;
+    return separator + serializeInline(nodes, 'cell');
+  }).join('').replace(/\r\n?|\n/g, '<br>').replace(/\|/g, '\\|').trim();
+}
+
 function serializeTable(node: JSONContent): string {
   const rows = node.content || [];
   if (!rows.length) return '';
-  const matrix = rows.map((row) =>
-    (row.content || []).map((cell) => {
-      const inner = (cell.content || [])
-        .map((child, index, children) => {
-          if (child.type === 'image') return imageMarkdown(child);
-          const separator = index && children[index - 1].type === 'paragraph' ? '<br>' : '';
-          return separator + serializeInline(child.content, 'cell');
-        })
-        .join('')
-        .replace(/\r\n?|\n/g, '<br>')
-        .replace(/\|/g, '\\|')
-        .trim();
-      return inner;
-    })
-  );
-  const colCount = Math.max(1, ...matrix.map((r) => r.length));
-  const padRow = (r: string[]) => {
-    const out = r.slice();
-    while (out.length < colCount) out.push('');
-    return `| ${out.join(' | ')} |`;
-  };
-  const header = padRow(matrix[0] || []);
-  const divider = `| ${Array(colCount).fill('---').join(' | ')} |`;
-  const body = matrix.slice(1).map(padRow);
-  return [header, divider, ...body].join('\n');
+  const matrix: string[][] = rows.map(() => []);
+  const dividers: string[] = [];
+  let colCount = 1;
+  rows.forEach((row, r) => {
+    let col = 0;
+    for (const cell of row.content ?? []) {
+      // 按 HTML 的列跨度上限处理异常输入，行跨度最多到表尾。
+      const width = Math.min(1000, Math.max(1, Math.trunc(Number(cell.attrs?.colspan)) || 1));
+      const height = Math.min(rows.length - r, Math.max(1, Math.trunc(Number(cell.attrs?.rowspan)) || 1));
+      // undefined 表示还没用过，空字符串表示已被合并单元格占用。找够连续的空位再放内容。
+      let free = 0;
+      while (free < width) free = matrix[r][col++] === undefined ? free + 1 : 0;
+      const start = col - width;
+      for (let y = r; y < r + height; y++) {
+        for (let x = start; x < col; x++) matrix[y][x] = '';
+      }
+      matrix[r][start] = serializeTableCell(cell);
+      const align = cell.attrs?.textAlign;
+      if (align === 'center' || align === 'right' || align === 'left') {
+        dividers[start] ??= align === 'center' ? ':---:' : align === 'right' ? '---:' : ':---';
+      }
+      colCount = Math.max(colCount, col);
+    }
+  });
+  const padRow = (row: string[], fallback = '') =>
+    `| ${Array.from({ length: colCount }, (_, i) => row[i] ?? fallback).join(' | ')} |`;
+  return [padRow(matrix[0]), padRow(dividers, '---'), ...matrix.slice(1).map(row => padRow(row))].join('\n');
 }
 
 function serializeBlocks(nodes?: JSONContent[], indent = '', blockLines?: BlockLine[]): string {
@@ -850,14 +1370,25 @@ function serializeBlocks(nodes?: JSONContent[], indent = '', blockLines?: BlockL
       }
       case 'blockquote': {
         const inner = serializeBlocks(n.content, '').split('\n');
+        // Markdown 会忽略开头的空段。首个非空行的字面标记要转义，链接 [!KIND](地址) 则要保留。
+        const first = inner.findIndex(Boolean);
+        if (first >= 0 && /^\[!(?:NOTE|TIP|WARNING|IMPORTANT|CAUTION)\](?!\()/i.test(inner[first])) {
+          inner[first] = `\\${inner[first]}`;
+        }
         parts.push(inner.map((line) => (line ? `> ${line}` : '>')).join('\n'));
         break;
       }
       case 'callout': {
         const kind = String(n.attrs?.kind || 'note').toUpperCase();
         const inner = serializeBlocks(n.content, '').split('\n');
-        // 下划线标题会把紧邻的提示框标签也读成标题正文。
-        if (n.content?.[0]?.type === 'heading' && !/^#{1,6} /.test(inner[0])) inner.unshift('');
+        // 下划线标题会把紧邻的提示框标签也读成标题正文；分隔线（或形态相同的首行）也要空一行隔开，
+        // 否则 `> ---` 紧贴标签会被当成 Setext 下划线标题，提示框和分隔线一起消失。
+        // 有序列表作为提示框首块（含首项为空或非 1 起始）同样补空引用行隔开，避免重开时退化成普通段落。
+        const first = n.content?.[0];
+        const firstType = first?.type;
+        if ((firstType === 'heading' && !/^#{1,6} /.test(inner[0])) ||
+            firstType === 'horizontalRule' || /^\s*(?:-+|=+)\s*$/.test(inner[0] ?? '') ||
+            firstType === 'orderedList') inner.unshift('');
         parts.push([`> [!${kind}]`, ...inner.map((line) => (line ? `> ${line}` : '>'))].join('\n'));
         break;
       }
@@ -886,7 +1417,8 @@ function serializeBlocks(nodes?: JSONContent[], indent = '', blockLines?: BlockL
       }
       case 'rawHtmlBlock': {
         // 原始 HTML 块原样回写，保证打开再保存不丢任何一个字符
-        parts.push(String(n.attrs?.raw ?? '').trimEnd());
+        const raw = String(n.attrs?.raw ?? '');
+        parts.push(raw.startsWith('---') ? raw : raw.trimEnd());
         break;
       }
       default: {
@@ -1015,6 +1547,8 @@ export function renderRawHtmlPreview(
   softLineBreaks?: boolean,
 ): string {
   const raw = String(rawHtml || '');
+  // YAML 字段中的标签只是文字，预览时不加载其中的图片或链接。
+  if (raw.startsWith('---')) return `<pre>${mdHtmlParser.utils.escapeHtml(raw)}</pre>`;
   const trimmed = raw.trim();
   const details = trimmed.match(/^<details\b([^>]*)>([\s\S]*)<\/details>$/i);
   if (details) {
@@ -1050,11 +1584,30 @@ interface CleanOptions {
   decorateTasks?: boolean;
   /** 分屏预览、单文件 HTML 与源码打印开启：为代码块注入 .hljs-* 语法高亮 */
   highlightCode?: boolean;
+  /** 仅 EPUB 片段入口开启：保留公式占位、展开 details、静态化任务清单 */
+  epub?: boolean;
+  epubState?: EpubRenderState;
 }
 
 /** 渲染纯净语义 HTML（供多平台发布/分屏预览/导出 HTML 共用） */
 export function markdownToCleanHtml(markdown: string, opts: CleanOptions = {}): string {
   return cleanTemplate(markdown, opts).innerHTML;
+}
+
+/** 渲染 EPUB 专用的惰性文档片段：每本书单独创建解析状态，不写入任何全局标志 */
+export function markdownToEpubFragment(markdown: string, softLineBreaks?: boolean): DocumentFragment {
+  const state = createEpubRenderState();
+  const tpl = cleanTemplate(markdown, {
+    renderMath: true,
+    upgradeTasks: true,
+    decorateTasks: false,
+    highlightCode: false,
+    softLineBreaks,
+    epub: true,
+    epubState: state,
+  });
+  finalizeEpubFragment(tpl.content, state);
+  return tpl.content;
 }
 
 export function renderSplitPreview(markdown: string, resolveImgSrc?: (src: string) => string, softLineBreaks?: boolean) {
@@ -1203,14 +1756,145 @@ function decorateTaskLists(root: ParentNode): void {
   });
 }
 
+// EPUB 任务列表改为静态复选符号加文字，保留嵌套层级，不输出交互复选框
+function collapseEpubTasks(root: ParentNode): void {
+  root.querySelectorAll('ul[data-type="taskList"]').forEach((ul) => {
+    const doc = ul.ownerDocument ?? document;
+    ul.classList.add('tasks');
+    ul.removeAttribute('data-type');
+    for (const li of [...ul.children]) {
+      if (li.tagName !== 'LI' || li.getAttribute('data-type') !== 'taskItem') continue;
+      const checked = li.getAttribute('data-checked') === 'true';
+      li.removeAttribute('data-type');
+      li.removeAttribute('data-checked');
+      const icon = doc.createElement('span');
+      icon.className = 'task-mark';
+      icon.textContent = checked ? '☑' : '☐';
+      const firstParagraph = li.firstElementChild?.tagName === 'P' ? li.firstElementChild : null;
+      if (firstParagraph) {
+        firstParagraph.insertBefore(doc.createTextNode(' '), firstParagraph.firstChild);
+        firstParagraph.insertBefore(icon, firstParagraph.firstChild);
+      } else {
+        li.insertBefore(doc.createTextNode(' '), li.firstChild);
+        li.insertBefore(icon, li.firstChild);
+      }
+    }
+  });
+}
+
+// EPUB 原始 HTML 块：details 展开为 div，summary 转首段加粗，正文递归解析为同一套惰性片段
+function buildEpubRawBlock(raw: string, opts: CleanOptions): DocumentFragment {
+  const template = document.createElement('template');
+  const trimmed = raw.trim();
+  const details = trimmed.match(/^<details\b([^>]*)>([\s\S]*)<\/details>$/i);
+  if (!details) {
+    template.innerHTML = sanitizeSafeHtml(raw, { epub: true });
+    return template.content;
+  }
+  const attrs = details[1];
+  const inner = details[2];
+  const summaryMatch = inner.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/i);
+  const summaryRaw = summaryMatch ? summaryMatch[1] : '详情';
+  const bodyMarkdown = summaryMatch ? inner.replace(summaryMatch[0], '') : inner;
+  const shell = document.createElement('template');
+  shell.innerHTML = sanitizeSafeHtml(`<details${attrs}><summary>${summaryRaw}</summary></details>`);
+  const shellDetails = shell.content.querySelector('details');
+  const shellSummary = shell.content.querySelector('summary');
+  const doc = template.content.ownerDocument;
+  const wrap = doc.createElement('div');
+  wrap.className = 'callout';
+  if (shellDetails) {
+    for (const name of ['id', 'name', 'dir', 'lang', 'title', 'align']) {
+      const value = shellDetails.getAttribute(name);
+      if (value !== null) wrap.setAttribute(name, value);
+    }
+  }
+  const summaryParagraph = doc.createElement('p');
+  const strong = doc.createElement('strong');
+  if (shellSummary) {
+    while (shellSummary.firstChild) strong.appendChild(shellSummary.firstChild);
+  }
+  if (!strong.textContent?.trim() && !strong.querySelector('img')) strong.textContent = '详情';
+  summaryParagraph.appendChild(strong);
+  wrap.appendChild(summaryParagraph);
+  const bodyWrap = doc.createElement('div');
+  bodyWrap.className = 'raw-details-body';
+  if (bodyMarkdown.trim()) {
+    const state = opts.epubState!;
+    const innerTpl = cleanTemplate(bodyMarkdown, {
+      ...opts, epub: true, epubState: { ...state, rejectedRefs: new Set(state.rejectedRefs) },
+    });
+    bodyWrap.appendChild(innerTpl.content);
+  }
+  wrap.appendChild(bodyWrap);
+  template.content.appendChild(wrap);
+  return template.content;
+}
+
+// 按最终 DOM 顺序给脚注引用编号；只保留被引用定义的注释区，未引用定义维持可读段落
+function finalizeEpubFragment(root: DocumentFragment, state: EpubRenderState): void {
+  const doc = root.ownerDocument;
+  const refs = [...root.querySelectorAll('sup[data-epub-noteref]')];
+  const order: string[] = [];
+  const numbers = new Map<string, number>();
+  for (const ref of refs) {
+    const label = ref.getAttribute('data-epub-noteref') || '';
+    if (!state.footnoteDefs.has(label)) {
+      ref.replaceWith(doc.createTextNode(`[^${label}]`));
+      continue;
+    }
+    if (!numbers.has(label)) {
+      order.push(label);
+      numbers.set(label, order.length);
+    }
+    ref.textContent = String(numbers.get(label));
+  }
+  const referenced = new Set(order);
+  root.querySelectorAll('div[data-epub-footnote-def]').forEach((el) => {
+    const label = el.getAttribute('data-epub-footnote-def') || '';
+    if (referenced.has(label)) el.remove();
+  });
+  if (!order.length) return;
+  const section = doc.createElement('section');
+  section.setAttribute('data-epub-footnotes', '1');
+  const env: RenderEnv = {
+    rawHtmlBlocks: [],
+    mathToNodes: true,
+    softBreakMode: 'break',
+    epub: true,
+    epubState: state,
+  };
+  for (const label of order) {
+    const def = state.footnoteDefs.get(label);
+    if (!def) continue;
+    const aside = doc.createElement('aside');
+    aside.setAttribute('data-epub-footnote', label);
+    const body = doc.createElement('p');
+    const bodyTpl = doc.createElement('template');
+    bodyTpl.innerHTML = renderEpubFootnoteBody(def.body, { ...env, references: def.references });
+    // 模板解析不执行脚本也不发图片请求，统一移除临时软换行标记
+    bodyTpl.content.querySelectorAll('br[data-blue-soft-break]').forEach((br) => br.removeAttribute('data-blue-soft-break'));
+    body.appendChild(bodyTpl.content);
+    aside.appendChild(body);
+    section.appendChild(aside);
+  }
+  root.appendChild(section);
+}
+
 function cleanTemplate(markdown: string, opts: CleanOptions, anchors?: PreviewAnchor[]) {
+  if (opts.epub && !opts.epubState) opts = { ...opts, epubState: createEpubRenderState() };
+  const epubState = opts.epub ? opts.epubState : undefined;
   const mode = opts.softLineBreaks === undefined ? 'legacy' : opts.softLineBreaks ? 'break' : 'join';
-  const html = renderMarkdownCore(markdown, !!opts.renderMath, !!anchors, mode);
+  const html = renderMarkdownCore(markdown, !!opts.renderMath, !!anchors, mode, epubState);
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
   if (opts.decorateTasks) decorateTaskLists(tpl.content);
-  else if (opts.upgradeTasks) upgradeTaskLists(tpl.content);
+  else if (opts.upgradeTasks) {
+    upgradeTaskLists(tpl.content);
+    if (opts.epub) collapseEpubTasks(tpl.content);
+  }
   if (mode !== 'legacy') upgradeCallouts(tpl.content, false);
+  else tpl.content.querySelectorAll('blockquote[data-literal-callout]').forEach((bq) => bq.removeAttribute('data-literal-callout'));
   applyAlignRegions(tpl.content);
   const byElement = new Map<Element, PreviewAnchor>();
   if (anchors) for (const anchor of takeAnchors(tpl.content)) {
@@ -1220,6 +1904,11 @@ function cleanTemplate(markdown: string, opts: CleanOptions, anchors?: PreviewAn
   tpl.content.querySelectorAll('div[data-type="raw-html-block"]').forEach((el) => {
     const b64 = el.getAttribute('data-raw-b64');
     const raw = b64 ? decodeRawHtmlB64(b64) : el.getAttribute('data-raw') || '';
+    if (opts.epub && !raw.startsWith('---')) {
+      // 先取出占位节点位置再替换，保留原有顺序；details 正文已在 buildEpubRawBlock 内递归处理
+      el.replaceWith(buildEpubRawBlock(raw, opts));
+      return;
+    }
     const frag = document.createElement('template');
     frag.innerHTML = renderRawHtmlPreview(raw, opts.resolveImgSrc, opts.softLineBreaks);
     const anchor = byElement.get(el);
@@ -1232,7 +1921,7 @@ function cleanTemplate(markdown: string, opts: CleanOptions, anchors?: PreviewAn
     }
     el.replaceWith(frag.content);
   });
-  if (opts.renderMath) {
+  if (opts.renderMath && !opts.epub) {
     tpl.content.querySelectorAll<HTMLElement>('[data-latex]').forEach((el) => {
       const displayMode = el.dataset.type === 'math-block';
       el.innerHTML = katex.renderToString(el.dataset.latex || '', {

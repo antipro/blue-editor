@@ -54,6 +54,8 @@ vi.mock('../../services/bridge', async (importOriginal) => {
 });
 
 import * as publish from '../../services/publish';
+import { bridge } from '../../services/bridge';
+import { imageUploadRegistry } from '../imageUpload';
 import type { ArticleImageHighlighter, ArticleImageMode, ArticleImageSnapshot } from '../../services/articleImage';
 import { setArticleWidthMode } from '../articleImagePane';
 import { $ } from '../dom';
@@ -115,6 +117,7 @@ function initDeps() {
     getSoftLineBreaks: () => true,
     showToast: toast,
     highlighter,
+    getLoadGen: () => 7,
   });
 }
 
@@ -212,6 +215,7 @@ afterEach(() => {
   const dlg = document.getElementById('publish-dialog') as HTMLDialogElement | null;
   if (dlg?.open) dlg.close();
   invalidatePublish();
+  imageUploadRegistry.clear();
   document.body.replaceChildren();
   delete document.documentElement.dataset.skin;
   URL.createObjectURL = originalCreateObjectURL;
@@ -656,5 +660,53 @@ describe('不支持长图的环境与入口显隐', () => {
     openHelpDialog();
     expect($('help-pane-publish').textContent).toContain('桌面版或手机版高清长图');
     $<HTMLDialogElement>('help-dialog').close();
+  });
+});
+
+describe('长图导出当次复用上传前的本地图片', () => {
+  it('H1 有本地副本候选时先提示选择图片方式，不预选也不提前渲染；选定后才按所选方式生成，切回本地会重新渲染', async () => {
+    const url = 'https://cdn.example.com/a.png';
+    markdown = `# 标题\n\n![图](${url})`;
+    const readVerified = vi.spyOn(bridge, 'readVerifiedLocalAsset').mockResolvedValue({ matched: true, mime: 'image/png', base64: 'AAAA' });
+    imageUploadRegistry.add({
+      windowScoped: true, tabId: 'tab-1', docPath: 'E:/docs/我的文章.md', loadGen: 7, nodeToken: 'n1',
+      url, relPath: '我的文章.assets/a.png', sha1: 'a'.repeat(40), size: 4,
+    });
+    initDeps();
+    openPublishDialog('image');
+    await flush();
+
+    expect($('aimg-local-copy-choice').classList.contains('hidden')).toBe(false);
+    expect($('aimg-local-copy-label').textContent).toBe('本次会话刚上传的 1 张图片：使用上传前的本地图片');
+    // 两个单选项都未选中，也不会在用户选择前生成预览或读取本地图
+    expect($<HTMLInputElement>('aimg-local-copy-option-local').checked).toBe(false);
+    expect($<HTMLInputElement>('aimg-local-copy-option-remote').checked).toBe(false);
+    expect(h.buildArticleImage).not.toHaveBeenCalled();
+    expect(readVerified).not.toHaveBeenCalled();
+    expect($('aimg-status').classList.contains('hidden')).toBe(false);
+    expect($('aimg-status').textContent).toContain('请先选择');
+
+    // 明确选择「使用上传前的本地图片」后才开始生成，并带上冻结候选
+    const local = $<HTMLInputElement>('aimg-local-copy-option-local');
+    local.checked = true;
+    local.dispatchEvent(new Event('change'));
+    await flush();
+    expect(h.buildArticleImage).toHaveBeenCalledTimes(1);
+    expect((h.buildArticleImage.mock.calls[0][0] as ArticleImageSnapshot).localAssets?.urls).toEqual([url]);
+
+    // 切到「仅用外链」：重新渲染且不带本地副本；此时即使 mock 的构建流程不读本地，正式实现也不会读取
+    const remote = $<HTMLInputElement>('aimg-local-copy-option-remote');
+    remote.checked = true;
+    remote.dispatchEvent(new Event('change'));
+    await flush();
+    expect(h.buildArticleImage).toHaveBeenCalledTimes(2);
+    expect((h.buildArticleImage.mock.calls[1][0] as ArticleImageSnapshot).localAssets).toBeUndefined();
+
+    // 切回本地图片：每次实际渲染都基于冻结候选重新生成
+    local.checked = true;
+    local.dispatchEvent(new Event('change'));
+    await flush();
+    expect(h.buildArticleImage).toHaveBeenCalledTimes(3);
+    expect((h.buildArticleImage.mock.calls[2][0] as ArticleImageSnapshot).localAssets?.urls).toEqual([url]);
   });
 });

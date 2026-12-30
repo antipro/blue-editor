@@ -4,6 +4,7 @@ mod article_png;
 mod common;
 mod ai;
 mod fs_ops;
+mod image_upload;
 mod print_pdf;
 mod search;
 mod settings_themes;
@@ -36,13 +37,61 @@ fn only_tag_pushes_require_signing_and_publish() {
 #[cfg(target_os = "macos")]
 use {common::{has_ext, MD_EXTS}, std::path::Path, tauri::Emitter};
 
+#[cfg(target_os = "macos")]
+const MACOS_TRAFFIC_LIGHT_POSITION: tauri::utils::config::LogicalPosition =
+    tauri::utils::config::LogicalPosition { x: 14.0, y: 24.0 };
+
+#[cfg(target_os = "macos")]
+fn apply_macos_window_config(main: &mut tauri::utils::config::WindowConfig) {
+    main.decorations = true;
+    main.title_bar_style = tauri::TitleBarStyle::Overlay;
+    main.hidden_title = true;
+    if main.traffic_light_position.is_none() {
+        main.traffic_light_position = Some(MACOS_TRAFFIC_LIGHT_POSITION.clone());
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_main_window(context: &mut tauri::Context<tauri::Wry>) {
+    if let Some(main) = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|window| window.label == "main")
+    {
+        apply_macos_window_config(main);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn macos_main_window_config_matches_traffic_light_position() {
+    let mut cfg = tauri::utils::config::WindowConfig::default();
+    cfg.label = "main".into();
+    apply_macos_window_config(&mut cfg);
+    assert!(cfg.decorations);
+    assert_eq!(cfg.title_bar_style, tauri::TitleBarStyle::Overlay);
+    assert!(cfg.hidden_title);
+    assert_eq!(cfg.traffic_light_position, Some(MACOS_TRAFFIC_LIGHT_POSITION));
+
+    let mac_json: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+    let pos = &mac_json["app"]["windows"][0]["trafficLightPosition"];
+    assert_eq!(pos["x"].as_f64(), Some(MACOS_TRAFFIC_LIGHT_POSITION.x));
+    assert_eq!(pos["y"].as_f64(), Some(MACOS_TRAFFIC_LIGHT_POSITION.y));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg_attr(not(windows), allow(unused_mut))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
     let mut context = tauri::generate_context!();
     // Windows：关闭配置里的自动建窗，由 setup 在确认本进程负责开窗后手动创建，避免转发进程启动 WebView
     #[cfg(windows)]
     let main_window_config = windows_open::take_main_window_config(&mut context);
+    // macOS：统一在建窗前启用原生红绿灯一体式顶栏与垂直居中位置，覆盖 dev 与 CI 打包配置
+    #[cfg(target_os = "macos")]
+    configure_macos_main_window(&mut context);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -52,6 +101,15 @@ pub fn run() {
         .manage(OpenedFilesState::default())
         .manage(FileWatcherState::default())
         .manage(ai::AiState::default())
+        .manage(image_upload::UploadTicketState::default())
+        .on_window_event(|window, event| {
+            // 任意窗口销毁时清空该窗口尚未消费的图片上传凭据，释放内存并让旧凭据立即失效。
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(tickets) = window.app_handle().try_state::<image_upload::UploadTicketState>() {
+                    tickets.clear_window(window.label());
+                }
+            }
+        })
         .setup(move |app| {
             // Windows：在 setup 最前面确定固定配置根、读取已提交设置与命令行文件，尝试转发给已有窗口。
             // 转发确认后直接退出：不获取会话锁、不注册草稿、不创建 WebView。
@@ -305,12 +363,6 @@ pub fn run() {
 
             // 分平台初始化原生窗口框架，并在启动首帧按已保存皮肤刷色避免闪白或露系统强调色
             if let Some(win) = app.get_webview_window("main") {
-                // macOS 兜底确保保留原生红绿灯一体式顶栏（主配置亦在 tauri.macos.conf.json 中声明）
-                #[cfg(target_os = "macos")]
-                {
-                    let _ = win.set_decorations(true);
-                    let _ = win.set_title_bar_style(tauri::TitleBarStyle::Overlay);
-                }
                 // Windows 无边框窗口显式开启原生阴影与圆角（Win10 不支持圆角时由 DWM 静默忽略）
                 #[cfg(target_os = "windows")]
                 {
@@ -333,14 +385,33 @@ pub fn run() {
                 window_state::restore(&win, &settings);
                 let _ = win.set_focus();
             }
-            // Windows：窗口销毁时停止接收线程并释放登记标记（不在 CloseRequested 处理，用户可能取消）
-            #[cfg(windows)]
+            // 主窗口真正销毁时才释放进程级资源；可取消的关窗请求不拆监听。
             if let Some(win) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
+                let window_label = win.label().to_owned();
                 win.on_window_event(move |event| {
                     if matches!(event, tauri::WindowEvent::Destroyed) {
+                        if let Some(watcher) = handle.try_state::<FileWatcherState>() {
+                            watcher.shutdown();
+                        }
+                        if let Some(tickets) = handle.try_state::<image_upload::UploadTicketState>() {
+                            tickets.clear_window(&window_label);
+                        }
+                        // Windows：窗口销毁时停止接收线程并释放登记标记（不在 CloseRequested 处理，用户可能取消）
+                        #[cfg(windows)]
                         windows_open::shutdown(&handle);
                     }
+                });
+            }
+            // 清理上次异常退出可能残留的本地上传临时图片，避免堆积；放到后台线程不阻塞启动。
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                let now = common::now_ms();
+                tauri::async_runtime::spawn_blocking(move || {
+                    image_upload::cleanup_stale_staging_files(
+                        &cache_dir,
+                        now,
+                        image_upload::STAGING_MAX_AGE_MS,
+                    );
                 });
             }
             Ok(())
@@ -360,6 +431,11 @@ pub fn run() {
             search::search_workspace,
             fs_ops::save_asset,
             fs_ops::read_image_base64,
+            image_upload::save_asset_for_upload,
+            image_upload::discard_image_upload_ticket,
+            image_upload::upload_image_ticket,
+            image_upload::test_image_upload_connection,
+            image_upload::read_verified_local_asset,
             fs_ops::classify_dropped_paths,
             snapshots::history_list,
             snapshots::history_read,
@@ -394,6 +470,8 @@ pub fn run() {
             ai::ai_stream_cancel,
             ai::ai_list_models,
             ai::ai_test_connection,
+            watcher::sync_watched_dirs,
+            fs_ops::stat_file_fingerprint,
         ])
         .build(context)
         .expect("启动 Blue Editor 失败");
@@ -405,6 +483,14 @@ pub fn run() {
             // 转发进程没有注册 DraftState 与会话锁：用 try_state 安全跳过退出保存
             if let Some(draft) = app_handle.try_state::<snapshots::DraftState>() {
                 draft.close();
+            }
+            // 退出兜底：幂等释放文件监听，迟到命令不会再次启动线程
+            if let Some(watcher) = app_handle.try_state::<FileWatcherState>() {
+                watcher.shutdown();
+            }
+            // 退出前清空全部尚未消费的图片上传凭据，不让待传图片字节残留在内存里
+            if let Some(tickets) = app_handle.try_state::<image_upload::UploadTicketState>() {
+                tickets.clear_all();
             }
             #[cfg(windows)]
             windows_open::shutdown(app_handle);

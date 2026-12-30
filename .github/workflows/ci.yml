@@ -23,7 +23,7 @@ jobs:
           - name: Windows
             os: windows-latest
           - name: macOS
-            os: macos-latest
+            os: macos-15
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -44,6 +44,11 @@ jobs:
 
       - name: 安装前端依赖
         run: npm ci
+
+      - name: 校验官网手册和在线试写
+        run: |
+          npm run guide:check
+          npm run test:guide
 
       - name: 运行前端回归测试
         run: npm test

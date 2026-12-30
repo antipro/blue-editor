@@ -12,6 +12,9 @@ import {
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { AllSelection, TextSelection } from '@tiptap/pm/state';
 import { createBlueEditor } from './editor/createEditor';
+import { initReviewPanel } from './ui/reviewPanel';
+import { createReviewStore, reviewDisplayPath, reviewDocKey, reviewPanelStorage } from './services/reviewStore';
+import { base64ToBytes } from './services/exportImageAssets';
 import { lowlight, refreshLineBreakDisplay } from './editor/extensions';
 import {
   bridge,
@@ -23,10 +26,11 @@ import {
   type AppSettings, type DraftSummary,
 } from './services/bridge';
 import {
-  DEFAULT_SIDEBAR_WIDTH, clampSidebarPreference, normalizeSidebarPane, sidebarDragPreference,
-  type SidebarPane, type SidebarOptions,
+  DEFAULT_SIDEBAR_WIDTH, OUTLINE_DOCK_WIDTH, OUTLINE_MIN_STAGE_WIDTH,
+  clampSidebarPreference, normalizeOutlineDock, normalizeSidebarPane, resolveOutlineDock, sidebarDragPreference,
+  type OutlineDock, type SidebarPane, type SidebarOptions,
 } from './ui/sidebarState';
-import { editorJsonToMarkdown, matchSourceBlocks, renderSplitPreview, serializeWithLines, type PreviewAnchor } from './services/markdown';
+import { editorJsonToMarkdown, markdownToCleanHtml, matchSourceBlocks, renderSplitPreview, serializeWithLines, type PreviewAnchor } from './services/markdown';
 import { attachSplitResizer, createSplitScroll } from './ui/splitScroll';
 import { prepareSplitDiagrams, type SplitDiagrams } from './ui/splitDiagrams';
 import { checkDiagramDate, scheduleDiagramThemeRead } from './services/mermaidTheme';
@@ -38,30 +42,46 @@ import { showConfirmDialog, showInputDialog } from './ui/dialogs';
 import { $ } from './ui/dom';
 import {
   bindExternalChangeBanner,
+  checkActiveOnFocus,
   handleExternalFileChange,
   initExternalSync,
   invalidateExternalReload,
+  isExternalProbePending,
+  noteSaveConflictPending,
+  notifySaveSettled as notifyExternalSaveSettled,
+  onDesktopFileEvent,
+  probeTabOnActivate,
   refreshExternalBanner,
+  refreshReferencedWatches,
   releaseWatch,
+  requestVerifyAfterSave,
+  resetExternalSyncState,
   retainWatch,
   showExternalConflictDiff, type SyncTab,
+  wakeExternalSyncActions,
   type ExternalSyncDeps,
 } from './ui/externalSync';
 import {
   bindFileTreeEvents,
   closeWorkspaceDir,
   deleteTreeItem,
+  disposeFileTree,
+  flushDeferredTreeRefresh,
   getSelectedTree,
   getWorkspaceDir,
   hasWorkspaceDir,
+  isTreeLocalBusy,
+  notifyTreeInteractionEnd,
+  requestSilentTreeRefresh,
   restoreWorkspaceDir,
+  retryWatchedDirsSync,
   highlightCurrentInTree,
   initFileTree, invalidateAssetParent,
   refreshFileTree,
   setWorkspaceDir,
   startInlineTreeRename,
   syncWorkspaceEmptyState,
-  type FileTreeDeps,
+  type FileTreeDeps, type FolderReviewMigration,
 } from './ui/fileTree';
 import {
   bindFindAndCmdEvents,
@@ -74,6 +94,7 @@ import {
   selectSourceRange,
   type FindCmdDeps,
 } from './ui/findAndCmd';
+import { clearJumpFlash, flashJumpTargets, flashSourceLine } from './ui/jumpFlash';
 import {
   bindHelpDialogEvents,
   initHelpDialog,
@@ -90,6 +111,7 @@ import {
   initPublishDialog,
   openPublishDialog,
   printCurrentDocument,
+  recapturePublishSnapshot,
   refreshPublishLineBreaks,
 } from './ui/publishDialog';
 import {
@@ -121,8 +143,12 @@ import {
 } from './ui/updateDialog';
 import { initNativeFileDrop } from './ui/nativeFileDrop';
 import { initAi, type AiHandle } from './ai';
+import {
+  createImageUploadController, imageUploadRegistry, resolveImageUploadConfig, setActiveImageUploadController,
+  type ImageUploadController,
+} from './ui/imageUpload';
 import { openProjectRepo, presentToast } from './ui/projectShare';
-import { basename, isSamePath, isSameWindowsExternalPath, resolveLocalPath } from './ui/paths';
+import { basename, dirname, isSamePath, isSameWindowsExternalPath, resolveLocalPath } from './ui/paths';
 import type { DocTab as BaseTab } from './ui/types';
 import { deferToDialog, sourcePlainText, syncTabSnapshot } from './ui/tabSafety';
 import { WELCOME_MD } from './ui/welcome';
@@ -259,8 +285,13 @@ type DocTab = SyncTab & {
   autoFailed?: boolean;
   fileBusy?: boolean;
   writing?: boolean;
+  reviewLocked?: boolean;
+  reviewFallbackKey?: string;
+  reviewLockPending?: { failed: boolean };
+  reviewExternal?: boolean;
   draftId?: string;
-  draftQueue?: Promise<void>;
+  draftQueue?: Promise<boolean>;
+  queuedDraftRevision?: number;
   /** 仅当前标签页使用的源码视图（复杂文档选择源码打开；不等于大文件模式，不关自动保存） */
   viewMode?: 'source' | 'rich';
   /** 复杂文档打开方式只询问一次：source / rich */
@@ -275,9 +306,13 @@ let tabs: DocTab[] = [];
 let isClosingWindow = false;
 let aiHandle: AiHandle | null = null;
 let closingTab: DocTab | null = null;
+/** 正在关闭中的标签 id 集合：标签或窗口进入关闭态后，阻止并发中的本地保存把新凭据送入上传队列 */
+const closingTabIds = new Set<string>();
 let fileChanges = 0;
-const draftWrites = new Set<Promise<void>>();
+const draftWrites = new Set<Promise<boolean>>();
 let activeTabId = '';
+/** 最近一次成功挂载到编辑器的标签：自动冲突对比只对已挂载的活动页弹出 */
+let mountedTab: DocTab | null = null;
 let sourceMode = false;
 let splitOpen = false;
 /** 每次激活意图的单调递增编号；新激活/新建/关闭或打开文档都会递增，作废尚未落地的旧等待任务 */
@@ -448,21 +483,32 @@ const BACKGROUND_RESTORE_FALLBACK_MS = 120;
 
 const BOOT_SIDEBAR_KEY = 'blue-editor:boot-sidebar';
 const BOOT_IMMERSIVE_KEY = 'blue-editor:boot-immersive';
+const BOOT_OUTLINE_DOCK_KEY = 'blue-editor:boot-outline-dock';
+const BOOT_SIDEBAR_WIDTH_KEY = 'blue-editor:boot-sidebar-width';
+/** 最近一次已成功保存（或启动成功读取）的大纲停靠方向与左栏宽度，供首帧缓存使用 */
+let confirmedOutlineDock: OutlineDock = 'left';
+let confirmedSidebarWidth = DEFAULT_SIDEBAR_WIDTH;
 
 /** 同步写入首帧防闪缓存，供 public/boot.js 下次启动时在样式与主脚本生效前读取 */
 function syncBootCache(): void {
+  // 配置读取失败时跳过写入，保留原文件与上次可用缓存
+  if (wasSettingsLoadFailed()) return;
   try {
     // 侧边栏以持久化设置为准：Ctrl+Shift+F 等临时展开不改设置，不会污染下次启动的首帧状态
     localStorage.setItem(BOOT_SIDEBAR_KEY, settings.sidebar !== false ? '1' : '0');
     localStorage.setItem(BOOT_IMMERSIVE_KEY, settings.launchImmersive === true ? '1' : '0');
+    localStorage.setItem(BOOT_OUTLINE_DOCK_KEY, confirmedOutlineDock === 'right' ? 'right' : 'left');
+    localStorage.setItem(BOOT_SIDEBAR_WIDTH_KEY, String(confirmedSidebarWidth));
   } catch {
     // 无痕或存储受限环境下跳过，首帧防闪失效但不影响启动
   }
 }
 
-/** 移除首帧防闪标记，交回真实界面状态控制 */
+/** 移除首帧防闪标记与临时宽度变量，交回真实界面状态控制 */
 function clearBootClasses(): void {
-  document.documentElement.classList.remove('boot-sidebar-hidden', 'boot-immersive');
+  const root = document.documentElement;
+  root.classList.remove('boot-sidebar-hidden', 'boot-immersive', 'boot-outline-right');
+  root.style.removeProperty('--boot-sidebar-width');
 }
 
 function getActiveTab(): DocTab | null {
@@ -471,6 +517,22 @@ function getActiveTab(): DocTab | null {
 
 // ---------- 初始化编辑器 ----------
 const getSoftLineBreaks = () => settings.softLineBreaks !== false;
+let imageUploadCtrl: ImageUploadController | null = null;
+const getImageUploadConfig = () => ({
+  ...resolveImageUploadConfig(settings, wasSettingsLoadFailed()),
+  epoch: imageUploadCtrl?.getConfigEpoch() ?? 0,
+  pending: imageUploadCtrl?.isConfigPending() ?? false,
+});
+const tabUploadBlocked = (tab: DocTab): boolean =>
+  Boolean(tab.reviewLocked || tab.externalBlocked || tab.externalChange || isExternalProbePending(tab) || hasPendingHtml(tab));
+const canUploadImageNow = (): boolean => {
+  const tab = getActiveTab();
+  if (!tab || isClosingWindow || closingTab || closingTabIds.has(tab.id) || restoringDrafts) return false;
+  if (usesSource() || tab.largeFileMode) return false;
+  // 右侧源码有未同步编辑时不上传；左侧富文本正常输入不算
+  if (pendingSplit?.side === 1 || rightOnly) return false;
+  return !tabUploadBlocked(tab);
+};
 const blueEd = createBlueEditor({
   getSoftLineBreaks,
   element: $('editor-mount'),
@@ -480,18 +542,32 @@ const blueEd = createBlueEditor({
   bubbleBarEl: $('bubble-bar'),
   getDocPath: () => getActiveTab()?.path || null,
   getTabId: () => activeTabId,
+  getImageUploadConfig,
+  canUploadImage: canUploadImageNow,
+  onImagesReadyForUpload: (items) => {
+    const ctrl = imageUploadCtrl;
+    const blocked = items.some(item => closingTabIds.has(item.tabId) || closingTab?.id === item.tabId);
+    if (!ctrl || isClosingWindow || blocked) {
+      // 标签已进入关闭态或队列不可用：不进入上传队列，丢弃凭据并撤销待传锚点
+      blueEd.dropImageUploadAnchors(items.map(item => item.token));
+      void bridge.discardImageUploadTickets(items.map(item => item.ticket)).catch(() => {});
+      return;
+    }
+    ctrl.enqueue(items);
+  },
+  onUploadAnchorsLost: (lost) => { imageUploadCtrl?.onAnchorLost(lost); },
   onLargePaste: text => handleLargePaste(text),
   onLargeCandidate(markdown, before) {
     if (!isLargeDocument(markdown)) return false;
     const tab = getActiveTab(), revision = tab?.editRevision, epoch = loadEpoch;
     queueMicrotask(() => {
-      if (!tab || tab !== getActiveTab() || tab.editRevision !== revision || epoch !== loadEpoch || usesSource() ||
+      if (!tab || tab.reviewLocked || tab !== getActiveTab() || tab.editRevision !== revision || epoch !== loadEpoch || usesSource() ||
           before !== blueEd.editor.state.doc || isComposing() || hasPendingHtml(tab) || isClosingWindow) return showToast('文档已变化，本次修改未执行，请重试');
       applyLargeEdit(tab, markdown);
     });
     return true;
   },
-  canInsertImage: () => !isClosingWindow && !closingTab && !usesSource(),
+  canInsertImage: () => !getActiveTab()?.reviewLocked && !isClosingWindow && !closingTab && !usesSource(),
   getAssetOptions: () => ({ assetDirMode: settings.assetDirMode ?? 'per-doc', assetDirName: settings.assetDirName || 'assets' }),
   onSharedAsset: invalidateAssetParent,
   isTypewriter: () => typewriterMode,
@@ -507,7 +583,244 @@ const blueEd = createBlueEditor({
   onToast: message => showToast(errorText(message)),
 });
 
+function hasJpegFrame(bytes: Uint8Array, view: DataView): boolean {
+  const end = bytes.length;
+  if (end < 16 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[end - 2] !== 0xff || bytes[end - 1] !== 0xd9) return false;
+  let frame = false, scan = false;
+  for (let pos = 2; pos < end;) {
+    if (bytes[pos++] !== 0xff) return false;
+    while (bytes[pos] === 0xff) pos++;
+    const marker = bytes[pos++];
+    if (marker === 0xd9) return scan && pos === end;
+    if (marker === 0x01) continue;
+    if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8) || pos + 2 > end) return false;
+    const size = view.getUint16(pos);
+    if (size < 2 || pos + size > end) return false;
+    // 跳过应用数据和量化表等段，不能把段内嵌的缩略图误当作主图。
+    if (marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (size < 11 || size !== 8 + 3 * bytes[pos + 7] || !view.getUint16(pos + 3) || !view.getUint16(pos + 5)) return false;
+      frame = true;
+    }
+    if (marker !== 0xda) { pos += size; continue; }
+    if (!frame || size < 8 || size !== 6 + 2 * bytes[pos + 2]) return false;
+    pos += size;
+    // 扫描数据中的 FF 00 和重启标记属于当前扫描，渐进式 JPEG 还可能有后续扫描。
+    const start = pos;
+    for (;;) {
+      pos = bytes.indexOf(0xff, pos);
+      if (pos < 0) return false;
+      const next = bytes[pos + 1];
+      if (next !== 0 && !(next >= 0xd0 && next <= 0xd7)) break;
+      pos += 2;
+    }
+    if (pos === start) return false;
+    scan = true;
+  }
+  return false;
+}
+
+function hasGifFrame(bytes: Uint8Array, view: DataView): boolean {
+  if (bytes.length < 14 || !view.getUint16(6, true) || !view.getUint16(8, true) || bytes.at(-1) !== 0x3b) return false;
+  const paletteSize = (flags: number) => flags & 0x80 ? 3 * (2 << (flags & 7)) : 0;
+  let frame = false;
+  for (let pos = 13 + paletteSize(bytes[10]); pos < bytes.length;) {
+    const block = bytes[pos++];
+    if (block === 0x3b) return frame && pos === bytes.length;
+    if (block === 0x21) pos++; // 扩展标签
+    else if (block === 0x2c) {
+      if (pos + 9 > bytes.length || !view.getUint16(pos + 4, true) || !view.getUint16(pos + 6, true)) return false;
+      pos += 9 + paletteSize(bytes[pos + 8]);
+      const codeSize = bytes[pos++];
+      if (codeSize < 2 || codeSize > 8 || !bytes[pos]) return false;
+      frame = true;
+    } else return false;
+    while (bytes[pos]) pos += 1 + bytes[pos];
+    pos++; // 子块链以零长度结束
+  }
+  return false;
+}
+
+function validImageStructure(mime: string, bytes: Uint8Array): boolean {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const length = bytes.length;
+  const ascii = (text: string, offset = 0) => {
+    for (let i = 0; i < text.length; i++) if (bytes[offset + i] !== text.charCodeAt(i)) return false;
+    return true;
+  };
+  switch (mime.toLowerCase()) {
+    case 'image/png': {
+      if (length < 33 || !ascii('\x89PNG\r\n\x1a\n') || view.getUint32(8) !== 13 || !ascii('IHDR', 12)
+        || view.getInt32(16) <= 0 || view.getInt32(20) <= 0) return false;
+      let data = false;
+      for (let pos = 33; pos + 12 <= length;) {
+        const size = view.getUint32(pos), next = pos + 12 + size;
+        if (next > length || ascii('IHDR', pos + 4)) return false;
+        if (ascii('IDAT', pos + 4) && size) data = true;
+        if (ascii('IEND', pos + 4)) return data && !size && next === length && view.getUint32(pos + 8) === 0xae426082;
+        pos = next;
+      }
+      return false;
+    }
+    case 'image/jpeg': case 'image/jpg': return hasJpegFrame(bytes, view);
+    case 'image/gif': return (ascii('GIF87a') || ascii('GIF89a')) && hasGifFrame(bytes, view);
+    case 'image/webp': {
+      if (length < 20 || !ascii('RIFF') || !ascii('WEBP', 8)) return false;
+      const end = 8 + view.getUint32(4, true);
+      if (end < 20 || end > length || !(ascii('VP8 ', 12) || ascii('VP8L', 12) || ascii('VP8X', 12))) return false;
+      // VP8X 只含画布信息。静态图和动画帧都要有真正的图像块。
+      function chunks(pos: number, limit: number, inFrame: boolean): boolean {
+        let image = false;
+        while (pos < limit) {
+          if (pos + 8 > limit) return false;
+          const size = view.getUint32(pos + 4, true), data = pos + 8, next = data + size + (size & 1);
+          if (next > limit) return false;
+          if (ascii('VP8 ', pos)) {
+            if (size <= 10 || !ascii('\x9d\x01\x2a', data + 3) || !(view.getUint16(data + 6, true) & 0x3fff)
+              || !(view.getUint16(data + 8, true) & 0x3fff)) return false;
+            image = true;
+          } else if (ascii('VP8L', pos)) {
+            if (size <= 5 || bytes[data] !== 0x2f || bytes[data + 4] & 0xe0) return false;
+            image = true;
+          } else if (ascii('VP8X', pos)) {
+            if (pos !== 12 || size !== 10) return false;
+          } else if (ascii('ANMF', pos)) {
+            if (inFrame || size <= 16 || !chunks(data + 16, data + size, true)) return false;
+            image = true;
+          }
+          pos = next;
+        }
+        return image;
+      }
+      return chunks(12, end, false);
+    }
+    case 'image/bmp': {
+      if (length < 26 || !ascii('BM')) return false;
+      const size = view.getUint32(2, true), offset = view.getUint32(10, true), header = view.getUint32(14, true);
+      if (size > length || offset >= size || offset < 14 + header) return false;
+      if (header === 12) return view.getUint16(18, true) > 0 && view.getUint16(20, true) > 0;
+      return header >= 40 && view.getInt32(18, true) > 0 && view.getInt32(22, true) !== 0;
+    }
+    case 'image/x-icon': case 'image/ico': case 'image/vnd.microsoft.icon': {
+      if (length < 22 || !ascii('\0\0\x01\0')) return false;
+      const count = view.getUint16(4, true), end = 6 + 16 * count;
+      if (!count || end > length) return false;
+      for (let pos = 6; pos < end; pos += 16) {
+        const size = view.getUint32(pos + 8, true), offset = view.getUint32(pos + 12, true);
+        if (!size || offset < end || offset + size > length) return false;
+      }
+      return true;
+    }
+    case 'image/avif': case 'image/heic': case 'image/heif': {
+      if (length < 16 || !ascii('ftyp', 4)) return false;
+      const size = view.getUint32(0);
+      if (size < 16 || size > length || size % 4) return false;
+      const brands = ['avif', 'avis', 'heic', 'heix', 'mif1', 'msf1'];
+      // 第 12 字节处是次版本号，兼容品牌从第 16 字节开始。
+      for (let pos = 8; pos < size; pos += 4) {
+        if (pos !== 12 && brands.some(brand => ascii(brand, pos))) return true;
+      }
+      return false;
+    }
+    case 'image/svg+xml': {
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+        if (!/^(?:<\?xml\s|<!--|<svg(?=[\s/>]))/.test(text) || text.includes('<!DOCTYPE')) return false;
+        const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+        return doc.documentElement.tagName === 'svg' && !doc.querySelector('parsererror');
+      } catch { return false; }
+    }
+    default: return false;
+  }
+}
+
+async function insertDroppedImages(paths: string[]): Promise<void> {
+  const tab = getActiveTab(), epoch = loadEpoch;
+  const blocked = () => {
+    if (!tab || tab !== getActiveTab() || tab !== mountedTab || epoch !== loadEpoch) return '当前文档已切换，请重新拖入图片';
+    if (tab.reviewLocked) return '请先退出审阅锁定再拖入图片';
+    if (tab.largeFileMode) return '大文件模式下暂时无法插入图片';
+    if (usesSource(tab) || rightOnly) return '请切回富文本视图再拖入图片';
+    if (isClosingWindow || closingTab || tab.fileBusy || restoringDrafts || isComposing() || hasOpenDialog() || hasPendingHtml(tab)) {
+      return '请先完成当前操作再拖入图片';
+    }
+  };
+  const reason = blocked();
+  if (reason) return showToast(reason);
+  const files: File[] = [];
+  let failed = 0, large = 0, invalid = 0;
+  for (const path of paths) {
+    try {
+      const { mime, base64 } = await bridge.readImageBase64(path);
+      const bytes = base64ToBytes(base64);
+      if (!validImageStructure(mime, bytes)) invalid++;
+      else files.push(new File([bytes.buffer as ArrayBuffer], basename(path), { type: mime }));
+    } catch (err) {
+      if (errorCode(err) === 'TOO_LARGE') large++;
+      else failed++;
+    }
+    // 读取期间可能已切换标签或锁定审阅，不能把图片插进另一篇文章。
+    const changed = blocked();
+    if (changed) return showToast(changed);
+  }
+  const notes: string[] = [];
+  if (large) notes.push(`已跳过 ${large} 张超过 10 MB 的图片`);
+  if (invalid) notes.push(`有 ${invalid} 张图片文件已损坏或格式不支持，已跳过`);
+  if (failed) notes.push(`${failed} 张图片未能读取`);
+  if (files.length && !blueEd.insertImageFiles(files)) notes.push('图片未能插入，请重试');
+  if (notes.length) showToast(notes.join('；'));
+}
+
+imageUploadCtrl = createImageUploadController({
+  registry: imageUploadRegistry,
+  getSettings: () => resolveImageUploadConfig(settings, wasSettingsLoadFailed()),
+  getActiveTabId: () => activeTabId,
+  getDocPath: (tabId) => tabs.find(tab => tab.id === tabId)?.path ?? null,
+  getLoadGen: () => blueEd.getDocumentGeneration(),
+  canApplyToTab: (tabId, docPath, loadGen) => {
+    if (isClosingWindow || closingTab || closingTabIds.has(tabId) || restoringDrafts) return false;
+    if (activeTabId !== tabId) return false;
+    const tab = getActiveTab();
+    if (!tab || tab.id !== tabId || tab.path !== docPath) return false;
+    if (usesSource(tab) || tab.largeFileMode) return false;
+    // 右侧源码有未同步编辑时拦截回填；左侧富文本正在同步右栏由 isApplyDeferred 延后复核
+    if (pendingSplit?.side === 1 || rightOnly) return false;
+    if (tabUploadBlocked(tab)) return false;
+    if (loadGen !== blueEd.getDocumentGeneration()) return false;
+    return true;
+  },
+  isApplyDeferred: (tabId, docPath, loadGen) => {
+    if (isClosingWindow || closingTab || closingTabIds.has(tabId) || restoringDrafts) return false;
+    if (activeTabId !== tabId) return false;
+    const tab = getActiveTab();
+    if (!tab || tab.id !== tabId || tab.path !== docPath) return false;
+    if (usesSource(tab) || tab.largeFileMode) return false;
+    if (tabUploadBlocked(tab)) return false;
+    if (loadGen !== blueEd.getDocumentGeneration()) return false;
+    // 只有左侧富文本正在同步右栏这种短暂状态才延后；右侧源码未同步编辑仍由 canApplyToTab 拦截
+    return pendingSplit?.side === 0 && pendingSplit.tabId === tabId;
+  },
+  isComposing: () => isComposing(),
+  applySrc: (token, expectedSrc, url) => blueEd.applyImageUploadSrc(token, expectedSrc, url),
+  getAnchor: (token) => blueEd.getImageUploadAnchor(token),
+  dropAnchor: (tokens) => blueEd.dropImageUploadAnchors(tokens),
+  showToast,
+});
+setActiveImageUploadController(imageUploadCtrl);
+
+/** 标签关闭/重载/切源码/改名另存/外部刷新时，作废该标签的待上传任务与本地副本记录 */
+function invalidateImageUploadsForTab(tabId: string): void {
+  imageUploadCtrl?.invalidateTab(tabId);
+  imageUploadRegistry.removeByTab(tabId);
+}
+
 const splitScroll = createSplitScroll(['wysiwyg-scroll', 'source-editor', 'split-source', 'split-preview'].map(id => $(id)), blueEd.cancelScroll);
+// 同时清除两侧的大纲跳转高亮：DOM 侧（分屏预览标题 / 源码色带）与所见即所得编辑器内的临时装饰
+function clearJumpHighlights(): void {
+  clearJumpFlash();
+  blueEd.clearJumpFlash();
+}
+// 停靠路径统一用这个别名清理高亮，旧调用点保持原样，只保留一份清理实现
+const clearAllJumpFlash = clearJumpHighlights;
 let original: { doc: typeof blueEd.editor.state.doc; markdown: string } | undefined;
 
 function recordLoadedSource(markdown: string) {
@@ -521,6 +834,7 @@ function recordLoadedSource(markdown: string) {
 }
 
 function loadRichText(markdown: string, scrollTop = 0, cached?: PMNode) {
+  clearJumpHighlights();
   const ms = blueEd.setMarkdown(markdown, scrollTop, cached);
   loadEpoch++;
   recordLoadedSource(markdown);
@@ -603,12 +917,22 @@ function resolvePeekIndex(targets: PeekTarget[]) {
 }
 function jumpPeek(target: PeekTarget) {
   const src = currentSource();
-  if (!src) {
-    if (target.headingPos != null) blueEd.scrollToPos(target.headingPos);
+  if (target.kind !== 'heading') {
+    // 无标题文档回退到普通段落：照常定位，但不触发标题高亮，与所见即所得保持一致
+    clearJumpHighlights();
+    if (src) {
+      const pos = lineStarts(src.value)[target.sourceLine] ?? src.value.length;
+      selectSourceRange(pos, pos, src);
+    } else if (target.headingPos != null) {
+      blueEd.scrollToPos(target.headingPos);
+    }
     return;
   }
-  const pos = lineStarts(src.value)[target.sourceLine] ?? src.value.length;
-  selectSourceRange(pos, pos, src);
+  if (!src) {
+    if (target.headingPos != null) jumpToHeadingPos(target.headingPos, 'pm');
+    return;
+  }
+  jumpToHeadingPos(lineStarts(src.value)[target.sourceLine] ?? src.value.length, 'md');
 }
 const immersivePeek = createImmersivePeek({
   container: peekHost, trigger: peekTrigger, getMarkdown: getCurrentMarkdown,
@@ -616,26 +940,78 @@ const immersivePeek = createImmersivePeek({
   getCurrentTargetIndex: resolvePeekIndex, onJump: jumpPeek,
 });
 const togglePeek = () => {
-  if (!isLargeFile() && !composing && !blueEd.editor.view.composing) immersivePeek.toggleQuickMenu();
+  if (!isLargeFile() && !composing && !blueEd.editor.view.composing) {
+    // 分屏预览还没跟上最新编辑时，打开大纲前先同步刷新，避免按旧行号点亮错误标题
+    if (!immersivePeek.isQuickMenuOpen() && usesSplit()) prepareSplitPreviewForJump();
+    immersivePeek.toggleQuickMenu();
+  }
 };
 
-// 舞台向两侧展开，排版容器保留侧栏占用的宽度。整栏只平移，不逐帧改变折行位置。
+// 舞台向两侧展开，排版容器保留侧栏与右侧大纲预留的宽度。整栏只平移，不逐帧改变折行位置。
 let slide: Animation | undefined;
-function toggleImmersive(animate = true) {
+let immersiveSeq = 0;
+let slideGeometry: { left: number; width: number } | null = null;
+
+/** 从计算后的 transform 里取出水平位移；用于判断动画途中的舞台自然位置是否变化 */
+function slideTranslateX(el: HTMLElement): number {
+  const transform = getComputedStyle(el).transform;
+  if (!transform || transform === 'none') return 0;
+  if (transform.startsWith('matrix(')) {
+    const parts = transform.slice(7, -1).split(',').map(Number);
+    return Number.isFinite(parts[4]) ? parts[4] : 0;
+  }
+  if (transform.startsWith('matrix3d(')) {
+    const parts = transform.slice(9, -1).split(',').map(Number);
+    return Number.isFinite(parts[12]) ? parts[12] : 0;
+  }
+  return 0;
+}
+
+function cancelSlideForLayoutChange(): void {
+  if (!slide) return;
+  slide.cancel?.();
+  slide = undefined;
+  slideGeometry = null;
+  blueEd.refreshFloatingTools();
+  splitScroll.invalidate();
+}
+
+/** 正常切换产生的观察回调若目标几何未变就不打断动画；窗口、分屏或停靠让几何变化时取消旧动画 */
+function reconcileSlideWithLayout(): void {
+  if (!slide || !slideGeometry) return;
+  const rect = panes.getBoundingClientRect();
+  const naturalLeft = rect.left - slideTranslateX(panes);
+  if (Math.abs(naturalLeft - slideGeometry.left) > 0.5 || Math.abs(rect.width - slideGeometry.width) > 0.5) {
+    cancelSlideForLayoutChange();
+  }
+}
+
+function toggleImmersive(animate = true, beforeApply?: () => void) {
   if (composing || blueEd.editor.view.composing) return;
+  // 进入或退出沉浸前先记下当前可见列表的滚动位置；随后布局隐藏不会再从节点回读 0
+  captureOutlineScroll();
+  const seq = ++immersiveSeq;
   const place = capturePlace();
+  // 快速反向时先量动画中的真实左端，再取消旧动画
   const left = panes.getBoundingClientRect().left;
   slide?.cancel();
+  slide = undefined;
+  slideGeometry = null;
   blueEd.cancelScroll();
+  clearAllJumpFlash();
   const anchorY = () => place.src ? sourceMirror(place.src).offset(place.start) - place.src.scrollTop
     : blueEd.editor.view.coordsAtPos(place.selection.from).top;
   const y = isLargeFile() ? 0 : anchorY();
+  // 收回左侧时，在被切换的状态写入与测量位置之前应用页签、左栏显隐等最终状态
+  beforeApply?.();
   immersiveMode = !immersiveMode;
   document.body.classList.toggle('immersive-mode', immersiveMode);
   $('sidebar').inert = immersiveMode;
   const label = immersiveMode ? '退出沉浸' : '沉浸';
   $('btn-immersive').querySelector('span')!.textContent = label;
   $('btn-immersive').setAttribute('aria-label', label);
+  // 同一段同步代码里更新预留量、右栏显隐与 inert、左栏实际页，再测量新位置
+  syncOutlineDock();
   const correct = () => {
     if (isLargeFile() || place.id !== activeTabId || place.doc !== blueEd.editor.state.doc || currentSource() !== place.src) return;
     const delta = anchorY() - y;
@@ -645,13 +1021,24 @@ function toggleImmersive(animate = true) {
   const dx = left - panes.getBoundingClientRect().left;
   syncStage();
   if (animate && dx && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+    const target = panes.getBoundingClientRect();
+    slideGeometry = { left: target.left, width: target.width };
     slide = panes.animate([{ transform: `translateX(${dx}px)` }, { transform: 'translateX(0)' }],
       { duration: 180, easing: 'cubic-bezier(.22, 1, .36, 1)' });
-    slide.onfinish = () => { syncStage(); blueEd.refreshFloatingTools(); };
+    slide.onfinish = () => {
+      if (seq !== immersiveSeq) return;
+      slide = undefined;
+      slideGeometry = null;
+      syncStage();
+      blueEd.refreshFloatingTools();
+    };
   } else blueEd.refreshFloatingTools();
   const scroll = place.src ?? richScroll;
   const top = scroll.scrollTop;
-  requestAnimationFrame(() => { if (scroll.scrollTop === top) correct(); });
+  requestAnimationFrame(() => {
+    if (seq !== immersiveSeq) return;
+    if (scroll.scrollTop === top) correct();
+  });
 }
 function setImmersiveWing(wing: 'mist' | 'desk', persist = true) {
   settings.immersiveWing = document.documentElement.dataset.immersiveWing = wing;
@@ -703,6 +1090,8 @@ function measureStage(): LayoutMetrics {
   return { source, width, hostWidth: host.width, panesTop, richWidth, editorDomWidth };
 }
 function applyStage(m: LayoutMetrics) {
+  // 窗口尺寸、侧栏/分屏栏宽变化会让固定在视口坐标上的色带错位，布局一移动就清掉旧高亮
+  clearJumpHighlights();
   const stage = $('editor-stage');
   peekHost.style.setProperty('--peek-top', `${m.panesTop}px`);
   // 紧凑/适中版心预留 1048px 舒展开口供宽表与长代码自然舒展；宽敞版心(如 1080px)按实际正文加左右呼吸边距，避免宽屏下两翼被误禁用
@@ -719,10 +1108,17 @@ function applyStage(m: LayoutMetrics) {
 /** 立即同步刷新布局并返回结果，供宽度滑块、沉浸切换等需要当场测量的调用使用 */
 function refreshLayout() {
   layoutQueued = false;
+  if (observerLayoutTimer) {
+    window.clearTimeout(observerLayoutTimer);
+    observerLayoutTimer = 0;
+  }
+  syncOutlineDock();
   applyStage(measureStage());
+  reconcileSlideWithLayout();
 }
 let layoutQueued = false;
-/** 合并同一轮任务里的重复布局刷新（打开文档、切标签、尺寸观察者同一帧内多次触发） */
+let observerLayoutTimer = 0;
+/** 合并同一轮任务里的重复布局刷新（打开文档、切标签、窗口尺寸变化同一轮内多次触发） */
 function queueLayoutRefresh(): void {
   if (layoutQueued) return;
   layoutQueued = true;
@@ -730,18 +1126,31 @@ function queueLayoutRefresh(): void {
     if (layoutQueued) refreshLayout();
   });
 }
+/**
+ * ResizeObserver 回调不能走微任务：微任务仍在浏览器同一帧的观察投递轮次内执行，
+ * 此时刷新布局改写被观察容器的尺寸会触发 “ResizeObserver loop completed with undelivered notifications”。
+ * 改投到下一个宏任务，同一轮多次通知只排一次；若已被同步刷新消化则自动取消，不重复刷新。
+ */
+function queueObserverLayoutRefresh(): void {
+  if (observerLayoutTimer) return;
+  observerLayoutTimer = window.setTimeout(() => {
+    observerLayoutTimer = 0;
+    refreshLayout();
+  }, 0);
+}
 let splitResizer: ReturnType<typeof attachSplitResizer>;
 function bindStage() {
   splitResizer = attachSplitResizer({
     container: panes, resizer: $('split-resizer'), minRatio: .28, maxRatio: .72, initialRatio: settings.splitRatio ?? .5,
+    onChange() { clearJumpHighlights(); },
     onCommit(ratio) {
       settings.splitRatio = ratio;
       void bridge.settingsSet({ splitRatio: ratio });
       refreshLayout();
     },
   });
-  const resize = new ResizeObserver(() => queueLayoutRefresh());
-  for (const el of [panes, $('editor-stage'), $('primary-pane'), $('external-change-banner')]) resize.observe(el);
+  const resize = new ResizeObserver(() => queueObserverLayoutRefresh());
+  for (const el of [panes, $('editor-stage'), $('primary-pane'), $('external-change-banner'), $('workspace'), $('sidebar')]) resize.observe(el);
   window.addEventListener('resize', () => queueLayoutRefresh());
   document.fonts?.addEventListener('loadingdone', blueEd.refreshFloatingTools);
   const appearance = new MutationObserver(() => {
@@ -783,6 +1192,176 @@ function bindStage() {
   }
 }
 
+// 批注按文件路径保存；未命名稿只在本标签内共享审阅记录。
+const reviewKey = (tab: DocTab) => tab.reviewFallbackKey ?? tab.path ?? `untitled:${tab.id}`;
+const reviewButton = $<HTMLButtonElement>('btn-review');
+const reviewTip = '正在只读审阅，点顶栏小锁即可恢复编辑';
+function blockReviewEdit() {
+  if (!getActiveTab()?.reviewLocked) return false;
+  showToast(reviewTip);
+  return true;
+}
+function setReviewRail(notes: boolean) {
+  captureOutlineScroll();
+  $('review-host').classList.toggle('hidden', !notes);
+  $('outline-list').classList.toggle('hidden', notes);
+  for (const button of document.querySelectorAll<HTMLElement>('[data-rail]')) {
+    button.setAttribute('aria-pressed', String((button.dataset.rail === 'review') === notes));
+  }
+  if (!notes && isOutlineVisible()) renderOutline(false);
+}
+function openReview() {
+  if (immersiveMode) toggleImmersive(false);
+  if (!outlineRightVisible) {
+    if ($('sidebar').classList.contains('hidden')) toggleSidebar(true, false);
+    switchSidebarPane('outline', { byUser: true, autoFocus: false });
+  }
+  setReviewRail(true);
+}
+function currentReviewText() {
+  const tab = getActiveTab();
+  if (!tab || tab !== mountedTab || tab === closingTab || isClosingWindow) return null;
+  if (tab.saveQueue || tab.fileBusy || isMathPopoverOpen()) { showToast('请先完成当前操作'); return null; }
+  if (!prepareDocument() || tab !== mountedTab) return null;
+  return getCurrentMarkdown();
+}
+const reviewPanel = initReviewPanel({
+  panelHost: $('review-host'), bannerHost: $('review-banner-host'), overlayHost: $('review-overlays'),
+  getView: () => mountedTab && !usesSource() ? blueEd.editor.view : null,
+  storage: reviewPanelStorage(key => {
+    const tab = getActiveTab();
+    if (tab && tab === mountedTab && reviewDocKey(reviewKey(tab)) === key) return tab.reviewLocked;
+  }),
+  onToast: showToast, onOpenPanel: openReview,
+  onCount: size => {
+    for (const label of document.querySelectorAll('[data-review-count]')) label.textContent = size ? ` · ${size}` : '';
+  },
+  currentText: currentReviewText,
+  jumpSource: (start, end) => {
+    if (!usesSource()) return false;
+    selectSourceRange(start, end, primarySource);
+    if (start === end) {
+      const band = flashSourceLine(primarySource, start);
+      if (band) flashJumpTargets([{ el: band, ephemeral: true }]);
+    }
+    return true;
+  },
+  onReadOnlyChange: locked => {
+    const tab = getActiveTab();
+    if (!tab || tab !== mountedTab) return;
+    const wasLocked = tab.reviewLocked;
+    if (locked && !wasLocked) tab.content = getCurrentMarkdown();
+    tab.reviewLocked = locked;
+    if (locked) {
+      stopAuto(tab);
+      stopDraftTimers(tab);
+      if (!wasLocked) {
+        invalidateImageUploadsForTab(tab.id);
+        blueEd.invalidateImages();
+      }
+    } else if (wasLocked && tab.dirty) {
+      scheduleDraftSave(tab);
+      scheduleAuto(tab);
+    }
+    blueEd.setReviewReadOnly(locked);
+    primarySource.readOnly = splitSource.readOnly = locked;
+    reviewButton.setAttribute('aria-pressed', String(locked));
+    reviewButton.title = locked ? '退出只读审阅，恢复编辑' : '切换到只读审阅';
+    document.body.classList.toggle('review-locked', locked);
+  },
+});
+function toggleReview() {
+  if (reviewButton.disabled) return;
+  if (getActiveTab()?.reviewLocked) reviewPanel.setReadOnly(false);
+  else void enterReview();
+}
+
+async function enterReview(afterLock?: () => void) {
+  const tab = getActiveTab(), epoch = loadEpoch;
+  if (!tab || tab.reviewLocked || tab.reviewLockPending || reviewButton.disabled) return;
+  const request = { failed: false };
+  tab.reviewLockPending = request;
+  const current = () => !request.failed && tab === getActiveTab() && tab === mountedTab && epoch === loadEpoch && !tab.reviewLocked && !reviewButton.disabled;
+  try {
+    // 先检查正在写的任务本身是否成功，不能用后一次排队的结果掩盖前一次失败。
+    let savedRevision: number | undefined;
+    while (current()) {
+      if (tab.saveQueue) {
+        if (!await tab.saveQueue) {
+          // 本次锁定没有成功，保留未保存状态，给原稿一次正常的自动保存机会。
+          if (tab.dirty) tab.autoFailed = false;
+          return;
+        }
+        continue;
+      }
+      if (tab.draftQueue && draftWrites.has(tab.draftQueue)) {
+        // 等待旧稿期间，停笔计时器可能已把新稿排到了队尾。
+        savedRevision = tab.queuedDraftRevision;
+        if (!await tab.draftQueue) return;
+        continue;
+      }
+      const content = currentReviewText();
+      if (content === null || !current()) return;
+      if (!tab.dirty || savedRevision === tab.editRevision) break;
+      tab.content = content;
+      savedRevision = tab.editRevision;
+      if (!await saveDraftNow(tab)) return;
+    }
+    if (!current() || !reviewPanel.setReadOnly(true)) return;
+    if (afterLock) afterLock();
+    else showToast(usesSource() ? '原稿已锁定，切回排版正文即可写批注' : '原稿已锁定，选中文字即可写批注');
+  } catch (err) {
+    showToast(`未能进入只读审阅，请先保存正文。${errorText(err)}`);
+  } finally {
+    tab.reviewLockPending = undefined;
+    if (tabs.includes(tab) && !tab.reviewLocked && tab.dirty) {
+      if (!draftTimers.has(tab.id)) scheduleDraftSave(tab);
+      if (tab.autoTimer === undefined) scheduleAuto(tab);
+    }
+  }
+}
+function mountReview(tab: DocTab, text: string) {
+  reviewButton.disabled = false;
+  reviewPanel.openDocument({ docKey: reviewKey(tab), external: tab.reviewExternal, text,
+    displayPath: () => reviewDisplayPath(tab.path || tab.title, getWorkspaceDir()) });
+}
+function suspendReview() {
+  reviewButton.disabled = true;
+  reviewPanel.suspend();
+}
+function resumeReview(token = activationSeq) {
+  if (token !== activationSeq || !reviewPanel.suspended || !mountedTab || mountedTab !== getActiveTab() || mountedTab === closingTab) return;
+  mountReview(mountedTab, getCurrentMarkdown());
+}
+const reviewMigrationWarning = '批注未能随文件迁移，原记录仍保留在本机';
+// 改名移动记录，另存为保留原稿与副本各自的记录。
+function reviewPathChanged(tab: DocTab, previous: string | null, mode: 'rename' | 'saveAs') {
+  const from = tab.reviewFallbackKey ?? previous ?? `untitled:${tab.id}`;
+  const to = tab.path ?? `untitled:${tab.id}`;
+  const migrated = createReviewStore().migrate(from, to, mode);
+  // 改名失败时原记录仍属于这篇稿子。另存为后原记录归原稿，副本必须改用自己的键。
+  if (!migrated && mode === 'rename') {
+    tab.reviewFallbackKey = from;
+    return false;
+  }
+  tab.reviewFallbackKey = undefined;
+  if (mode === 'saveAs') tab.reviewExternal = false;
+  if (tab === mountedTab && tab === getActiveTab()) mountReview(tab, getCurrentMarkdown());
+  return migrated;
+}
+
+// 非编辑态下浏览器可能只更新原生选区，复制和导出统一从当前文档树读取。
+function richSelection() {
+  const { view, state } = blueEd.editor;
+  if (!getActiveTab()?.reviewLocked) return state.selection;
+  const sel = window.getSelection();
+  if (!sel?.rangeCount || sel.isCollapsed || !view.dom.contains(sel.anchorNode) || !view.dom.contains(sel.focusNode)) return state.selection;
+  const range = sel.getRangeAt(0);
+  const from = view.posAtDOM(range.startContainer, range.startOffset);
+  const to = view.posAtDOM(range.endContainer, range.endOffset);
+  return from >= 0 && to >= from ? { from, to, empty: from === to } : state.selection;
+}
+
 // 弹窗模块只拿到 getter / 动作，不反向依赖本文件
 initPublishDialog({
   isLargeFile, prepare: prepareDocument,
@@ -792,25 +1371,46 @@ initPublishDialog({
   getSelectionText: () => {
     const src = selectionSource();
     if (src) return src.value.slice(src.selectionStart, src.selectionEnd);
-    const { from, to, empty } = blueEd.editor.state.selection;
+    const { from, to, empty } = richSelection();
     return empty ? '' : blueEd.editor.state.doc.textBetween(from, to, '\n');
   },
   getEditorText: () => usesSource() ? sourcePlainText(getCurrentMarkdown()) : blueEd.editor.getText(),
   getEditorJson: () => blueEd.editor.getJSON(),
-  getEditorDom: () => blueEd.editor.view.dom as HTMLElement,
+  getEditorDom: () => {
+    const dom = blueEd.editor.view.dom;
+    if (!getActiveTab()?.reviewLocked) return dom;
+    // 打印保留公式与代码高亮，只从惰性副本中剥离批注和对照标记。
+    const copy = document.createElement('template').content.ownerDocument.importNode(dom, true);
+    copy.querySelectorAll('.review-pin, .review-widget').forEach(el => el.remove());
+    for (const el of copy.querySelectorAll('.review-quote, .review-insert')) {
+      if (el.tagName === 'SPAN') el.replaceWith(...el.childNodes);
+      else {
+        el.classList.remove('review-quote', 'review-insert', 'review-current');
+        el.removeAttribute('data-review-note');
+        el.removeAttribute('data-review-hunk');
+      }
+    }
+    return copy;
+  },
   isSourceMode: usesSource,
   getFallbackSkin: () => settings.skin,
   showToast,
   highlighter: lowlight,
+  getLoadGen: () => blueEd.getDocumentGeneration(),
 });
 
 initHistoryDialog({
+  isReadOnly: () => !!getActiveTab()?.reviewLocked,
   isLargeFile, prepare: prepareDocument,
   getActiveTab: () => getActiveTab(),
   getMarkdown: committedMarkdown,
   onRestored: (content, tabId, docPath) => {
     const tab = getActiveTab();
     if (isClosingWindow || !tab || tab.id !== tabId || tab.path !== docPath) throw new Error('当前文档已切换');
+    if (tab.reviewLocked) throw new Error(reviewTip);
+    // 时光机恢复会整篇换稿：作废旧图片上传任务与本地副本记录
+    invalidateImageUploadsForTab(tab.id);
+    blueEd.invalidateImages();
     cache.delete(tab.id);
     if (isLargeDocument(content)) return applyLargeEdit(tab, content);
     const revision = tab.editRevision;
@@ -885,9 +1485,19 @@ initExternalSync({
   onExternalInvalidated: tab => { cache.delete(tab.id); },
   isLargeFile: tab => !!(tab as DocTab).largeFileMode,
   canReload: tab => !isClosingWindow && !(tab as DocTab).writing && (tab !== getActiveTab() || !isComposing()),
-  confirmDiscard: async () => (await showConfirmDialog({ title: '放弃当前修改？', message: '大文件不会自动备份。要保留修改，请取消并另存为新文件。', primaryText: '放弃修改并加载', cancelText: '取消', danger: true })) === 'primary',
+  confirmDiscard: async () => (await showConfirmDialog({ title: '放弃当前修改？', message: '加载磁盘版本会替换当前修改。当前稿是大文件时不会自动备份，要保留修改，请取消并另存为新文件。', primaryText: '放弃修改并加载', cancelText: '取消', danger: true })) === 'primary',
   showToast,
   saveActiveTab: () => saveActiveTab(false),
+  isDesktop: () => bridge.isTauri(),
+  hasPendingHtml: tab => hasPendingHtml(tab as DocTab),
+  isInteractionBlocked: ignoreDialogId => syncInteractionBlocked(ignoreDialogId),
+  isForegroundFocused: () => document.visibilityState === 'visible' && document.hasFocus(),
+  isTabMounted: tab => mountedTab === tab && activeTabId === tab.id,
+  getActivationSeq: () => activationSeq,
+  onAutoSaveUnblocked: tab => {
+    const target = tab as DocTab;
+    if (tabs.includes(target) && canAutoSave(target)) scheduleAuto(target);
+  },
 } satisfies ExternalSyncDeps);
 
 initFileTree({
@@ -913,11 +1523,26 @@ initFileTree({
   showConfirmDialog,
   retainWatch,
   releaseWatch,
+  onUnopenedFileRenamed: (from, to) => {
+    const migrated = createReviewStore().migrate(from, to, 'rename');
+    if (!migrated) showToast(reviewMigrationWarning);
+    return migrated;
+  },
+  onTabsRenamed: (affected) => {
+    for (const tab of affected) {
+      // 改名后旧路径的上传任务、凭据与会话记录全部作废；活动标签同步递增加载代数并重置待传节点锚点
+      invalidateImageUploadsForTab(tab.id);
+      if (tab === getActiveTab()) blueEd.invalidateImages({ bumpLoadGen: true });
+    }
+  },
   revealSearchHit: (term, line) => revealSearchHit(term, line, usesSource() ? getCurrentMarkdown() : getActiveTab()?.content ?? ''),
   onUserWorkspaceChange: () => { workspaceUserManaged = true; },
+  isInteractionBlocked: () => baseInteractionBlocked(),
+  onInteractionEnd: () => wakeDeferred(),
 } satisfies FileTreeDeps);
 
 initFindAndCmd({
+  blockReviewEdit, toggleReview, openReview, copyReview: reviewPanel.showPreview,
   getActiveSourceInput: currentSource,
   getActiveTabId: () => activeTabId,
   toggleImmersive, togglePeek, setImmersiveWing,
@@ -927,8 +1552,11 @@ initFindAndCmd({
   getEditorHost: () => usesSource() ? {
     ...blueEd,
     getHeadings: sourceHeadings,
-    scrollToPos: (pos: number) => selectSourceRange(pos, pos),
-  } : blueEd,
+    scrollToPos: (pos: number) => jumpToHeadingPos(pos, 'md'),
+  } : {
+    ...blueEd,
+    scrollToPos: (pos: number) => jumpToHeadingPos(pos, 'pm'),
+  },
   getSettings: () => settings,
   showToast,
   toggleSidebar,
@@ -946,6 +1574,7 @@ initFindAndCmd({
   runCnTypography,
   copySelectionAsMarkdown,
   openFileByPath,
+  setOutlineDock,
 } satisfies FindCmdDeps);
 
 initSettingsDialog({
@@ -957,7 +1586,7 @@ initSettingsDialog({
   onLaunchImmersiveChange: (on) => {
     settings.launchImmersive = on;
     syncBootCache();
-    clearBootClasses();
+    // 只更新下次启动选项，不中途清除可能仍在使用的启动占位标记
     settingWrite = settingWrite.then(() => bridge.settingsSet({ launchImmersive: on }))
       .catch(() => showToast('没能保存设置，请重试'));
     showToast(on ? '下次启动将默认进入沉浸模式' : '已关闭启动时默认进入沉浸模式');
@@ -968,6 +1597,9 @@ initSettingsDialog({
       .catch(() => showToast('没能保存设置，请重试'));
     showToast(on ? '关闭最后一个标签页时将直接退出应用' : '关闭最后一个标签页后会新建空白文档');
   },
+  onImageUploadChange: () => imageUploadCtrl?.onSettingsChanged(),
+  onImageUploadChangeStart: (kind) => imageUploadCtrl?.beginConfigChange(kind),
+  onImageUploadChangeEnd: () => imageUploadCtrl?.endConfigChange(),
   getSettings: () => settings,
   showToast,
   getEditorFontSize: () => editorFontSize,
@@ -1098,6 +1730,7 @@ function applyLineBreakDisplay() {
   pendingLineBreakRefresh = composing || blueEd.editor.view.composing;
   if (pendingLineBreakRefresh || isLargeFile()) return;
   if (activeTabId && (!prepareDocument() || isLargeFile())) return;
+  clearJumpHighlights();
   const place = capturePlace();
   const scroll = place.src ?? richScroll;
   const top = scroll.scrollTop;
@@ -1269,7 +1902,18 @@ function applySidebarWidth(px: number, persist = true): void {
   sidebarWidth = next;
   settings.sidebarWidth = next;
   document.documentElement.style.setProperty('--sidebar-width', `${next}px`);
-  if (persist) void bridge.settingsSet({ sidebarWidth: next });
+  clearJumpHighlights();
+  // 写入宽度后合并刷新一次布局，拖动跨过临界宽度时立即切换大纲位置
+  queueLayoutRefresh();
+  if (persist) persistSidebarWidth(next);
+}
+
+/** 宽度保存成功后更新已确认值并同步首帧缓存；拖动途中只调布局不写缓存 */
+function persistSidebarWidth(next: number): void {
+  void bridge.settingsSet({ sidebarWidth: next }).then(() => {
+    confirmedSidebarWidth = next;
+    syncBootCache();
+  }).catch(() => {});
 }
 
 function applyEditorWidth(
@@ -1347,7 +1991,7 @@ function bindWidthResizers(): void {
       window.removeEventListener('blur', finish);
       document.body.classList.remove('is-resizing-col');
       sidebarHandle.classList.remove('dragging');
-      if (moved && sidebarWidth !== saved) void bridge.settingsSet({ sidebarWidth });
+      if (moved && sidebarWidth !== saved) persistSidebarWidth(sidebarWidth);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', finish);
@@ -1410,13 +2054,60 @@ function bindWidthPopover(): void {
   });
 }
 
-function toggleSidebar(force?: boolean, persist = true): void {
+// ---------- 侧栏显隐、页签意图与右侧大纲停靠 ----------
+/** 用户上一次手动选中的左栏页签（持久化），与本次窗口想看的页以及实际显示的页分开 */
+let requestedSidebarPane: SidebarPane = 'files';
+/** 当前实际显示的左栏页签，由 paintSidebarPane 按停靠状态算出 */
+let currentSidebarPane: SidebarPane = 'files';
+/** byUser 标记用户亲手切页（即使 persist 为 false），用于区分系统自动切页与用户主动切页 */
+type SidebarSwitchOptions = SidebarOptions & { byUser?: boolean };
+/** 右侧大纲布局状态：只在内存中推算，不写入配置 */
+let outlineFitsRight = false;
+let outlineRightVisible = false;
+/** 上一轮已应用的大纲可见性，用于判断不可见→可见，避免状态改完后再倒推旧值 */
+let outlineVisibleApplied = false;
+/** 启动早期观察回调先不挪动列表，等真实设置与布局接管后再同步 */
+let dockLayoutReady = false;
+/** 列表换过宿主且尚未重绘，始终可见时据此检查快照是否过期 */
+let outlineHostMoved = false;
+/** 同一篇文档大纲列表的滚动位置；隐藏或移动时保留，显示后再还原 */
+let outlineScrollTop = 0;
+let outlineScrollTab = '';
+/** 启动异常兜底后暂停右侧停靠，直到首篇文档真正装好；这期间左侧大纲仍照常显示 */
+let bootFailureFallback = false;
+
+/**
+ * 记下当前大纲列表的滚动位置。只有列表原本已显示在布局中（上一轮可见状态为真，且节点确实可见）
+ * 才读取；隐藏或刚从隐藏恢复布局时读到的 0 绝不覆盖先前保存的值。
+ * jsdom 没有真实布局尺寸，改用隐藏类与沉浸类作同样判断。
+ */
+function captureOutlineScroll(): void {
+  if (!outlineVisibleApplied || !isOutlineVisible() || $('outline-list').classList.contains('hidden')) return;
+  const tab = getActiveTab();
+  if (!tab || outlineScrollTab !== tab.id) return;
+  const ul = $<HTMLElement>('outline-list');
+  const inLayout = ul.offsetParent !== null || ul.clientHeight > 0;
+  const domVisible = !ul.closest('.hidden') && !document.body.classList.contains('immersive-mode');
+  if (!inLayout && !domVisible) return;
+  outlineScrollTop = ul.scrollTop;
+}
+
+function applySidebarVisibility(next: boolean): void {
+  // 给左栏加 .hidden 之前先保存大纲滚动位置
+  captureOutlineScroll();
   const sb = $('sidebar');
-  if (immersiveMode) toggleImmersive();
-  const next = force !== undefined ? force : sb.classList.contains('hidden');
   sb.classList.toggle('hidden', !next);
   document.documentElement.classList.remove('boot-sidebar-hidden');
   $('btn-sidebar').classList.toggle('active', next);
+}
+
+function toggleSidebar(force?: boolean, persist = true): void {
+  // 收起左栏前先记下可见大纲的滚动位置；沉浸状态下 toggleImmersive 内部也会先记录一次
+  captureOutlineScroll();
+  const sb = $('sidebar');
+  if (immersiveMode) toggleImmersive();
+  const next = force !== undefined ? force : sb.classList.contains('hidden');
+  applySidebarVisibility(next);
   refreshLayout();
   if (persist) {
     settings.sidebar = next;
@@ -1425,35 +2116,268 @@ function toggleSidebar(force?: boolean, persist = true): void {
   syncBootCache();
 }
 
-/** 当前展示的侧栏页签：由 switchSidebarPane 维护，用于单文件打开时判断是否停在「文件」页 */
-let currentSidebarPane: SidebarPane = 'files';
-/** byUser 标记用户亲手切页（即使 persist 为 false），用于区分系统自动切页与用户主动切页 */
-type SidebarSwitchOptions = SidebarOptions & { byUser?: boolean };
+function setDockInert(inert: boolean): void {
+  const dock = $('outline-dock');
+  (dock as HTMLElement & { inert: boolean }).inert = inert;
+  if (dock.hasAttribute('inert') !== inert) dock.toggleAttribute('inert', inert);
+}
 
+/** 按停靠状态算出左侧实际显示的页并只改界面，不记偏好、不聚焦、不反调 switchSidebarPane */
+function paintSidebarPane(): void {
+  const pane: SidebarPane = outlineFitsRight && requestedSidebarPane === 'outline' ? 'files' : requestedSidebarPane;
+  currentSidebarPane = pane;
+  const hideOutlineTab = outlineFitsRight;
+  document.querySelectorAll<HTMLButtonElement>('.stab').forEach((btn) => {
+    if (btn.dataset.pane === 'outline' && hideOutlineTab) {
+      btn.classList.add('hidden');
+      btn.classList.remove('active');
+      btn.setAttribute('aria-selected', 'false');
+      btn.tabIndex = -1;
+      return;
+    }
+    btn.classList.remove('hidden');
+    const active = btn.dataset.pane === pane;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+    btn.tabIndex = active ? 0 : -1;
+  });
+  $('pane-files').classList.toggle('hidden', pane !== 'files');
+  $('pane-outline').classList.toggle('hidden', pane !== 'outline');
+  $('pane-search').classList.toggle('hidden', pane !== 'search');
+}
+
+/** 接收选页意图并按原参数处理 persist、byUser、autoFocus，再只改界面 */
 function switchSidebarPane(pane: SidebarPane, opts: SidebarSwitchOptions = {}): void {
   const { persist = false, autoFocus = true, byUser = false } = opts;
-  currentSidebarPane = pane;
+  // 切到其他页签前记下当前大纲滚动位置，切回来时还原
+  captureOutlineScroll();
+  requestedSidebarPane = pane;
   if (byUser || persist === true) userChangedSidebarPane = true;
   if (persist === true) {
     settings.sidebarPane = pane;
     void bridge.settingsSet({ sidebarPane: pane });
   }
-  document.querySelectorAll('.stab').forEach((btn) => {
-    const active = (btn as HTMLElement).dataset.pane === pane;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-selected', String(active));
-    (btn as HTMLElement).tabIndex = active ? 0 : -1;
-  });
-  $('pane-files').classList.toggle('hidden', pane !== 'files');
-  $('pane-outline').classList.toggle('hidden', pane !== 'outline');
-  $('pane-search').classList.toggle('hidden', pane !== 'search');
-  if (pane === 'outline') renderOutline();
+  const wasVisible = outlineVisibleApplied;
+  paintSidebarPane();
+  const nowVisible = isOutlineVisible();
+  // 手动再点已选中的大纲页签仍强制刷新；从不可见变为可见时立即渲染
+  if (nowVisible && (!wasVisible || requestedSidebarPane === 'outline')) renderOutline();
+  outlineVisibleApplied = nowVisible;
   if (pane === 'search' && autoFocus) $<HTMLInputElement>('ws-search-input').focus();
+}
+
+/** 统一的大纲可见性判断；启动尚未交给正式布局与换稿隔离期不读旧稿。启动异常兜底期间右侧停靠暂停，左侧大纲仍可用 */
+function isOutlineVisible(): boolean {
+  if (!getActiveTab()) return false;
+  if (immersiveMode) return false;
+  if (!dockLayoutReady) {
+    return bootFailureFallback && !$('sidebar').classList.contains('hidden') && currentSidebarPane === 'outline';
+  }
+  return outlineRightVisible || (!$('sidebar').classList.contains('hidden') && currentSidebarPane === 'outline');
+}
+
+/** 首篇文档装好并完成大纲渲染后，撤掉右栏启动期间的临时不可见与 inert */
+function revealOutlineDockContent(): void {
+  if (!outlineRightVisible) return;
+  const dock = $('outline-dock');
+  if (dock.classList.contains('hidden')) return;
+  if (dock.style.visibility === 'hidden') dock.style.visibility = '';
+  setDockInert(false);
+}
+
+function isHiddenOrInert(el: HTMLElement): boolean {
+  let node: HTMLElement | null = el;
+  while (node && node !== document.body) {
+    if (node.classList.contains('hidden')) return true;
+    if ((node as HTMLElement & { inert?: boolean }).inert === true || node.hasAttribute('inert')) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
+/** 自动布局让原焦点控件消失时，按优先级转到仍可见的操作 */
+function focusAfterOutlineLayout(): void {
+  let target: HTMLElement | null = null;
+  if (immersiveMode) {
+    target = $('btn-immersive');
+  } else if (outlineRightVisible && !isHiddenOrInert($('outline-dock'))) {
+    target = $('btn-outline-left');
+  } else if (!$('pane-outline').classList.contains('hidden') && !$('sidebar').classList.contains('hidden')) {
+    target = $('btn-outline-right');
+  } else {
+    const tab = !$('sidebar').classList.contains('hidden')
+      ? document.querySelector<HTMLElement>(`.stab[data-pane="${currentSidebarPane}"]:not(.hidden)`)
+      : null;
+    target = tab ?? $('btn-sidebar');
+  }
+  target?.focus?.({ preventScroll: true });
+}
+
+/**
+ * 集中同步右侧大纲：先量工作区与左栏宽度算目标状态，再移动唯一的列表、设置显隐与 inert、
+ * 绘制左栏实际页，最后按可见性变化决定是否重绘与修复焦点。不调用布局、显隐或切页入口。
+ */
+function syncOutlineDock(options: { deferRender?: boolean } = {}): void {
+  if (!dockLayoutReady) return;
+  // 隐藏或移动列表前先保存可见时的滚动位置；已隐藏的节点不回读
+  captureOutlineScroll();
+  const workspace = $('workspace');
+  const sidebar = $('sidebar');
+  const dock = $('outline-dock');
+  const ul = $<HTMLElement>('outline-list');
+  const drawer = window.matchMedia?.('(max-width: 610px)').matches === true;
+  const workspaceWidth = workspace.getBoundingClientRect().width;
+  const leftWidth = sidebar.classList.contains('hidden') || drawer ? 0 : sidebar.getBoundingClientRect().width;
+  const next = resolveOutlineDock(settings.outlineDock, {
+    workspaceWidth, leftWidth, drawer, split: usesSplit(), immersive: immersiveMode,
+  });
+  const prevFits = outlineFitsRight;
+  const prevRightVisible = outlineRightVisible;
+  const wasVisible = outlineVisibleApplied;
+  const activeBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const tab = getActiveTab();
+  const host = next.fitsRight ? dock : $('pane-outline');
+  const hostChanged = ul.parentElement !== host;
+  const rightChanged = prevRightVisible !== next.rightVisible;
+  const crossed = prevFits !== next.fitsRight;
+  // 切换偏好、变更宿主、右栏显隐切换或宽度跨界前同步清掉旧高亮
+  if (hostChanged || rightChanged || crossed) clearAllJumpFlash();
+  // 移动前已在函数开头调用 captureOutlineScroll 记下位置；隐藏时不回读 0
+  outlineFitsRight = next.fitsRight;
+  outlineRightVisible = next.rightVisible;
+  // 已选择右侧但暂时避让时，左侧按钮的 title 与可访问说明要讲清会自动移过去、如何取消
+  const rightButton = $('btn-outline-right');
+  const avoided = normalizeOutlineDock(settings.outlineDock) === 'right' && !next.rightVisible;
+  const avoidTip = '已选择右侧，空间够用时自动移过去。可在命令面板收回左侧';
+  const rightTitle = avoided ? avoidTip : '停靠到右侧';
+  if (rightButton.dataset.avoided !== String(avoided)) rightButton.dataset.avoided = String(avoided);
+  if (rightButton.title !== rightTitle) rightButton.title = rightTitle;
+  if (rightButton.getAttribute('aria-description') !== (avoided ? avoidTip : '')) {
+    rightButton.setAttribute('aria-description', avoided ? avoidTip : '');
+  }
+  const reserve = next.fitsRight ? 'var(--outline-dock-width)' : '0px';
+  if (workspace.style.getPropertyValue('--outline-reserve') !== reserve) workspace.style.setProperty('--outline-reserve', reserve);
+  if (hostChanged) {
+    host.appendChild(ul);
+    host.appendChild($('review-host'));
+    outlineHostMoved = true;
+  }
+  paintSidebarPane();
+  const hasDoc = !!tab;
+  if (next.rightVisible) {
+    if (dock.classList.contains('hidden')) dock.classList.remove('hidden');
+    const hiddenContent = !hasDoc;
+    const visibility = hiddenContent ? 'hidden' : '';
+    if (dock.style.visibility !== visibility) dock.style.visibility = visibility;
+    setDockInert(hiddenContent);
+  } else {
+    if (!dock.classList.contains('hidden')) dock.classList.add('hidden');
+    if (dock.style.visibility) dock.style.visibility = '';
+    setDockInert(true);
+  }
+  const nowVisible = isOutlineVisible();
+  if (options.deferRender) {
+    if (!nowVisible) outlineVisibleApplied = false;
+    if (nowVisible && tab && outlineScrollTab === tab.id) ul.scrollTop = outlineScrollTop;
+  } else {
+    outlineVisibleApplied = nowVisible;
+    if (nowVisible) {
+      if (!wasVisible || (outlineHostMoved && outlineIsStale())) renderOutline(false);
+      outlineHostMoved = false;
+      if (tab && outlineScrollTab === tab.id) ul.scrollTop = outlineScrollTop;
+    }
+  }
+  if (activeBefore && activeBefore !== document.body && activeBefore !== document.documentElement && isHiddenOrInert(activeBefore)) {
+    focusAfterOutlineLayout();
+  }
+}
+
+/** 右停靠受阻时按沉浸、分屏、抽屉、宽度的顺序解释首个原因；能显示右栏时返回 null */
+function outlineDockBlockedNotice(): string | null {
+  if (normalizeOutlineDock(settings.outlineDock) !== 'right') return null;
+  if (immersiveMode) return '已选择右侧大纲。退出沉浸后，空间够用时会显示。';
+  if (outlineRightVisible) return null;
+  if (usesSplit()) return '已选择右侧大纲。关闭分屏后，空间够用时会显示。';
+  const drawer = window.matchMedia?.('(max-width: 610px)').matches === true;
+  const workspaceWidth = $('workspace').getBoundingClientRect().width;
+  const sidebar = $('sidebar');
+  if (!drawer && !sidebar.classList.contains('hidden') && workspaceWidth - OUTLINE_DOCK_WIDTH >= OUTLINE_MIN_STAGE_WIDTH) {
+    return '大纲暂留左侧。收起左栏或拉宽窗口后会移到右侧。';
+  }
+  return '窗口较窄，大纲暂留左侧。拉宽窗口后会移到右侧。';
+}
+
+let outlineDockSaveSeq = 0;
+type OutlineDockSource = 'left-button' | 'right-button' | 'command';
+
+/**
+ * 只提交 {outlineDock: target}。队列里每一次真正写成功都立刻更新已确认方向与首帧缓存，
+ * 不管后面是否已有更新的请求排队；序号只用来判断失败时旧请求是否还要弹提示。
+ */
+function saveOutlineDockPreference(target: OutlineDock, changed: boolean, notice: string | null): void {
+  if (!changed || wasSettingsLoadFailed()) return;
+  const seq = ++outlineDockSaveSeq;
+  settingWrite = settingWrite.then(async () => {
+    await bridge.settingsSet({ outlineDock: target });
+    confirmedOutlineDock = target;
+    syncBootCache();
+  }).catch(() => {
+    if (seq !== outlineDockSaveSeq) return;
+    showToast(notice ? `${notice}设置没能保存，重启后可能恢复` : '设置没能保存，重启后可能恢复');
+  });
+}
+
+/**
+ * 「停靠右侧」「收回左侧」按钮与命令面板的唯一入口，接收明确目标方向与调用来源并当次只绘制最终布局。
+ * 按钮来源由监听器显式传入，不依赖点击后的 activeElement（WebKit 鼠标点按钮时可能仍停在 body）。
+ */
+function setOutlineDock(target: OutlineDock, source: OutlineDockSource = 'command'): void {
+  if (!bootReady || isClosingWindow) return;
+  if (isComposing()) return showToast('请先完成输入');
+  // 改动方向或隐藏右侧列表前先记下当前大纲滚动位置
+  captureOutlineScroll();
+  const next = normalizeOutlineDock(target);
+  const prev = normalizeOutlineDock(settings.outlineDock);
+  const changed = prev !== next;
+  const loadFailed = wasSettingsLoadFailed();
+  if (next === 'right') {
+    clearAllJumpFlash();
+    settings.outlineDock = 'right';
+    refreshLayout();
+    const notice = outlineDockBlockedNotice();
+    if (source === 'left-button' && outlineRightVisible && !$('outline-dock').classList.contains('hidden')) {
+      $('btn-outline-left').focus({ preventScroll: true });
+    }
+    if (notice) showToast(notice + (loadFailed ? '这次调整只在当前窗口生效' : ''));
+    else if (loadFailed) showToast('已停靠到右侧，设置读取失败，这次调整只在当前窗口生效');
+    saveOutlineDockPreference('right', changed, notice);
+    return;
+  }
+  // 收回左侧：这是明确要求看左侧大纲，成功后在同一轮退出沉浸并显示，跳过这次横移动画
+  clearAllJumpFlash();
+  const wasImmersive = immersiveMode;
+  const applyFinalState = () => {
+    settings.outlineDock = 'left';
+    requestedSidebarPane = 'outline';
+    userChangedSidebarPane = true;
+    applySidebarVisibility(true);
+  };
+  if (wasImmersive) {
+    // 先让 toggleImmersive 记录旧锚点，在它写入新状态、测量新位置之前应用上述状态
+    toggleImmersive(false, applyFinalState);
+  } else {
+    applyFinalState();
+    refreshLayout();
+  }
+  saveOutlineDockPreference('left', changed, null);
+  if (loadFailed) showToast('已收回左侧，设置读取失败，这次调整只在当前窗口生效');
+  $('tab-outline').focus({ preventScroll: true });
 }
 
 /**
  * 无目录打开单文件时的轻量引导：若侧栏正停在「文件」页，就临时改看「大纲」。
  * 不写入用户偏好，不改变侧栏显隐、沉浸态与首帧缓存；原本在「搜索」或已手动切走时不打扰。
+ * 右栏可用时只记下请求，左侧实际仍显示文件页，随后避让时自然回到大纲。
  * 后台恢复期间或恢复收尾加载历史/草稿时，只要用户主动切过页签，就绝不再自动切回「大纲」。
  */
 function preferOutlineForSingleFile(opts: { fromRestore?: boolean } = {}): void {
@@ -1608,15 +2532,28 @@ function rememberTab(tab: DocTab) {
       soft: getSoftLineBreaks(), revision: tab.editRevision });
   }
 }
-function clearView() {
+function clearView(keepOutlineScroll = false) {
   aiHandle?.cancelAll();
   loadEpoch++;
+  if (!keepOutlineScroll) suspendReview();
+  mountedTab = null;
+  clearJumpHighlights();
   invalidateHistoryDialog();
   lastSource = null;
   resetSplit();
   original = undefined;
   restoredSources = new WeakMap();
   window.clearTimeout(metaTimer);
+  // 换稿、清空或进入大文件模式时丢弃旧大纲的滚动位置与可见性记录；
+  // 同一篇文稿在富文本、源码、分屏之间切换时传入 true，保留它的大纲滚动位置
+  if (!keepOutlineScroll) {
+    // 大纲隐藏时不会立即重建列表，换稿时先清掉两侧栏头的旧数字。
+    updateOutlineCount(0);
+    outlineScrollTop = 0;
+    outlineScrollTab = '';
+  }
+  outlineVisibleApplied = false;
+  outlineHostMoved = false;
 }
 function writeSource(src: HTMLTextAreaElement, text: string) {
   if (src.value === text) return;
@@ -1636,6 +2573,8 @@ function displayMode(tab: DocTab) {
   $('split-status-controls').classList.toggle('hidden', !split);
   updateSplitControls();
   applyShowReadingTime(settings.showReadingTime !== false);
+  // 确认实际分屏后先同步容器与宿主；切稿过程中暂缓读标题，由装好内容后的 refreshWordsAndOutline 一次渲染
+  syncOutlineDock({ deferRender: true });
 }
 let switchNeighbor = 0;
 function recoverSwitch(token: number): void {
@@ -1648,8 +2587,13 @@ function isolateEditorDuringSwitch(): void {
   activationSeq++;
   activeTabId = '';
   clearView();
+  $('outline-list').innerHTML = '';
+  outlineSnapshot = undefined;
   blueEd.suspendDocument();
-  if (blueEd.editor.isEditable) blueEd.editor.setEditable(false, false);
+  reviewButton.setAttribute('aria-pressed', 'false');
+  reviewButton.title = '切换到只读审阅';
+  document.body.classList.remove('review-locked');
+  blueEd.setReviewReadOnly(true);
   primarySource.readOnly = true;
   splitSource.readOnly = true;
   for (const src of [primarySource, splitSource]) {
@@ -1658,12 +2602,18 @@ function isolateEditorDuringSwitch(): void {
     src.scrollTop = 0;
   }
   renderTabBar();
+  // 隔离期没有活动文档：右栏只保留宽度并暂时隐藏内容，避免露出旧稿
+  syncOutlineDock();
 }
-function showActiveTab(tab: DocTab, scrollTop: number, preserve = false, sizeHint?: number, loadedMs?: number) {
-  // 过渡隔离后重新挂载真实文档时恢复可编辑状态（不触发 update 回调，避免误记一次编辑）
-  if (!blueEd.editor.isEditable) blueEd.editor.setEditable(true, false);
-  primarySource.readOnly = false;
-  splitSource.readOnly = false;
+function showActiveTab(tab: DocTab, scrollTop: number, preserve = false, sizeHint?: number, loadedMs?: number, external = false) {
+  // 每次挂载/重载都重建编辑器状态，旧的上传任务与本地副本记录随之作废
+  invalidateImageUploadsForTab(tab.id);
+  clearJumpHighlights();
+  if (outlineScrollTab !== tab.id) {
+    outlineScrollTab = tab.id;
+    outlineScrollTop = 0;
+  }
+  // 视图重建完毕后统一按新文档的审阅偏好恢复编辑权限。
   if (!tab.largeFileMode && !tab.complexChoice) {
     const complexity = tabComplexity(tab);
     if (complexity?.isComplex) {
@@ -1706,10 +2656,20 @@ function showActiveTab(tab: DocTab, scrollTop: number, preserve = false, sizeHin
   }
   renderTabBar();
   refreshWordsAndOutline();
+  // 启动异常兜底后首篇文档真正装好，再恢复右侧自动停靠与正常布局
+  if (bootFailureFallback) {
+    bootFailureFallback = false;
+    dockLayoutReady = true;
+    syncOutlineDock();
+  }
   syncSplitPane();
   refreshExternalBanner();
   resetFindHits();
   queueLayoutRefresh();
+  mountedTab = tab;
+  // 重建视图先按原标签保持写保护，避免只读期间启用任何写入口。
+  if (external) blueEd.setReviewReadOnly(!!tab.reviewLocked);
+  else mountReview(tab, tab.content);
 }
 type ActivateTabOpts = {
   skipSync?: boolean;
@@ -1726,6 +2686,7 @@ const heavyActivations = new Map<string, { token: number; mounted: Promise<void>
 // 关页切邻页等操作也会接手尚未挂载的标签，旧请求不能再清理它。
 const lastActivation = new WeakMap<DocTab, number>();
 async function activateHeavyNow(tab: DocTab, opts: ActivateTabOpts, token: number): Promise<void> {
+  suspendReview();
   const release = holdDocLoading();
   try {
     // 先亮出轻加载提示并让出一帧，确保界面真实画出来后再执行同步解析挂载
@@ -1735,6 +2696,7 @@ async function activateHeavyNow(tab: DocTab, opts: ActivateTabOpts, token: numbe
   } finally {
     release();
     if (!tabs.includes(tab)) recoverSwitch(token);
+    resumeReview(token);
   }
 }
 function scheduleHeavyMount(tab: DocTab, opts: ActivateTabOpts, token: number): Promise<void> {
@@ -1756,14 +2718,18 @@ async function activateTabInteractive(id: string, opts?: ActivateTabOpts): Promi
   const ownerId = opts?.ownerId ?? activeTabId;
   const passOpts: ActivateTabOpts = { ...opts, token, ownerId };
   if (!opts?.forExit && needsComplexPrompt(tab)) {
+    suspendReview();
     const choice = await chooseComplexityOnce(tab);
-    if (token !== activationSeq || !tabs.includes(tab) || isClosingWindow || (opts?.canOpen && !opts.canOpen())) return false;
+    if (token !== activationSeq || !tabs.includes(tab) || isClosingWindow || (opts?.canOpen && !opts.canOpen())) {
+      resumeReview(token);
+      return false;
+    }
     applyComplexityChoice(tab, choice);
   }
   if (token !== activationSeq) return false;
-  if (activeTabId === id) return true;
-  if (isComposing()) { showToast('请先完成输入'); return false; }
-  if (opts?.canOpen && !opts.canOpen()) return false;
+  if (activeTabId === id) { resumeReview(token); return true; }
+  if (isComposing()) { resumeReview(token); showToast('请先完成输入'); return false; }
+  if (opts?.canOpen && !opts.canOpen()) { resumeReview(token); return false; }
   if (!opts?.forExit && !usesSource(tab) && isHeavyRichMount(tab)) {
     // 同一激活意图已在等待挂载时直接复用；新的激活意图（新令牌）会作废旧等待并重新排队
     await scheduleHeavyMount(tab, passOpts, token);
@@ -1777,16 +2743,20 @@ function activateTab(id: string, opts?: ActivateTabOpts): void {
   if (token !== activationSeq) return;
   if (opts?.token === undefined && id === startupWelcomeTab?.id) startupWelcomeTab = null;
   if (opts?.canOpen && !opts.canOpen()) return;
-  if (activeTabId === id || (isClosingWindow && !opts?.forExit)) return;
-  if (isComposing()) return showToast('请先完成输入');
+  if (activeTabId === id || (isClosingWindow && !opts?.forExit)) return resumeReview(token);
+  if (isComposing()) { resumeReview(token); return showToast('请先完成输入'); }
   const tab = tabs.find(t => t.id === id), previous = getActiveTab();
   if (!tab) return;
   lastActivation.set(tab, token);
   const ownerId = opts?.ownerId ?? activeTabId;
   const passOpts: ActivateTabOpts = { ...opts, token, ownerId };
   if (!opts?.forExit && needsComplexPrompt(tab)) {
+    suspendReview();
     void chooseComplexityOnce(tab).then((choice) => {
-      if (token !== activationSeq || !tabs.includes(tab) || isClosingWindow || (opts?.canOpen && !opts.canOpen())) return recoverSwitch(token);
+      if (token !== activationSeq || !tabs.includes(tab) || isClosingWindow || (opts?.canOpen && !opts.canOpen())) {
+        resumeReview(token);
+        return recoverSwitch(token);
+      }
       applyComplexityChoice(tab, choice);
       activateTab(tab.id, passOpts);
     });
@@ -1799,13 +2769,14 @@ function activateTab(id: string, opts?: ActivateTabOpts): void {
   // 等待前后活动页归属没有变化才允许跳过同步；期间只要被其他活动页接管过就必须正常同步
   const skipSync = !!opts?.skipSync && activeTabId === ownerId;
   if (previous && !skipSync) {
-    if (!commitHtml() || !flushSplit()) return;
+    if (!commitHtml() || !flushSplit()) return resumeReview(token);
     syncActiveTabContent();
     rememberTab(previous);
     if (!isClosingWindow) triggerAuto(previous);
     invalidateExternalReload(previous);
     forgetTree(previous);
   }
+  if (previous) invalidateImageUploadsForTab(previous.id);
   invalidateExternalReload(tab);
   clearView();
   activeTabId = id;
@@ -1820,6 +2791,9 @@ function activateTab(id: string, opts?: ActivateTabOpts): void {
     return showToast('文档加载失败，已保留原稿');
   }
   while (cache.size > 3) cache.delete(cache.keys().next().value!);
+  // 显式激活并成功挂载后复核该页（与首次打开完成的登记补查合并），并唤醒挂起动作
+  probeTabOnActivate(tab);
+  wakeDeferred();
   if (tab.path) {
     if (hasDecodingErrors(tab)) {
       showToast('原文件包含无法完整识别的字节，已暂停自动保存。建议另存为新文件。');
@@ -1932,7 +2906,11 @@ async function closeTab(id: string): Promise<void> {
   const { changed } = guard;
   let exitAfterClose = false;
   closingTab = tab;
+  if (tab === mountedTab) suspendReview();
+  closingTabIds.add(tab.id);
   stopAuto(tab);
+  // 关闭标签时作废仍在进行的上传回填，网络任务不阻塞关闭
+  invalidateImageUploadsForTab(tab.id);
   try {
     if (!await blueEd.waitForImages()) return showToast('图片未插入，已取消关闭');
     if (getActiveTab() === tab) syncActiveTabContent();
@@ -1955,9 +2933,11 @@ async function closeTab(id: string): Promise<void> {
     exitAfterClose = false;
     showToast('没能完成保存，已取消关闭');
   } finally {
+    closingTabIds.delete(tab.id);
     closingTab = null;
+    if (tab === mountedTab) resumeReview();
     if (tabs.includes(tab)) scheduleAuto(tab);
-    wakePendingExternalFiles();
+    wakeDeferred();
   }
   // 等 closingTab 在 finally 复位后再走退出收尾，避免被 prepareExit 的“请先完成当前操作”守卫拦下。
   if (exitAfterClose) await exitAfterLastTabClose();
@@ -2001,16 +2981,21 @@ async function confirmClose(tab: DocTab, guard = watchClose(tab)): Promise<'save
   const edited = tab.dirty || hasPendingHtml(tab);
   if (edited || tab.missingOnDisk) {
     const removedOnly = !edited && Boolean(tab.missingOnDisk);
+    const saveLocked = tab.reviewLocked;
     const choice = await showConfirmDialog({
-      title: removedOnly ? '重新保存已移除的文件？' : '保存未完成的修改？',
-      message: removedOnly
+      title: saveLocked ? '返回文档处理未保存的修改？' : removedOnly ? '重新保存已移除的文件？' : '保存未完成的修改？',
+      message: saveLocked ? `「${tab.title}」正在只读审阅。要保留${removedOnly ? '已从磁盘移除的原稿' : '锁定前的修改'}，请返回文档，点小锁恢复编辑后保存。` : removedOnly
         ? `原文件「${tab.title}」已从磁盘移除，是否重新保存？`
         : `文档「${tab.title}」还有未保存的改动，关闭前要保存吗？${tab.path ? '' : `\n${tab.content.trim().slice(0, 60)}`}`,
-      primaryText: '保存并关闭',
+      primaryText: saveLocked ? '返回文档' : '保存并关闭',
       secondaryText: removedOnly ? '直接关闭' : '不保存直接关闭',
       cancelText: '取消',
     });
     if (choice === 'cancel' || changed()) return 'cancel';
+    if (saveLocked && choice === 'primary') {
+      if (!blueEd.hasPendingRawHtmlEdit()) activateTab(tab.id, { forExit: true });
+      return 'cancel';
+    }
     discard = choice === 'secondary';
     if (!discard) {
       if (!guard.commit()) return 'cancel';
@@ -2042,6 +3027,7 @@ function removeTab(tab: DocTab, opts: { createBlankIfEmpty?: boolean } = {}) {
   const id = tab.id;
   const curIdx = tabs.indexOf(tab);
   if (curIdx === -1) return;
+  clearJumpHighlights();
   const wasActive = activeTabId === id;
   // 后台恢复中途用户亲手关掉的标签，迟到的历史读取结果不得再把它偷偷打开；记在恢复计划里，取消退出后重启恢复也不丢
   if (backgroundRestore?.pending && tab.path) {
@@ -2052,6 +3038,7 @@ function removeTab(tab: DocTab, opts: { createBlankIfEmpty?: boolean } = {}) {
   forgetPendingHistoryPath(tab.path);
   tabs.splice(curIdx, 1);
   releaseTab(tab);
+  invalidateImageUploadsForTab(id);
   clearTabDraft(tab);
   void releaseWatch(tab.path);
   // 原活动页已移除，下一目标页真正挂载前先隔离编辑器，避免输入落入无归属的旧内容
@@ -2133,6 +3120,7 @@ async function openFileByPath(
   try {
     if (paused() || blockedByCaller()) return done(null, 'busy');
     const existing = tabs.find(tab => sameExternalPath(tab.path, filePath));
+    if (existing !== mountedTab) suspendReview();
     if (existing) {
       const ok = await activateTabInteractive(existing.id, { canOpen: gate, token: openToken });
       if (ok) return done(existing, 'opened');
@@ -2206,6 +3194,7 @@ async function openFileByPath(
     return done(null, 'failed');
   } finally {
     recoverSwitch(openToken);
+    resumeReview(openToken);
     if (opts?.onOutcome) opts.onOutcome(outcome);
   }
 }
@@ -2216,9 +3205,9 @@ function stopAuto(tab: DocTab) {
 }
 
 function canAutoSave(tab: DocTab) {
-  return !tab.largeFileMode && tab.dirty && !!tab.path && !tab.fileBusy && !tab.autoFailed && !tab.recoveredFromDraft
+  return !tab.reviewLocked && !tab.reviewLockPending && !tab.largeFileMode && tab.dirty && !!tab.path && !tab.fileBusy && !tab.autoFailed && !tab.recoveredFromDraft
     && !tab.externalBlocked && !tab.externalChange && !tab.missingOnDisk && tab.encoding === 'utf8'
-    && !hasDecodingErrors(tab)
+    && !isExternalProbePending(tab) && !hasDecodingErrors(tab)
     && (!isTauri() || !!tab.diskFingerprint) && !wasSettingsLoadFailed() && settings.autoSave !== false
     && !(tab === getActiveTab() && (composing || blueEd.editor.view.composing))
     && !tabs.some(other => other !== tab && sameExternalPath(tab.path, other.path));
@@ -2233,11 +3222,16 @@ function triggerAuto(tab: DocTab) {
 function scheduleAuto(tab: DocTab) {
   stopAuto(tab);
   if (!isClosingWindow && closingTab !== tab && canAutoSave(tab)) {
-    tab.autoTimer = window.setTimeout(() => triggerAuto(tab), 2000);
+    tab.autoTimer = window.setTimeout(() => {
+      tab.autoTimer = undefined;
+      triggerAuto(tab);
+    }, 2000);
   }
 }
 
 function recordEdit(tab: DocTab, fromSource: boolean) {
+  if (tab.reviewLocked) return;
+  tab.reviewExternal = false;
   if (tab === startupWelcomeTab) startupWelcomeTab = null;
   cache.delete(tab.id);
   tab.editRevision++;
@@ -2289,12 +3283,19 @@ async function pauseFileChanges(affected: BaseTab[]) {
     stopAuto(tab);
     invalidateExternalReload(tab);
   }
-  const resume = () => {
+  const resume = (folder?: FolderReviewMigration) => {
     fileChanges--;
     targets.forEach((tab, i) => {
       tab.fileBusy = false;
       if (!tabs.includes(tab)) return;
       if (paths[i] !== tab.path) {
+        if (folder && paths[i]) {
+          // 迁移失败时仍从原位置读写批注，切走再回来也不能用空记录解除锁定。
+          if (!folder.migrated || folder.skipped.has(reviewDocKey(paths[i]))) tab.reviewFallbackKey ??= paths[i];
+          else if (tab === mountedTab && tab === getActiveTab()) mountReview(tab, getCurrentMarkdown());
+        } else if (!reviewPathChanged(tab, paths[i], tab.path ? 'rename' : 'saveAs')) {
+          showToast(reviewMigrationWarning);
+        }
         if (!tab.path) {
           tab.diskFingerprint = null;
           tab.missingOnDisk = false;
@@ -2304,8 +3305,10 @@ async function pauseFileChanges(affected: BaseTab[]) {
         if (tab === getActiveTab()) { blueEd.refreshImages(); syncSplitPane(); }
       }
       scheduleAuto(tab);
+      // 改名/删除期间登记过外部通知或聚焦待办：解除 fileBusy 后立刻按当前归属核实，核实一致再恢复自动保存
+      notifyExternalSaveSettled(tab);
     });
-    wakePendingExternalFiles();
+    wakeDeferred();
   };
   try {
     await Promise.all(targets.map(tab => tab.saveQueue));
@@ -2322,7 +3325,7 @@ async function pauseFileChanges(affected: BaseTab[]) {
 async function prepareExit(install?: () => Promise<void>, opts: { lastTabClosed?: boolean } = {}): Promise<void> {
   if (pendingExternalFiles.length || windowsTaking || externalDrainPromise) {
     showToast('正在打开文件，请稍后再关闭');
-    wakePendingExternalFiles();
+    wakeDeferred();
     return;
   }
   if (isClosingWindow || closingTab || fileChanges || !bootReady || composing || blueEd.editor.view.composing ||
@@ -2332,6 +3335,9 @@ async function prepareExit(install?: () => Promise<void>, opts: { lastTabClosed?
   }
   if (!flushSplit()) return;
   isClosingWindow = true;
+  // 关闭窗口优先保稿：标记全部标签进入关闭态，作废所有在途与排队的图片上传，绝不等待网络任务
+  for (const tab of tabs) closingTabIds.add(tab.id);
+  imageUploadCtrl?.cancelAll();
   const winDesktop = isWindowsDesktop();
   // 后台旧会话恢复尚未完成就退出：记下原恢复计划；若用户期间亲手改过工作区，退出前要把当前会话安全写回
   const interruptedRestorePlan = backgroundRestore?.pending || backgroundInterruptedByExit ? backgroundPlan : null;
@@ -2423,6 +3429,7 @@ async function prepareExit(install?: () => Promise<void>, opts: { lastTabClosed?
     if (!destroyed) {
       $('shell').inert = false;
       isClosingWindow = false;
+      closingTabIds.clear();
       if (cleared) for (const tab of discarded) if (tab.dirty) saveDraftNow(tab);
       tabs.forEach(scheduleAuto);
       if (winDesktop) {
@@ -2435,7 +3442,7 @@ async function prepareExit(install?: () => Promise<void>, opts: { lastTabClosed?
         // 恢复可接收后立刻补取一次：取消关闭或关闭失败期间刚到的文件不能被吞掉
         await takeWindowsOpenFiles();
       }
-      wakePendingExternalFiles();
+      wakeDeferred();
       // 退出被取消或窗口未能关闭：把被打断的旧会话后台恢复重新接上
       resumeBackgroundAfterCancelledExit();
     }
@@ -2450,6 +3457,10 @@ function saveActiveTab(saveAs = false): Promise<boolean> {
 type SaveTrigger = SaveMode | 'save-as';
 async function enqueueSave(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
   const auto = trigger === 'auto' || trigger === 'auto-close';
+  if (tab.reviewLocked) {
+    if (!auto) showToast(reviewTip);
+    return false;
+  }
   if (auto && tab.largeFileMode) return false;
   const save = async () => {
     if (!tabs.includes(tab) || tab.fileBusy || (getActiveTab() === tab && (composing || blueEd.editor.view.composing))) return false;
@@ -2463,6 +3474,7 @@ async function enqueueSave(tab: DocTab, trigger: SaveTrigger): Promise<boolean> 
       if (code === 'LARGE_FILE' && auto && !tab.largeFileMode) {
         if (tab !== getActiveTab() || !isComposing()) enterLarge(tab, tab === getActiveTab() ? draftMarkdown() : tab.content, usesSource(tab) ? primarySource : undefined);
       }
+      if (tab.reviewLockPending) tab.reviewLockPending.failed = true;
       if (auto && revision === tab.editRevision) tab.autoFailed = true;
       if (tab.dirty && code === 'OUTPUT_TOO_LARGE') saveDraftNow(tab);
       else if (tab.dirty) scheduleDraftSave(tab);
@@ -2475,7 +3487,12 @@ async function enqueueSave(tab: DocTab, trigger: SaveTrigger): Promise<boolean> 
   try {
     return await pending;
   } finally {
-    if (tab.saveQueue === pending) tab.saveQueue = undefined;
+    if (tab.saveQueue === pending) {
+      tab.saveQueue = undefined;
+      // 保存队列真正清空后按最新基准核实磁盘版本，并唤醒挂起动作
+      notifyExternalSaveSettled(tab);
+      wakeDeferred();
+    }
   }
 }
 
@@ -2488,12 +3505,30 @@ async function readSaveTarget(path: string, tab?: DocTab): Promise<ReadFileResp 
   }
 }
 
+/** 正文里是否包含使用相对路径的本地图片（另存到其他文件夹时这些图片仍留在原目录） */
+function hasLocalRelativeImageRefs(markdown: string): boolean {
+  if (!markdown || typeof document === 'undefined') return false;
+  const host = document.createElement('div');
+  host.innerHTML = markdownToCleanHtml(markdown, { renderMath: false, softLineBreaks: false });
+  let found = false;
+  host.querySelectorAll('img[src]').forEach((img) => {
+    if (found) return;
+    const src = (img.getAttribute('src') || '').trim();
+    // 带协议（data/http/https/asset/file 等）、盘符绝对路径以及以斜杠开头的路径都不算相对路径
+    if (!src || /^[a-z][a-z\d+.-]*:/i.test(src) || /^[\\/]/.test(src)) return;
+    found = true;
+  });
+  return found;
+}
+
 function flagSaveConflict(tab: DocTab, missing: boolean) {
   tab.externalBlocked = true;
   tab.missingOnDisk = missing;
   tab.externalChange = missing ? 'removed' : 'modified';
   refreshExternalBanner();
   renderTabBar();
+  // 保存返回冲突/缺失/超限时，等保存队列清空后再做一次指纹核实
+  if (isSyncDesktop()) requestVerifyAfterSave(tab);
 }
 
 async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
@@ -2520,7 +3555,13 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
         title: disk ? '确认覆盖磁盘上的文档？' : '原文件已移除',
         message: disk ? `「${tab.title}」的磁盘版本可能已变化，覆盖会替换磁盘上的内容。` : `要在原位置重新创建「${tab.title}」吗？`,
         primaryText: disk ? '覆盖保存' : '重新创建', secondaryText: '另存为', danger: !!disk,
-        onCompare: disk ? () => { activateTab(tab.id, { forExit: true }); void showExternalConflictDiff(); } : undefined,
+        onCompare: disk ? () => {
+          activateTab(tab.id, { forExit: true });
+          // 手动对比等原保存队列清空后再执行，不被自动对比去重挡住
+          const open = () => { void showExternalConflictDiff({ manual: true }); };
+          if (tab.saveQueue) void tab.saveQueue.then(open, open);
+          else open();
+        } : undefined,
       });
       if (choice === 'cancel') return false;
       // 用户考虑是否重建时，原文件可能已被其他程序恢复。
@@ -2578,11 +3619,23 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
     if (!commitHtml()) return false;
     syncActiveTabContent();
   }
+  // 跨目录另存为且正文含本地相对路径图片：写入前明确提醒原图不会自动搬动，并允许取消
+  if (oldPath && !isSamePath(dirname(targetPath), dirname(oldPath)) && hasLocalRelativeImageRefs(tab.content)) {
+    const choice = await showConfirmDialog({
+      title: '另存到其他文件夹？',
+      message: `正文里的本地图片用的是相对位置，另存到其他文件夹后，这些图片仍留在原来的文件夹「${dirname(oldPath)}」，不会自动复制或搬走，新位置的文档可能无法显示这些图片。`,
+      primaryText: '仍然另存',
+      cancelText: '取消',
+    });
+    if (choice !== 'primary') return false;
+    if ((initialActive && getActiveTab() !== tab) || !tabs.includes(tab) || tab.fileBusy || oldPath !== tab.path || sequence !== tab.externalEventSeq ||
+        (getActiveTab() === tab && (composing || blueEd.editor.view.composing))) return false;
+  }
   const { editRevision, content, currentDoc } = tab;
   const bytes = outputBytes(content, eol);
   const protectedWrite = tab.largeFileMode || bytes >= LARGE_FILE_BYTES;
   if (mode !== 'manual' && protectedWrite && !tab.largeFileMode) enterLarge(tab, content, usesSource(tab) ? primarySource : undefined, bytes);
-  if (mode !== 'manual' && !canAutoSave(tab)) return false;
+  if (tab.reviewLocked || (mode !== 'manual' && !canAutoSave(tab))) return false;
   const epoch = loadEpoch;
   const sameFile = isSamePath(targetPath, oldPath);
   const oldSnapshot = sameFile || protectedWrite || largeTarget ? null : tab.pendingFinalSnapshot;
@@ -2622,10 +3675,34 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
   }
   tab.path = targetPath;
   tab.title = basename(targetPath);
-  if (tab.externalEventSeq === sequence) {
+  let reviewMigrated = true;
+  if (oldPath !== targetPath) {
+    reviewMigrated = reviewPathChanged(tab, oldPath, oldPath ? 'saveAs' : 'rename');
+    // 另存为换了文档路径：旧路径下的上传任务、凭据与本地副本记录全部作废，加载代数同步递增
+    invalidateImageUploadsForTab(tab.id);
+    if (getActiveTab() === tab) blueEd.invalidateImages({ bumpLoadGen: true });
+    // 另存为换路径：一并清掉标签上属于旧路径的提示与阻塞，重置本轮记录，再按新路径核对
     tab.externalChange = null;
     tab.externalBlocked = false;
     tab.missingOnDisk = false;
+    resetExternalSyncState(tab);
+    if (isSyncDesktop()) requestVerifyAfterSave(tab);
+  } else if (isSyncDesktop() && mode === 'manual') {
+    // 用户主动保存成功：明确解决外部冲突/忽略状态，解锁自动保存；期间若来了新通知仍需在队列清空后核实
+    tab.externalChange = null;
+    tab.externalBlocked = false;
+    tab.missingOnDisk = false;
+    resetExternalSyncState(tab);
+    if (tab.externalEventSeq !== sequence) noteSaveConflictPending(tab);
+  } else if (tab.externalEventSeq === sequence) {
+    tab.externalChange = null;
+    tab.externalBlocked = false;
+    tab.missingOnDisk = false;
+    // 明确成功解决冲突：重置这一轮的外部版本记录
+    resetExternalSyncState(tab);
+  } else {
+    // 写入途中到达了新的外部通知：即使本次写入成功，也先保留横幅与本地内容，等用户手动加载
+    if (isSyncDesktop()) noteSaveConflictPending(tab);
   }
   const composingNow = getActiveTab() === tab && isComposing();
   if (getActiveTab() === tab && !composingNow && tab.editRevision !== editRevision) syncActiveTabContent();
@@ -2649,31 +3726,45 @@ async function saveTab(tab: DocTab, trigger: SaveTrigger): Promise<boolean> {
     try { await bridge.historySnap(oldSnapshot.path, oldSnapshot.content, 'doc'); }
     catch { oldSnapshotFailed = true; }
   }
-  if (oldSnapshotFailed) showToast(`已保存「${tab.title}」，${result.snapshotStatus === 'failed' ? '新旧文件均未能留档' : '原文件未能留档'}`);
-  else if (result?.snapshotStatus === 'failed') showToast(`「${tab.title}」正文已保存，时光机留档失败，关闭时会重试`);
-  else showToast(tab.dirty ? `已保存「${tab.title}」的上一版，新改动尚未保存` : `已保存 ${tab.title}`);
+  let message = tab.dirty ? `已保存「${tab.title}」的上一版，新改动尚未保存` : `已保存 ${tab.title}`;
+  if (oldSnapshotFailed) message = `已保存「${tab.title}」，${result.snapshotStatus === 'failed' ? '新旧文件均未能留档' : '原文件未能留档'}`;
+  else if (result?.snapshotStatus === 'failed') message = `「${tab.title}」正文已保存，时光机留档失败，关闭时会重试`;
+  if (!reviewMigrated) message += `。${reviewMigrationWarning}`;
+  showToast(message);
   if (!hasWorkspaceDir()) {
     syncWorkspaceEmptyState();
     // 首次保存或另存为拿到真实路径后，按单文件规则临时切到「大纲」（不写偏好、不强行展开隐藏侧栏）
     if (oldPath !== targetPath) preferOutlineForSingleFile();
-  } else void refreshFileTree(targetPath);
+  } else {
+    // 保存成功后只排队静默重读父目录，不提前删掉父目录的展示快照，也不整树重绘：
+    // 这样既不会冲掉正在输入的新建/重命名框，也不会与子目录交错刷新时把有效目录树清空
+    requestSilentTreeRefresh([dirname(targetPath)]);
+  }
   if (trigger === 'save-as' || oldPath !== targetPath) onSessionChange();
   return !tab.dirty;
 }
 
 // 草稿写入与清理也要按序，避免慢写入在保存成功后又留下旧稿。
-function queueDraft(tab: DocTab, write: (id: string) => Promise<void>, merge = false): void {
+function queueDraft(tab: DocTab, write: (id: string) => Promise<void>, merge = false): Promise<boolean> {
   const id = tab.draftId ?? tab.id;
-  if (merge && tab.pendingDraft) { tab.pendingDraft.run = write; return; }
+  tab.queuedDraftRevision = merge ? tab.editRevision : undefined;
+  if (merge && tab.pendingDraft) { tab.pendingDraft.run = write; return tab.draftQueue!; }
   const job = { run: write };
   tab.pendingDraft = merge ? job : undefined;
-  tab.draftQueue = (tab.draftQueue ?? Promise.resolve()).then(() => {
+  tab.draftQueue = (tab.draftQueue ?? Promise.resolve()).then(async () => {
     if (tab.pendingDraft === job) tab.pendingDraft = undefined;
-    return job.run(id);
-  }).catch(err => showToast(`草稿未能保存，请先复制保留内容。${errorText(err)}`));
+    await job.run(id);
+    return true;
+  }).catch(err => {
+    // 锁定时队尾可能已有更新的草稿，前一笔失败也必须取消这次锁定。
+    if (tab.reviewLockPending) tab.reviewLockPending.failed = true;
+    showToast(`草稿未能保存，请先复制保留内容。${errorText(err)}`);
+    return false;
+  });
   const pending = tab.draftQueue;
   draftWrites.add(pending);
   void pending.finally(() => draftWrites.delete(pending));
+  return pending;
 }
 
 function stopDraftTimers(tab: DocTab): void {
@@ -2691,18 +3782,24 @@ function clearTabDraft(tab: DocTab): void {
   queueDraft(tab, bridge.draftClear);
 }
 
-function saveDraftNow(tab: DocTab): void {
-  stopDraftTimers(tab);
-  if (!tabs.includes(tab) || !tab.dirty) return;
+function saveDraftNow(tab: DocTab): Promise<boolean> | undefined {
+  if (!tabs.includes(tab) || !tab.dirty || tab.reviewLocked) {
+    stopDraftTimers(tab);
+    return;
+  }
   const content = tab.id === activeTabId ? draftMarkdown() : tab.content;
   const { path, diskFingerprint } = tab;
   if (!tab.largeFileMode && isLargeDocument(content) && (tab !== getActiveTab() || (!isComposing() && !hasPendingHtml(tab)))) {
     enterLarge(tab, content, usesSource(tab) ? primarySource : undefined);
   }
-  queueDraft(tab, id => bridge.draftSave(id, path, content, diskFingerprint), true);
+  // 只在排队前检查锁定，已经排好的最后一版必须按顺序写完。
+  const saved = queueDraft(tab, id => bridge.draftSave(id, path, content, diskFingerprint), true);
+  stopDraftTimers(tab);
+  return saved;
 }
 
 function scheduleDraftSave(tab: DocTab): void {
+  if (tab.reviewLocked) return;
   const timers = draftTimers.get(tab.id);
   window.clearTimeout(timers?.idle);
   // 连续输入只推迟停笔保存，首次改动起最多等十秒。
@@ -2869,8 +3966,11 @@ function bindSplitPreviewLinks(): void {
 }
 
 // ---------- 源码模式与左右分屏 ----------
-function applyDiskVersion(raw: SyncTab, file: ReadFileResp, manual: boolean, before: string, scrollTop = 0) {
+function applyDiskVersion(raw: SyncTab, file: ReadFileResp, manual: boolean, before: string, scrollTop = 0, silent = false) {
   const tab = raw as DocTab, active = tab === getActiveTab();
+  // 外部刷新/手动加载磁盘版本后，旧的上传任务与本地副本记录立即作废
+  invalidateImageUploadsForTab(tab.id);
+  if (active) blueEd.invalidateImages();
   const old = { ...tab, content: before, scrollTop: active ? scrollTop : tab.scrollTop };
   const large = isLargeDocument(file.content, file.diskBytes);
   const redraw = active && (tab.largeFileMode !== large || before !== file.content || hasPendingHtml(tab));
@@ -2899,13 +3999,15 @@ function applyDiskVersion(raw: SyncTab, file: ReadFileResp, manual: boolean, bef
     try {
       // 解析成功后再清理分屏与旧视图，失败时仍可继续编辑原表单。
       const ms = usesSource(tab) ? undefined : blueEd.setMarkdown(file.content, scrollTop);
-      clearView();
+      // 同一篇文稿重载视图：保留它的大纲滚动位置
+      captureOutlineScroll();
+      clearView(true);
       forgetTree(tab);
-      showActiveTab(tab, scrollTop, false, undefined, ms);
+      showActiveTab(tab, scrollTop, false, undefined, ms, true);
     } catch (err) {
       Object.assign(tab, old);
       if (blueEd.editor.state !== previous || draftMarkdown() !== before) {
-        clearView();
+        clearView(true);
         forgetTree(tab);
         showActiveTab(tab, scrollTop);
       }
@@ -2913,6 +4015,7 @@ function applyDiskVersion(raw: SyncTab, file: ReadFileResp, manual: boolean, bef
     }
   } else if (active) {
     cancelSplit();
+    clearJumpHighlights();
     invalidateHistoryDialog();
     if (!usesSource()) recordLoadedSource(file.content);
     refreshWordsAndOutline();
@@ -2920,10 +4023,12 @@ function applyDiskVersion(raw: SyncTab, file: ReadFileResp, manual: boolean, bef
     resetFindHits();
     syncSplitPane();
   }
+  if (before !== file.content) tab.reviewExternal = true;
+  reviewPanel.externalUpdate(file.content, reviewKey(tab), before, active && tab === mountedTab, tab.reviewLocked);
   clearTabDraft(tab);
   renderTabBar();
   if (active && (hasDecodingErrors(tab) || file.encoding !== 'utf8')) showToast('原文件编码需要保留，建议另存为新文件');
-  else if (active && !large && (manual || redraw)) showToast(manual ? '已加载磁盘最新版本' : `「${tab.title}」已在外部更新，已自动刷新`);
+  else if (active && !large && (manual || redraw) && !silent) showToast(manual ? '已加载磁盘最新版本' : `「${tab.title}」已在外部更新，已自动刷新`);
 }
 function enterLarge(tab: DocTab, text: string, src?: HTMLTextAreaElement, sizeHint?: number) {
   if (tab.largeFileMode) return;
@@ -2952,6 +4057,7 @@ function applyLargeEdit(tab: DocTab, text: string) {
 }
 const pasteTip = '这次粘贴内容较大，请切到源码，选好位置后再粘贴';
 function handleLargePaste(text: string, drop?: number): boolean {
+  if (blockReviewEdit()) return true;
   if (!isLargeDocument(text)) return false;
   const tab = getActiveTab();
   const retry = () => { showToast(pasteTip); return true; };
@@ -2999,7 +4105,9 @@ function applySourceToggle(tab: DocTab, targetMode: ViewMode, targetScroll: numb
   const prevViewMode = tab.viewMode;
   const prevChoice = tab.complexChoice;
   const prevDefer = tab.deferSplitPreview;
-  clearView();
+  // 同一篇文稿切换富文本或源码：先记下当前大纲滚动位置，再以保留方式清理视图
+  captureOutlineScroll();
+  clearView(true);
   forgetTree(tab);
   if (tab.viewMode === 'source') {
     // 复杂文档以普通源码视图打开后，点顶栏源码按钮即可切回富文本，不再重复询问
@@ -3055,6 +4163,7 @@ function toggleSourceMode(): void {
   const targetMode = usesSource(tab) ? 'rich' : 'source';
   if (pendingToggle?.tab === tab && pendingToggle.targetMode === targetMode && pendingToggle.token === activationSeq) return;
   const token = ++activationSeq;
+  resumeReview(token);
   if (targetMode === 'rich' && isHeavyRichMount(tab, 'rich')) {
     void toggleSourceToHeavyRich(tab, targetScroll, token);
     return;
@@ -3073,18 +4182,23 @@ function toggleSplitPane(force?: boolean): void {
   lastSource = null;
   splitOpen = force !== undefined ? force : deferred ? true : !splitOpen;
   displayMode(tab);
+  // 分屏切换不经过换稿，按新宿主同步显示并立即刷新需要的大纲
+  syncOutlineDock();
   syncSplitPane();
   refreshLayout();
 }
 
 let splitDiagrams: SplitDiagrams | null = null;
 let splitTimer = 0, splitDeadline = 0, composing = false, rightOnly = false;
+// 分屏预览最近一次渲染时对应的标签与编辑版本；与当前不一致说明预览还没跟上最新编辑
+let previewRevision = -1, previewTabId = '';
 function clearSplitTimers() {
   window.clearTimeout(splitTimer);
   window.clearTimeout(splitDeadline);
   splitTimer = splitDeadline = 0;
 }
 function resetSplit() {
+  clearJumpHighlights();
   splitDiagrams?.dispose();
   splitDiagrams = null;
   immersivePeek.closeQuickMenu();
@@ -3093,6 +4207,8 @@ function resetSplit() {
   rightOnly = richScroll.inert = false;
   writeSource(splitSource, '');
   splitScroll.stop();
+  previewRevision = -1;
+  previewTabId = '';
   serialized = serializedDoc = undefined;
 }
 function updateSplitControls() {
@@ -3142,6 +4258,30 @@ function flushSplit(): boolean {
   syncSplitPane(md);
   return true;
 }
+/** 分屏右侧预览是否落后于当前文稿（只有左源码右预览的分屏才有右侧预览） */
+function splitPreviewStale(): boolean {
+  if (!usesSplit() || !usesSource()) return false;
+  const tab = getActiveTab();
+  return !!tab && (!!pendingSplit || previewTabId !== tab.id || previewRevision !== tab.editRevision);
+}
+/**
+ * 跳转或打开快捷大纲前调用：右侧预览落后时先同步刷新预览与行号锚点；
+ * 输入法组字中不打断输入，直接返回 false 让调用方跳过右侧预览高亮
+ */
+function prepareSplitPreviewForJump(): boolean {
+  if (!usesSplit()) return false;
+  // 左富文本右源码没有右侧预览：只把待处理的编辑同步到右栏，不再重复整篇同步
+  if (!usesSource()) {
+    if (pendingSplit && !isComposing()) flushSplit();
+    return false;
+  }
+  if (!splitPreviewStale()) return true;
+  if (isComposing()) return false;
+  if (pendingSplit) flushSplit();
+  // 待刷新任务被取消（例如版本已变）时仍按最新文稿同步一次，避免停在旧预览上
+  if (splitPreviewStale() && !isComposing()) syncSplitPane();
+  return usesSplit() && usesSource() && !splitPreviewStale();
+}
 function updateRight(text: string) {
   const src = splitSource, old = src.value;
   if (old === text) return;
@@ -3172,6 +4312,8 @@ function syncSplitPane(markdown?: string): void {
   prev.classList.toggle('hidden', !showPreview);
   if (!showPreview) {
     updateRight(md);
+    previewRevision = -1;
+    previewTabId = '';
   } else {
     const path = getActiveTab()?.path ?? null;
     const rendered = renderSplitPreview(md, src => resolveImageDisplaySrc(src, path), getSoftLineBreaks());
@@ -3185,8 +4327,14 @@ function syncSplitPane(markdown?: string): void {
     splitDiagrams = next;
     prev.replaceChildren(rendered.fragment);
     next.start();
+    previewRevision = getActiveTab()?.editRevision ?? -1;
+    previewTabId = tabId;
   }
-  if (settings.splitSyncScroll === false) return;
+  if (settings.splitSyncScroll === false) {
+    // 关闭同步滚动只停两侧联动，预览行号锚点仍要随渲染更新，供大纲跳转高亮查询
+    splitScroll.setPreview(showPreview ? anchors : []);
+    return;
+  }
   const lines = showPreview ? [] : original?.doc === blueEd.editor.state.doc
     ? matchSourceBlocks(md, blueEd.editor.getJSON()) : richSnapshot().blockLines;
   splitScroll.attach(showPreview ? primarySource : richScroll, showPreview ? prev : src,
@@ -3198,7 +4346,13 @@ let metaTimer: number | undefined;
 function scheduleMetaRefresh(): void {
   window.clearTimeout(metaTimer);
   if (isLargeFile()) return;
-  metaTimer = window.setTimeout(refreshWordsAndOutline, 220);
+  metaTimer = window.setTimeout(() => {
+    refreshWordsAndOutline();
+    const tab = getActiveTab();
+    // 批注和大纲共用这次防抖，未设置对照也没有批注时不序列化正文。
+    if (reviewPanel.needsSync && tab && tab === mountedTab && !tab.reviewLocked && !tab.saveQueue && !tab.fileBusy && !isComposing()
+      && !rightOnly && !hasOpenDialog() && !isMathPopoverOpen() && !blueEd.hasPendingRawHtmlEdit()) reviewPanel.syncText();
+  }, 220);
 }
 
 function refreshWordsAndOutline(): void {
@@ -3215,9 +4369,8 @@ function refreshWordsAndOutline(): void {
   const { chars, minutes } = countDocumentWords(plain);
   $('stat-words').textContent = `${chars.toLocaleString()} 字`;
   $('stat-read').textContent = `预计阅读 ${minutes} 分钟`;
-  if (!$('pane-outline').classList.contains('hidden')) {
-    renderOutline();
-  }
+  // 统一按可见性判断（左栏大纲或右侧大纲任一处可见）刷新，含 220ms 合并编辑刷新
+  if (isOutlineVisible()) renderOutline();
 }
 
 function sourceHeadings() {
@@ -3227,27 +4380,166 @@ function sourceHeadings() {
   return extractPeekTargets(md).filter(t => t.kind === 'heading').map(t => ({ level: t.level, text: t.label, pos: starts[t.sourceLine] }));
 }
 
-function renderOutline(): void {
-  const ul = $('outline-list');
-  ul.innerHTML = '';
-  if (isLargeFile()) { ul.innerHTML = '<li class="empty-tip">大文件已暂停大纲</li>'; return; }
-  const heads = usesSource() ? sourceHeadings() : blueEd.getHeadings();
-  if (!heads.length) {
-    ul.innerHTML = '<li class="empty-tip">当前文档暂无标题</li>';
+// 大纲侧栏 / ⌘J 大纲面板 / 命令面板「跳转到：标题」共用的标题跳转：定位后短暂高亮目标（路线图「大纲跳转高亮」）。
+// mode 标明 pos 的坐标系：'md' 是源文偏移（源码大纲/⌘J 换算后），'pm' 是编辑器文档位置（所见即所得大纲），
+// 二者不可混用——所见即所得 + 分屏时 currentSource() 会返回右栏源码，按它猜会拿错坐标系
+function jumpToHeadingPos(pos: number, mode: 'md' | 'pm'): void {
+  clearJumpHighlights();
+  const src = mode === 'md' ? currentSource() : null;
+  if (src) {
+    // 大文件暂停行位测量，保持纯定位
+    if (isLargeFile()) {
+      selectSourceRange(pos, pos, src);
+      return;
+    }
+    // 分屏右侧预览可能还停在上一版：先同步刷新预览与锚点；组字中或刷新失败就跳过右侧高亮，绝不拿旧行号点亮错误标题
+    const previewReady = usesSplit() ? prepareSplitPreviewForJump() : false;
+    selectSourceRange(pos, pos, src);
+    const line = src.value.slice(0, pos).split('\n').length - 1;
+    const targets: (Element | { el: Element; ephemeral: true } | null)[] = [];
+    const band = flashSourceLine(src, pos);
+    if (band) targets.push({ el: band, ephemeral: true });
+    // 分屏时预览侧对应标题同批着色；无精确锚点就跳过，不按文字猜
+    if (previewReady) {
+      const preview = splitScroll.previewAnchor(line);
+      if (preview) targets.push(preview);
+    }
+    flashJumpTargets(targets);
     return;
   }
+  blueEd.scrollToPos(pos);
+  blueEd.flashHeading(pos);
+}
+
+type OutlineHeading = { level: number; text: string; pos: number };
+type OutlineSnapshot = {
+  tabId: string;
+  revision: number;
+  source: boolean;
+  heads: OutlineHeading[];
+  /** 每个「层级 + 文字」在本次大纲中的出现总数，用来判断被点标题在整篇文档中是否唯一 */
+  totals: Map<string, number>;
+  /** 富文本模式生成快照时的文档对象引用，用来识别编辑版本号未变但文档已被替换的情况 */
+  doc?: unknown;
+  /** 源码模式生成快照时的源码文本，用来识别编辑版本号未变但源码已被替换的情况 */
+  sourceText?: string;
+};
+let outlineSnapshot: OutlineSnapshot | undefined;
+const outlineKey = (h: OutlineHeading) => `${h.level}\0${h.text}`;
+
+function outlineIsStale(): boolean {
+  const tab = getActiveTab();
+  const snap = outlineSnapshot;
+  if (!snap || !tab || snap.tabId !== tab.id || snap.revision !== tab.editRevision || snap.source !== usesSource()) return true;
+  // 编辑版本号可能没变，但文档或源码对象已经被整体换掉：直接比对快照依据，避免按旧位置跳错章节
+  if (!snap.source) return snap.doc !== blueEd.editor.state.doc;
+  return snap.sourceText !== (currentSource()?.value ?? '');
+}
+
+/**
+ * 侧栏大纲在防抖刷新前已过期：先立即刷新大纲，只在能完全确定仍是点击时那一章时才返回新位置，
+ * 否则只更新侧栏列表、放弃这次跳转，绝不让同名标题增删或替换后跳错章节
+ */
+function relocateOutlineHeading(oldSnap: OutlineSnapshot, index: number, clicked: OutlineHeading): OutlineHeading | null {
+  const activeTab = getActiveTab();
+  // 切换了标签或源码/富文本模式：旧项已不对应，只刷新不跳
+  if (!activeTab || oldSnap.tabId !== activeTab.id || oldSnap.source !== usesSource()) {
+    refreshWordsAndOutline();
+    return null;
+  }
+  refreshWordsAndOutline();
+  const newSnap = outlineSnapshot;
+  if (!newSnap || outlineIsStale() || newSnap.tabId !== activeTab.id || newSnap.source !== usesSource()) return null;
+  const key = outlineKey(clicked);
+  // 被点标题在旧、新大纲里都必须是全篇唯一的一个；有同名标题同时存在时，任何编辑后都无法确定还是不是原来那一章
+  if (oldSnap.totals.get(key) !== 1 || newSnap.totals.get(key) !== 1) return null;
+  // 整份文档的标题结构（数量、顺序、层级、文字）必须与旧快照完全一致，只允许普通正文发生变动
+  if (newSnap.heads.length !== oldSnap.heads.length) return null;
+  for (let i = 0; i < oldSnap.heads.length; i++) {
+    const before = oldSnap.heads[i], after = newSnap.heads[i];
+    if (before.level !== after.level || before.text !== after.text) return null;
+  }
+  const oldHead = oldSnap.heads[index], moved = newSnap.heads[index];
+  if (!oldHead || oldHead.level !== clicked.level || oldHead.text !== clicked.text) return null;
+  if (!moved || moved.level !== clicked.level || moved.text !== clicked.text) return null;
+  return moved;
+}
+
+function updateOutlineCount(count: number): void {
+  $('outline-count').toggleAttribute('data-counted', count > 0);
+  $('outline-count').textContent = count ? `共 ${count} 节` : '大纲';
+  $('outline-dock-title').textContent = count ? `大纲 · ${count} 节` : '大纲';
+}
+
+function renderOutline(captureScroll = true): void {
+  const ul = $<HTMLElement>('outline-list');
+  const tab = getActiveTab();
+  const tabId = tab?.id ?? '';
+  // 继续显示时先记下当前滚动位置；由隐藏转显示时沿用上次保存的值，不从隐藏元素回读 0
+  if (captureScroll) captureOutlineScroll();
+  if (tab && outlineScrollTab !== tabId) { outlineScrollTab = tabId; outlineScrollTop = 0; }
+  ul.innerHTML = '';
+  outlineSnapshot = undefined;
+  outlineHostMoved = false;
+  if (isLargeFile()) {
+    // 进入大文件丢弃旧位置，先清快照再显示暂停提示，不扫描正文
+    outlineScrollTop = 0;
+    updateOutlineCount(0);
+    ul.innerHTML = '<li class="empty-tip">大文件已暂停大纲</li>';
+    if (isOutlineVisible()) {
+      outlineVisibleApplied = true;
+      revealOutlineDockContent();
+      ul.scrollTop = 0;
+    }
+    return;
+  }
+  const source = usesSource();
+  const heads: OutlineHeading[] = source ? sourceHeadings() : blueEd.getHeadings();
+  updateOutlineCount(heads.length);
+  // 单次扫描统计每个「层级 + 文字」在全篇大纲中的出现总数，供旧侧栏项刷新后判断被点标题是否唯一
+  const totals = new Map<string, number>();
   for (const h of heads) {
-    const li = document.createElement('li');
-    li.className = `lv${Math.min(4, h.level)}`;
-    li.textContent = h.text;
-    li.title = h.text;
-    li.addEventListener('click', () => usesSource() ? selectSourceRange(h.pos, h.pos) : blueEd.scrollToPos(h.pos));
-    ul.appendChild(li);
+    const key = outlineKey(h);
+    totals.set(key, (totals.get(key) ?? 0) + 1);
+  }
+  const snap: OutlineSnapshot | undefined = tab
+    ? {
+        tabId: tab.id, revision: tab.editRevision, source, heads, totals,
+        doc: source ? undefined : blueEd.editor.state.doc,
+        sourceText: source ? (currentSource()?.value ?? '') : undefined,
+      }
+    : undefined;
+  outlineSnapshot = snap;
+  if (!heads.length) {
+    ul.innerHTML = '<li class="empty-tip">当前文档暂无标题</li>';
+  } else {
+    heads.forEach((h, index) => {
+      const li = document.createElement('li');
+      li.className = `lv${Math.min(4, h.level)}`;
+      li.textContent = h.text;
+      li.title = h.text;
+      li.addEventListener('click', () => {
+        // 已过期或列表项已不是当前快照渲染的：先刷新大纲，只有能完全确定目标章节时才跳转
+        let target: OutlineHeading | null;
+        if (!outlineIsStale() && snap === outlineSnapshot) target = h;
+        else if (snap) target = relocateOutlineHeading(snap, index, h);
+        else { refreshWordsAndOutline(); target = null; }
+        if (!target) return;
+        jumpToHeadingPos(target.pos, usesSource() ? 'md' : 'pm');
+      });
+      ul.appendChild(li);
+    });
+  }
+  if (isOutlineVisible()) {
+    outlineVisibleApplied = true;
+    revealOutlineDockContent();
+    if (tab && outlineScrollTab === tabId) ul.scrollTop = outlineScrollTop;
   }
 }
 
 // ---------- 其他高频动作 ----------
 function runCnTypography(): void {
+  if (blockReviewEdit()) return;
   if (isComposing()) {
     showToast('请先完成输入');
     return;
@@ -3280,7 +4572,7 @@ async function copySelectionAsMarkdown(): Promise<void> {
     await copyTextToClipboard(selected);
     return;
   }
-  const { from, to, empty } = blueEd.editor.state.selection;
+  const { from, to, empty } = richSelection();
   if (empty) return;
   const slice = blueEd.editor.state.doc.slice(from, to);
   const nodes = slice.content.toJSON() as unknown[];
@@ -3319,7 +4611,83 @@ async function pickAndOpenFolder(): Promise<void> {
 }
 
 // ---------- 绑定全部 UI 事件与快捷键 ----------
+function bindReviewEvents() {
+  reviewButton.addEventListener('click', toggleReview);
+  // 面板的跳转会同步写入只读偏好。先截住跳转，草稿保存成功后再定位到最新的批注或改动。
+  $('review-host').addEventListener('click', event => {
+    if (getActiveTab()?.reviewLocked || !(event.target instanceof Element) || event.target.closest('.review-actions')) return;
+    const card = event.target.closest<HTMLElement>('.review-note');
+    const id = card?.dataset.noteId;
+    if (!id) return;
+    const change = !!event.target.closest('button.review-state');
+    event.stopImmediatePropagation();
+    void enterReview(() => {
+      if (change) {
+        const latest = [...$('review-host').querySelectorAll<HTMLElement>('.review-note')].find(el => el.dataset.noteId === id);
+        const button = latest?.querySelector<HTMLButtonElement>('button.review-state');
+        if (button) return button.click();
+      }
+      reviewPanel.selectAnnotation(id);
+    });
+  }, true);
+  $('review-banner-host').addEventListener('click', event => {
+    if (getActiveTab()?.reviewLocked || !(event.target instanceof Element)) return;
+    const button = event.target.closest<HTMLButtonElement>('.review-banner .review-accent, .review-banner .review-row button');
+    if (!button) return;
+    event.stopImmediatePropagation();
+    void enterReview(() => button.click());
+  }, true);
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-rail]')) {
+    btn.addEventListener('click', event => {
+      setReviewRail(btn.dataset.rail === 'review');
+      // 点右栏标题后保留整栏焦点，避免删除快捷键误作用到文件树。
+      if (event.detail && btn.id === 'outline-dock-title') $('outline-dock').focus({ preventScroll: true });
+    });
+  }
+  const refuse = (event: Event) => {
+    if (!getActiveTab()?.reviewLocked) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!(event instanceof KeyboardEvent && event.repeat)) showToast(reviewTip);
+  };
+  for (const type of ['paste', 'drop', 'cut', 'beforeinput', 'compositionstart']) panes.addEventListener(type, refuse, true);
+  const stage = $('editor-stage');
+  for (const type of ['click', 'mousedown', 'pointerdown']) stage.addEventListener(type, event => {
+    if (!getActiveTab()?.reviewLocked || !(event.target instanceof Element)) return;
+    if (event.target.closest('#slash-menu, #bubble-bar, #table-bar, .img-resize-handle, .column-resize-handle') ||
+      (type === 'click' && event.target.closest('#panes input[type="checkbox"], .raw-html-edit-btn, .callout-head, .math-inline, .math-block, .code-lang-btn'))) refuse(event);
+  }, true);
+  window.addEventListener('keydown', event => {
+    if (!getActiveTab()?.reviewLocked || hasOpenDialog() || event.defaultPrevented) return;
+    const target = event.target;
+    const inPane = target instanceof Node && panes.contains(target);
+    const body = target === document.body || target === document || target === window;
+    if (!inPane && !body && target !== reviewButton) return;
+    const key = event.key.toLowerCase();
+    if (event.ctrlKey || event.metaKey) {
+      if (['b', 'i', 'u', 'v', 'x', 'z', 'y'].includes(key) || (event.altKey && /^[0-6]$/.test(key)) ||
+        (event.shiftKey && ['7', '8', '9', 's', 't'].includes(key))) refuse(event);
+    } else if (!event.altKey && (inPane || body) && (key.length === 1 || ['backspace', 'delete', 'enter'].includes(key))) {
+      if (target instanceof Element && target.closest('button, a') && (key === 'enter' || key === ' ')) return;
+      refuse(event);
+    }
+  }, true);
+  document.addEventListener('copy', event => {
+    if (!getActiveTab()?.reviewLocked || usesSource() || !event.clipboardData) return;
+    const { view, state } = blueEd.editor;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !view.dom.contains(sel.anchorNode) || !view.dom.contains(sel.focusNode)) return;
+    const { from, to } = richSelection();
+    const copy = view.serializeForClipboard(state.doc.slice(from, to, true));
+    event.clipboardData.setData('text/plain', copy.text);
+    event.clipboardData.setData('text/html', copy.dom.innerHTML);
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+}
+
 function bindEvents(): void {
+  bindReviewEvents();
   bindWindowControls();
   bindWidthResizers();
   bindWidthPopover();
@@ -3331,6 +4699,14 @@ function bindEvents(): void {
   bindHelpDialogEvents();
   bindExternalChangeBanner();
   bindFileTreeEvents();
+  // HTML 块提交或取消（点击「完成 / 取消」、Ctrl+Enter、Esc）后唤醒挂起的外部动作，下一拍再查避免抢在表单提交前
+  const wakeAfterRawHtml = (e: Event) => {
+    const target = e.target as HTMLElement | null;
+    if (!target?.closest?.('.raw-html-block')) return;
+    window.setTimeout(() => wakeDeferred(), 0);
+  };
+  document.addEventListener('click', wakeAfterRawHtml, true);
+  document.addEventListener('keydown', wakeAfterRawHtml, true);
   bindFindAndCmdEvents();
   bindSplitPreviewLinks();
   bindSettingsDialogEvents();
@@ -3386,21 +4762,33 @@ function bindEvents(): void {
   $('btn-open-folder').addEventListener('click', () => void pickAndOpenFolder());
   $('btn-close-folder').addEventListener('click', () => closeCurrentFolder());
 
-  const sidebarTabs = [...document.querySelectorAll<HTMLElement>('.stab')];
-  sidebarTabs.forEach((btn, index) => {
+  const sidebarTabs = [...document.querySelectorAll<HTMLButtonElement>('.stab')];
+  const visibleSidebarTabs = () => sidebarTabs.filter(btn => !btn.classList.contains('hidden') && !btn.disabled);
+  sidebarTabs.forEach((btn) => {
     btn.setAttribute('aria-controls', `pane-${btn.dataset.pane}`);
     btn.addEventListener('keydown', e => {
       if (e.isComposing || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const sidebar = $('sidebar');
+      if (sidebar.classList.contains('hidden') || (sidebar as HTMLElement & { inert?: boolean }).inert === true || sidebar.hasAttribute('inert')) return;
+      // 每次按键重新过滤未隐藏、未禁用的页签，按当前按钮在结果中的位置循环
+      const tabs = visibleSidebarTabs();
+      const index = tabs.indexOf(btn);
+      if (index < 0) return;
       e.preventDefault();
-      const count = sidebarTabs.length;
+      const count = tabs.length;
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? count - 1 : (index + count + (e.key === 'ArrowLeft' ? -1 : 1)) % count;
-      switchSidebarPane(normalizeSidebarPane(sidebarTabs[next].dataset.pane), { persist: true, autoFocus: false });
-      sidebarTabs[next].focus();
+      const target = tabs[next];
+      switchSidebarPane(normalizeSidebarPane(target.dataset.pane), { persist: true, autoFocus: false });
+      target.focus();
     });
-    btn.addEventListener('click', () =>
-      switchSidebarPane(normalizeSidebarPane(btn.dataset.pane), { persist: true, autoFocus: true })
-    );
+    btn.addEventListener('click', () => {
+      // 忽略被隐藏（大纲已停靠右侧）或禁用的页签点击
+      if (btn.classList.contains('hidden') || btn.disabled) return;
+      switchSidebarPane(normalizeSidebarPane(btn.dataset.pane), { persist: true, autoFocus: true });
+    });
   });
+  $('btn-outline-right').addEventListener('click', () => setOutlineDock('right', 'left-button'));
+  $('btn-outline-left').addEventListener('click', () => setOutlineDock('left', 'right-button'));
 
   if (!isTauri()) {
     window.addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
@@ -3463,6 +4851,10 @@ function bindEvents(): void {
   let composition: { tab: DocTab; el: EventTarget; revision: number } | undefined;
   function onSourceInput(src: HTMLTextAreaElement): void {
     const tab = getActiveTab();
+    if (tab?.reviewLocked) {
+      writeSource(src, tab.content);
+      return;
+    }
     if (!tab || (src === primarySource ? !usesSource() : !usesSplit() || usesSource())) return;
     markSourceChanged(src);
     if (pendingSplit?.side === 0 && src === splitSource) cancelSplit();
@@ -3518,17 +4910,20 @@ function bindEvents(): void {
         composing = false;
         try {
           if (tab !== getActiveTab() || (el === splitSource && (pending.revision !== tab.editRevision || !usesSplit(tab) || usesSource(tab)))) return;
+          // 右栏组字结束后左栏富文本会重载成新文档，先记下旧文档引用用于判断是否真的换了文档
+          const prevDoc = el === splitSource ? blueEd.editor.state.doc : undefined;
           if (el instanceof HTMLTextAreaElement) {
             if (tab.content !== el.value) onSourceInput(el);
             else if (!tab.largeFileMode && isLargeDocument(el.value, tab.diskBytes)) enterLarge(tab, el.value, el);
             else if (el === splitSource && pendingSplit?.side === 1) reloadRight(tab);
           }
           flushSplit();
+          if (el === splitSource && !rightOnly && blueEd.editor.state.doc !== prevDoc) refreshWordsAndOutline();
           if (pendingLineBreakRefresh) applyLineBreakDisplay();
           scheduleAuto(tab);
         } finally {
           // 组字结束后唤醒因输入法组字而暂缓的外部打开队列
-          wakePendingExternalFiles();
+          wakeDeferred();
         }
       };
       // textarea 的末次 input 可能晚于微任务，下一任务再切换视图。
@@ -3589,12 +4984,10 @@ function bindEvents(): void {
     if (settings.splitSyncScroll) syncSplitPane();
   });
 
-  // 发布弹窗内整理中文排版（保留快捷键 Ctrl+Shift+T 与命令面板入口，整理后立即刷新发布预览）
+  // 发布弹窗内整理中文排版（保留快捷键 Ctrl+Shift+T 与命令面板入口，整理后重新采集快照并刷新发布预览）
   $('btn-cn-fix').addEventListener('click', () => {
     runCnTypography();
-    if ($<HTMLDialogElement>('publish-dialog').open) {
-      $('pub-platform').dispatchEvent(new Event('change'));
-    }
+    if ($<HTMLDialogElement>('publish-dialog').open) recapturePublishSnapshot();
   });
   $('btn-focus').addEventListener('click', () => setFocusMode(!focusMode));
   $('btn-soft-line-breaks').addEventListener('click', () => setSoftLineBreaks(!getSoftLineBreaks()));
@@ -3639,8 +5032,15 @@ function bindEvents(): void {
   const saveOnBlur = () => tabs.forEach(triggerAuto);
   window.addEventListener('blur', saveOnBlur);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) saveOnBlur();
-    else checkDiagramDate();
+    if (document.hidden) {
+      saveOnBlur();
+      pauseWindowRecheckForHidden();
+    } else {
+      checkDiagramDate();
+      if (isSyncDesktop()) refreshReferencedWatches();
+      wakeDeferred();
+      scheduleWindowRecheck();
+    }
   });
   // 浏览器预览仍保留关闭提示，桌面端由窗口关闭请求统一处理。
   window.addEventListener('beforeunload', (e) => {
@@ -3687,6 +5087,11 @@ function bindEvents(): void {
     }
     if (bootReady && !isMathPopoverOpen() && !isSlashMenuOpen()) {
       if (mod && e.key.toLowerCase() === 'j' && (isFindBarFocused() || blueEd.editor.view.composing)) return;
+      // 快捷键打开大纲面板前先同步落后的分屏预览（组字与面板关闭等其它按键不受影响）
+      if (mod && !e.shiftKey && !e.altKey && !e.repeat && e.key.toLowerCase() === 'j'
+          && !immersivePeek.isQuickMenuOpen() && !isLargeFile() && usesSplit()) {
+        prepareSplitPreviewForJump();
+      }
       if (!isLargeFile() && immersivePeek.handleKeyDown(e)) return;
       if (e.key === 'F11' && !mod && !e.altKey && !e.shiftKey) {
         e.preventDefault();
@@ -3769,6 +5174,7 @@ function bindEvents(): void {
       !e.altKey &&
       !document.querySelector('dialog[open]') &&
       !document.activeElement?.closest('.ProseMirror, input, textarea, select, [contenteditable="true"]') &&
+      !document.activeElement?.closest('#outline-dock') &&
       !immersiveMode && !immersivePeek.isQuickMenuOpen() &&
       !$('sidebar').classList.contains('hidden') &&
       !$('pane-files').classList.contains('hidden') &&
@@ -4212,6 +5618,111 @@ function startBackgroundRestore(
   });
 }
 
+/** 是否在真实桌面容器内：测试可通过 spy bridge.isTauri 模拟 */
+function isSyncDesktop(): boolean {
+  return bridge.isTauri();
+}
+
+/** 是否有打开的模态框；传入 ignoreDialogId 时只豁免该对话框本身（例如对比框内主动点加载） */
+function hasBlockingDialog(ignoreDialogId?: string): boolean {
+  for (const dlg of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
+    if (!ignoreDialogId || dlg.id !== ignoreDialogId) return true;
+  }
+  return false;
+}
+
+/** 主控侧的全局阻塞状态（不含文件树自身的交互占用），文件树和外部同步共同复用 */
+function baseInteractionBlocked(ignoreDialogId?: string): boolean {
+  return !bootReady || isClosingWindow || !!closingTab || fileChanges > 0 || restoringDrafts || nativePickerOpen > 0
+    || isComposing() || composing || hasBlockingDialog(ignoreDialogId)
+    || pendingExternalFiles.length > 0 || !!externalDrainPromise || windowsTaking;
+}
+
+/** 桌面端指纹核对与自动冲突处理需要避开的阻塞状态；目录树本地交互也计入其中 */
+function syncInteractionBlocked(ignoreDialogId?: string): boolean {
+  return baseInteractionBlocked(ignoreDialogId) || isTreeLocalBusy();
+}
+
+const FOCUS_COALESCE_MS = 100;
+const FOCUS_MIN_INTERVAL_MS = 750;
+let focusTriggerTimer = 0;
+let focusLastStartedAt = -Infinity;
+let windowRecheckPending = false;
+let syncSubscriptionsDisposed = false;
+
+function cancelWindowRecheck(): void {
+  if (focusTriggerTimer) {
+    window.clearTimeout(focusTriggerTimer);
+    focusTriggerTimer = 0;
+  }
+}
+
+/** 隐藏窗口时取消尚未触发的检查并留下待查标记 */
+function pauseWindowRecheckForHidden(): void {
+  if (!isSyncDesktop() || syncSubscriptionsDisposed) return;
+  cancelWindowRecheck();
+  windowRecheckPending = true;
+}
+
+function windowRecheckReady(): boolean {
+  return bootReady && !isClosingWindow && nativePickerOpen === 0 && pendingExternalFiles.length === 0
+    && !externalDrainPromise && !windowsTaking && document.visibilityState !== 'hidden';
+}
+
+/** 窗口回到前台或重新可见：同一轮提示合并 100 ms，两次启动至少间隔 750 ms，冷却期内的提示在末尾补一次 */
+function scheduleWindowRecheck(): void {
+  if (!isSyncDesktop() || syncSubscriptionsDisposed) return;
+  if (document.visibilityState === 'hidden') {
+    pauseWindowRecheckForHidden();
+    return;
+  }
+  windowRecheckPending = true;
+  if (focusTriggerTimer) return;
+  const now = performance.now();
+  const wait = Math.max(FOCUS_COALESCE_MS, focusLastStartedAt + FOCUS_MIN_INTERVAL_MS - now);
+  focusTriggerTimer = window.setTimeout(() => {
+    focusTriggerTimer = 0;
+    if (syncSubscriptionsDisposed) return;
+    if (document.visibilityState === 'hidden' || !windowRecheckReady()) {
+      windowRecheckPending = true;
+      return;
+    }
+    focusLastStartedAt = performance.now();
+    void runWindowRecheck();
+  }, wait);
+}
+
+/** 先启动活动文档核对，再独立静默重读可见目录树；没有工作区时绝不调用 listDir */
+async function runWindowRecheck(): Promise<void> {
+  if (!isSyncDesktop() || syncSubscriptionsDisposed) return;
+  if (document.visibilityState === 'hidden' || !windowRecheckReady()) {
+    windowRecheckPending = true;
+    return;
+  }
+  windowRecheckPending = false;
+  const docCheck = checkActiveOnFocus().catch(() => {});
+  if (hasWorkspaceDir()) {
+    requestSilentTreeRefresh();
+    retryWatchedDirsSync();
+  }
+  await docCheck;
+}
+
+/** 一次性恢复函数：依次照顾用户主动打开的外部文件、挂起的目录树刷新、外部同步动作与窗口回到前台的核对 */
+function wakeDeferred(): void {
+  wakePendingExternalFiles();
+  flushDeferredTreeRefresh();
+  wakeExternalSyncActions();
+  flushWindowRecheckPending();
+}
+
+function flushWindowRecheckPending(): void {
+  if (!windowRecheckPending || !isSyncDesktop() || syncSubscriptionsDisposed) return;
+  if (focusTriggerTimer || document.visibilityState === 'hidden') return;
+  if (!windowRecheckReady()) return;
+  scheduleWindowRecheck();
+}
+
 /** 外部打开的暂时性阻塞状态（不含 bootReady，冷启动循环也可复用）：此时保留队首暂停排空 */
 function externalOpenInterrupted(): boolean {
   return isClosingWindow || !!closingTab || fileChanges > 0 || isComposing() || restoringDrafts || nativePickerOpen > 0
@@ -4288,7 +5799,7 @@ function takeWindowsOpenFiles(): Promise<void> {
         retryBudget = WINDOWS_TAKE_RETRY_LIMIT;
         if (Array.isArray(paths) && paths.length) {
           pendingExternalFiles.push(...paths);
-          if (bootReady) wakePendingExternalFiles();
+          if (bootReady) wakeDeferred();
         }
         // 取回的路径已同步放进前端队列后才清除取件标记；期间到达的提醒由 takeAgain 合并补取
         if (!windowsTakeAgain) break;
@@ -4297,6 +5808,13 @@ function takeWindowsOpenFiles(): Promise<void> {
       windowsTaking = false;
       windowsTakePromise = null;
       if (!pendingExternalFiles.length && !externalDrainPromise) settleDeferredBlankTab();
+      if (pendingExternalFiles.length || externalDrainPromise) {
+        // 外部打开优先：先排空/推进外部文件队列，结束后由队列收尾再接力聚焦核对
+        if (bootReady) wakeDeferred();
+      } else {
+        // 取件结束（空结果或拒绝）后，接力执行因 windowsTaking 被暂缓的聚焦核对
+        flushWindowRecheckPending();
+      }
     }
   })();
   windowsTakePromise = run;
@@ -4335,6 +5853,8 @@ function drainPendingExternalFiles(): Promise<void> {
       externalDrainPromise = null;
       if (!stalled && !externalQueueBlocked() && pendingExternalFiles.length) void drainPendingExternalFiles();
       else if (!stalled) settleDeferredBlankTab();
+      wakeExternalSyncActions();
+      flushWindowRecheckPending();
     }
   })();
   externalDrainPromise = run;
@@ -4348,7 +5868,7 @@ async function withNativePicker<T>(open: () => Promise<T>): Promise<T> {
     return await open();
   } finally {
     nativePickerOpen = Math.max(0, nativePickerOpen - 1);
-    wakePendingExternalFiles();
+    wakeDeferred();
   }
 }
 
@@ -4398,6 +5918,7 @@ async function startStartupWithFiles(startupFiles: string[]): Promise<boolean> {
     if (settingRevision || shouldSaveAfterRestore(results, externalOpened)) onSessionChange();
     showRestoreNotes(results);
     void drainPendingExternalFiles();
+    wakeDeferred();
     return false;
   }
   // 立即放行启动：用户可马上阅读编辑；会话保存器保持暂停直到后台恢复结束，避免残缺标签覆盖原会话
@@ -4405,6 +5926,7 @@ async function startStartupWithFiles(startupFiles: string[]): Promise<boolean> {
   startBackgroundRestore(previous, results, externalOpened, outcomes);
   // 放行时循环排空启动弹窗/等帧期间积压的外部打开事件，切 bootReady 前后到达的都不会丢单
   void drainPendingExternalFiles();
+  wakeDeferred();
   return true;
 }
 
@@ -4462,6 +5984,7 @@ async function restoreStartup(startupFiles: string[]): Promise<boolean> {
   if (settingRevision || shouldSaveAfterRestore(results, !!external)) onSessionChange();
   // 放行时把激活等待期间到达的外部打开事件接着消费掉
   void drainPendingExternalFiles();
+  wakeDeferred();
   return false;
 }
 
@@ -4473,7 +5996,7 @@ async function recoverDrafts(): Promise<void> {
     await recoverDraftsInner();
   } finally {
     restoringDrafts = false;
-    wakePendingExternalFiles();
+    wakeDeferred();
   }
 }
 
@@ -4534,6 +6057,8 @@ async function recoverDraftsInner(): Promise<void> {
     tab.dirty = true;
     if (tab === getActiveTab()) { forgetTree(tab); clearView(); showActiveTab(tab, 0); }
     last = tab;
+    // 只读期间保留后端原有的草稿副本，恢复编辑时再沿用原 ID 保存。
+    if (tab.reviewLocked ?? (tab.path && createReviewStore().load(tab.path).readOnly)) continue;
     // 沿用原 ID，后端会在本实例写入成功后再清理旧副本。
     queueDraft(tab, id => bridge.draftSave(id, tab.path, draft.content, tab.diskFingerprint));
     await tab.draftQueue;
@@ -4542,6 +6067,63 @@ async function recoverDraftsInner(): Promise<void> {
     await activateTabInteractive(last.id);
     if (getActiveTab() === last) preferOutlineForSingleFile({ fromRestore: true });
     renderTabBar();
+  }
+}
+
+/** 真实设置已应用后、进入恢复流程前，把首帧缓存猜错的左栏显隐、宽度与沉浸标记校准为真实状态 */
+function calibrateBootClasses(): void {
+  const root = document.documentElement;
+  const sidebarHidden = $('sidebar').classList.contains('hidden');
+  root.classList.toggle('boot-sidebar-hidden', sidebarHidden);
+  if (sidebarHidden) root.style.removeProperty('--boot-sidebar-width');
+  else root.style.setProperty('--boot-sidebar-width', `${sidebarWidth}px`);
+  if (settings.launchImmersive === true) {
+    // 启动沉浸优先于右停靠占位
+    root.classList.add('boot-immersive');
+    root.classList.remove('boot-outline-right');
+  } else {
+    root.classList.remove('boot-immersive');
+  }
+}
+
+/** 启动异常兜底：撤掉首帧标记与右栏临时样式，把列表归还左栏并暂停右侧自动停靠，避免后续尺寸回调挤出空右栏 */
+function recoverOutlineAfterBootFailure(): void {
+  clearBootClasses();
+  // 先暂停停靠布局：启动没完成时任何尺寸变化都不再把空的 208px 右栏放出来
+  dockLayoutReady = false;
+  bootFailureFallback = true;
+  try {
+    const dock = $('outline-dock');
+    if (dock) {
+      dock.classList.add('hidden');
+      dock.style.visibility = '';
+      setDockInert(true);
+    }
+    const ul = $('outline-list');
+    const pane = $('pane-outline');
+    if (ul && pane && ul.parentElement !== pane) {
+      const top = ul.scrollTop;
+      pane.appendChild(ul);
+      ul.scrollTop = top;
+    }
+    $('workspace')?.style.setProperty('--outline-reserve', '0px');
+    outlineFitsRight = false;
+    outlineRightVisible = false;
+    outlineVisibleApplied = false;
+    requestedSidebarPane = 'files';
+    currentSidebarPane = 'files';
+    document.querySelectorAll<HTMLButtonElement>('.stab').forEach((btn) => {
+      const files = btn.dataset.pane === 'files';
+      btn.classList.remove('hidden');
+      btn.classList.toggle('active', files);
+      btn.setAttribute('aria-selected', String(files));
+      btn.tabIndex = files ? 0 : -1;
+    });
+    $('pane-files')?.classList.remove('hidden');
+    $('pane-outline')?.classList.add('hidden');
+    $('pane-search')?.classList.add('hidden');
+  } catch {
+    // 启动异常兜底中忽略二次异常
   }
 }
 
@@ -4561,7 +6143,7 @@ async function bootstrap(): Promise<void> {
     }
     // 启动尚未放行时积压在统一队列里，由放行循环排空；运行期由串行队列按到达顺序逐条打开
     pendingExternalFiles.push(...paths);
-    if (bootReady) wakePendingExternalFiles();
+    if (bootReady) wakeDeferred();
   });
   await bridge.onMenuAction(runMenuAction);
   applyPlatformClasses();
@@ -4575,12 +6157,14 @@ async function bootstrap(): Promise<void> {
     openSettingsTab: () => void openSettingsDialog('ai'),
     showToast,
   });
-  // 弹窗关闭（close 不冒泡，用捕获阶段）后接力被暂缓的外部打开队列
-  document.addEventListener('close', () => wakePendingExternalFiles(), true);
-  // 窗口重新获得焦点：兜底补取可能丢失提醒的 Windows 待打开文件，同时接力被暂缓的队列
+  // 弹窗关闭（close 不冒泡，用捕获阶段）后接力被暂缓的外部打开队列与外部同步动作
+  document.addEventListener('close', () => wakeDeferred(), true);
+  // 窗口重新获得焦点：兜底补取可能丢失提醒的 Windows 待打开文件，补订仍有引用的文件监听，同时接力被暂缓的队列与回到前台核对
   window.addEventListener('focus', () => {
     if (isWindowsDesktop()) void takeWindowsOpenFiles();
-    wakePendingExternalFiles();
+    if (isSyncDesktop()) refreshReferencedWatches();
+    wakeDeferred();
+    scheduleWindowRecheck();
   });
 
   // macOS 上用系统习惯的 ⌘K 展示命令面板快捷键
@@ -4596,9 +6180,18 @@ async function bootstrap(): Promise<void> {
 
   settings = await bridge.settingsGet();
   applyLineBreakDisplay();
-  if (wasSettingsLoadFailed()) {
+  const settingsLoadFailed = wasSettingsLoadFailed();
+  if (settingsLoadFailed) {
     settings.autoSave = false;
     showToast('设置读取失败，本次已暂停自动保存');
+  }
+  // 读取后立即规范停靠方向；损坏配置按左侧启动，已确认值只在真实读取成功后初始化
+  settings.outlineDock = normalizeOutlineDock(settings.outlineDock);
+  if (!settingsLoadFailed) {
+    confirmedOutlineDock = settings.outlineDock;
+    confirmedSidebarWidth = clampSidebarPreference(
+      typeof settings.sidebarWidth === 'number' ? settings.sidebarWidth : DEFAULT_SIDEBAR_WIDTH
+    );
   }
   applyShowReadingTime(settings.showReadingTime !== false);
   setImmersiveWing(settings.immersiveWing === 'desk' ? 'desk' : 'mist', false);
@@ -4638,19 +6231,76 @@ async function bootstrap(): Promise<void> {
     { persist: false, fullWidth: settings.editorFullWidth === true }
   );
 
-  await bridge.onExternalFileChanged((ev) => void handleExternalFileChange(ev));
+  // 进入恢复流程前，在同一轮把首帧缓存猜错的左栏隐藏类、宽度和沉浸标记校准为真实设置
+  calibrateBootClasses();
+  if (settings.launchImmersive !== true) {
+    // 普通启动：先撤掉防闪标记并启用停靠布局，同步一次容器；尚无活动文档时右栏只留宽度、内容暂不可见
+    clearBootClasses();
+    dockLayoutReady = true;
+    syncOutlineDock();
+  }
+  // 文件事件：桌面端先走指纹核实再决定是否处理，非桌面直接沿用旧三字段事件入口。
+  // 单文件订阅失败仍让启动失败（保持原有语义）；目录订阅失败单独吸收，不影响启动。
+  let stopFileEvents = () => {};
+  let stopDirEvents = () => {};
+  let lateDirUnlisten: (() => void) | null = null;
+  // 真正销毁页面时才释放订阅并清一次性定时器；可取消的关窗请求里绝不拆监听
+  const disposeSyncSubscriptions = () => {
+    if (syncSubscriptionsDisposed) return;
+    syncSubscriptionsDisposed = true;
+    cancelWindowRecheck();
+    disposeFileTree();
+    imageUploadCtrl?.dispose();
+    setActiveImageUploadController(null);
+    stopFileEvents();
+    stopDirEvents();
+  };
+  // 销毁清理监听必须早于首个订阅等待：等待期间页面销毁时，迟到的取消函数要立刻执行并中止后续初始化
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) disposeSyncSubscriptions();
+  });
+  if (syncSubscriptionsDisposed) return;
+  const dirSubscription = bridge.onWorkspaceDirsChanged((ev) => {
+    if (syncSubscriptionsDisposed) return;
+    const root = getWorkspaceDir();
+    if (!root || !ev || typeof ev.root !== 'string' || !isSamePath(ev.root, root)) return;
+    const dirs = Array.isArray(ev.dirs) ? ev.dirs.filter((p): p is string => typeof p === 'string') : [];
+    if (!dirs.length) return;
+    requestSilentTreeRefresh(dirs);
+  });
+  void dirSubscription.then(fn => {
+    if (syncSubscriptionsDisposed) {
+      try { fn(); } catch { /* 已销毁 */ }
+    } else {
+      lateDirUnlisten = fn;
+      stopDirEvents = () => {
+        try { lateDirUnlisten?.(); } catch { /* 已释放 */ }
+        lateDirUnlisten = null;
+      };
+    }
+  }).catch(() => { /* 新增目录订阅失败单独吸收，不影响启动 */ });
+  const fileUnlisten = await bridge.onExternalFileChanged((ev) => void onDesktopFileEvent(ev));
+  if (syncSubscriptionsDisposed) {
+    try { fileUnlisten(); } catch { /* 已销毁 */ }
+    return;
+  }
+  stopFileEvents = () => { try { fileUnlisten(); } catch { /* 已释放 */ } };
   const backgroundRestores = await restoreStartup(startupFiles);
-  // 真实状态已应用：先刷新首帧防闪缓存并撤下启动标记，再做布局同步，避免防闪样式与沉浸布局叠加造成首帧跳动。
+  // 真实状态已应用：先刷新首帧防闪缓存并撤下启动标记，再在同一轮完成停靠布局，避免防闪样式与沉浸布局叠加造成首帧跳动。
   syncBootCache();
   clearBootClasses();
-  // 启动默认沉浸：复用现有沉浸切换，顶栏按钮、沉浸两翼与 F11 退出都会保持同步；启动时跳过位移动画，正文首帧不横移。
+  // 启动默认沉浸：先启用停靠布局，再复用现有沉浸切换；启动时跳过位移动画，正文首帧不横移，期间不露右栏
   if (settings.launchImmersive === true && !immersiveMode) {
+    dockLayoutReady = true;
     try {
       toggleImmersive(false);
     } catch (err) {
       console.error('启动进入沉浸模式失败：', err);
     }
   }
+  // 即使进入沉浸失败也启用普通停靠布局
+  dockLayoutReady = true;
+  syncOutlineDock();
   refreshLayout();
   // 带外部文件冷启动时，草稿恢复由后台历史标签恢复结束后接手，避免同一篇文档被重复打开
   if (!backgroundRestores) await recoverDrafts().catch(err => showToast(`处理未保存草稿失败：${err}`));
@@ -4659,6 +6309,8 @@ async function bootstrap(): Promise<void> {
     void initNativeFileDrop({
       openFileByPath,
       openWorkspaceDir: dir => openWorkspaceFolder(dir, { persist: false }),
+      insertDroppedImages,
+      getImageTarget: () => loadEpoch,
       showToast,
     }).then(destroy => {
       // 用户取消关闭时仍需保留拖放功能。
@@ -4683,6 +6335,7 @@ async function bootstrap(): Promise<void> {
   // 暴露便捷调试句柄用于性能测速与自动化回归验证
   (window as unknown as Record<string, unknown>).__blueV1 = {
     editor: blueEd,
+    imageUpload: imageUploadCtrl,
     openFileByPath,
     handleOpenLink,
     setWorkspaceDir,
@@ -4710,11 +6363,13 @@ async function bootstrap(): Promise<void> {
       return { ms: Math.round((performance.now() - t0) * 10) / 10, bytes: out.length };
     },
   };
+  // 启动全部就绪：补跑启动期间挂起的窗口核对与外部同步动作
+  wakeDeferred();
 }
 
 void bootstrap().catch((err) => {
-  // 启动异常兜底：撤下首帧防闪标记，避免顶栏、底栏或侧边栏被永久隐藏。
-  clearBootClasses();
+  // 启动异常兜底：撤下首帧防闪标记，避免顶栏、底栏或侧边栏被永久隐藏，并恢复左栏大纲与正常页签。
+  recoverOutlineAfterBootFailure();
   console.error('启动失败：', err);
   // 启动失败也不能把启动标记永久卡在 false，否则菜单动作、快捷键与正常关窗会被一直拦住。
   bootReady = true;

@@ -39,6 +39,27 @@ export interface ExternalFileChangeEvent {
   timestamp: number;
 }
 
+/** sync_watched_dirs 的返回：本次实际生效与暂时失败的目录显示路径 */
+export interface WatchDirsResp {
+  watched: string[];
+  failed: string[];
+}
+
+/** workspace-dirs-changed 事件的载荷：当前有效订阅的根与目录，timestamp 只供记录 */
+export interface WorkspaceDirsChangedEvent {
+  root: string;
+  dirs: string[];
+  timestamp: number;
+}
+
+/** stat_file_fingerprint 的返回：四个键始终存在，tooLarge 时不读取正文 */
+export interface FileFingerprintResp {
+  exists: boolean;
+  fingerprint: string | null;
+  diskBytes: number;
+  tooLarge: boolean;
+}
+
 export interface DirEntryItem {
   name: string;
   path: string;
@@ -81,10 +102,82 @@ export interface CustomThemeMeta {
   size: number;
 }
 
+/** save_asset_for_upload 的返回：本地相对路径、实际类型、字节数与内容指纹；可选的本次上传凭据 */
+export interface SavedAssetForUpload {
+  relPath: string;
+  mime: string;
+  size: number;
+  sha1: string;
+  uploadTicket: string | null;
+  skipReason: string | null;
+}
+
+/** upload_image_ticket 的返回：ok 为 true 时带图床外链；uncertain 表示请求已发出但结果无法确认 */
+export interface ImageUploadResult {
+  ok: boolean;
+  url?: string | null;
+  code?: string | null;
+  message?: string | null;
+  uncertain?: boolean | null;
+}
+
+export type ImageUploadProbeCode = 'alive' | 'invalid_port' | 'connection_refused' | 'timeout' | 'incompatible' | 'network_error';
+
+/** test_image_upload_connection 的返回：只探测本机心跳，不验证图床账号 */
+export interface ImageUploadProbeResult {
+  ok: boolean;
+  code: ImageUploadProbeCode;
+  message: string;
+}
+
+/** read_verified_local_asset 的返回：校验本地副本指纹与大小一致时给出可复用的字节 */
+export interface VerifiedLocalAsset {
+  matched: boolean;
+  mime?: string | null;
+  base64?: string | null;
+  reason?: string | null;
+}
+
+export const IMAGE_UPLOAD_DEFAULT_PORT = 36677;
+export const IMAGE_UPLOAD_MIN_PORT = 1024;
+export const IMAGE_UPLOAD_MAX_PORT = 65535;
+
+/** 本机图床端口必须是 1024～65535 的整数 */
+export function isValidImageUploadPort(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value)
+    && value >= IMAGE_UPLOAD_MIN_PORT && value <= IMAGE_UPLOAD_MAX_PORT;
+}
+
+/** 读取设置或回显界面时把缺失、类型错误或越界的端口归一为默认 36677 */
+export function normalizeImageUploadPort(value: unknown): number {
+  return isValidImageUploadPort(value) ? value : IMAGE_UPLOAD_DEFAULT_PORT;
+}
+
+/**
+ * 核对已保存设置里的端口字段：字段缺省（undefined）时允许沿用默认端口 36677；
+ * 字段存在但不是 1024～65535 的整数（含浮点、字符串、null、越界）时返回 null，表示配置无效。
+ */
+export function resolveStoredImageUploadPort(value: unknown): number | null {
+  if (value === undefined) return IMAGE_UPLOAD_DEFAULT_PORT;
+  return isValidImageUploadPort(value) ? value : null;
+}
+
+/** 校验用户在设置中心输入的端口文本，不合法返回 null */
+export function parseImageUploadPortInput(raw: unknown): number | null {
+  const text = String(raw ?? '').trim();
+  if (!/^\d{4,5}$/.test(text)) return null;
+  const port = Number(text);
+  return isValidImageUploadPort(port) ? port : null;
+}
+
 export interface AppSettings {
   autoSave?: boolean;
   assetDirMode?: 'per-doc' | 'shared';
   assetDirName?: string;
+  /** 是否自动把新插入的图片上传到本机 PicGo / PicList 图床，默认 false */
+  imageUploadEnabled?: boolean;
+  /** 本机 PicGo / PicList 服务端口，默认 36677，范围 1024～65535 */
+  imageUploadPort?: number;
   showReadingTime?: boolean;
   softLineBreaks?: boolean;
   skin?: SkinId;
@@ -113,6 +206,8 @@ export interface AppSettings {
   /** 左侧目录 / 大纲栏宽度（px，默认 248，范围 180 ~ 520） */
   sidebarWidth?: number;
   sidebarPane?: 'files' | 'outline' | 'search';
+  /** 大纲停靠位置：left 留在左侧栏（默认），right 停靠到正文右侧；缺字段按左侧处理 */
+  outlineDock?: 'left' | 'right';
   /** 正文版心宽度（px，默认 780，范围 560 ~ 1600） */
   editorWidth?: number;
   editorMaxWidth?: number;
@@ -366,6 +461,43 @@ export const bridge = {
     return listen<ExternalFileChangeEvent>('file-external-changed', (ev) => cb(ev.payload));
   },
 
+  /** 桌面端把完整的目录监听目标交给后端（只增删差集）；浏览器模式不调用 IPC，直接返回空集合 */
+  async syncWatchedDirs(root: string | null, dirs: string[]): Promise<WatchDirsResp> {
+    if (!isTauri()) return { watched: [], failed: [] };
+    const resp = await invoke<WatchDirsResp>('sync_watched_dirs', { root, dirs });
+    const watched = Array.isArray(resp?.watched) ? resp.watched.filter((p): p is string => typeof p === 'string') : [];
+    const failed = Array.isArray(resp?.failed) ? resp.failed.filter((p): p is string => typeof p === 'string') : [];
+    return { watched, failed };
+  },
+
+  /** 订阅目录结构变化事件；后端每批发一次，收件方仍需核对当前工作区和可见路径 */
+  async onWorkspaceDirsChanged(
+    cb: (ev: WorkspaceDirsChangedEvent) => void
+  ): Promise<() => void> {
+    if (!isTauri()) return () => {};
+    return listen<WorkspaceDirsChangedEvent>('workspace-dirs-changed', (ev) => cb(ev.payload));
+  },
+
+  /**
+   * 只读核对磁盘文件的存在性、原始字节指纹和大小，不读取正文、不碰草稿和历史。
+   * 浏览器模式没有本机磁盘能力，返回 null；null、字段缺失或异常绝不能被当作删除。
+   */
+  async statFileFingerprint(path: string): Promise<FileFingerprintResp | null> {
+    if (!isTauri()) return null;
+    const resp = await invoke<FileFingerprintResp>('stat_file_fingerprint', { path });
+    if (!resp || typeof resp !== 'object') return null;
+    const { exists, fingerprint, diskBytes, tooLarge } = resp;
+    if (typeof exists !== 'boolean' || typeof tooLarge !== 'boolean' || typeof diskBytes !== 'number') return null;
+    if (!Number.isFinite(diskBytes) || diskBytes < 0) return null;
+    if (fingerprint !== null && typeof fingerprint !== 'string') return null;
+    if (fingerprint !== null && !/^[0-9a-f]{40}$/.test(fingerprint)) return null;
+    // 文件缺失：绝不能带指纹或超限标记；文件存在：超限时不给指纹，未超限时指纹必填；两者不可同时成立
+    if (!exists && (fingerprint !== null || tooLarge)) return null;
+    if (exists && tooLarge && fingerprint !== null) return null;
+    if (exists && !tooLarge && typeof fingerprint !== 'string') return null;
+    return { exists, fingerprint, diskBytes, tooLarge };
+  },
+
   async writeBinaryFile(path: string, bytes: Uint8Array): Promise<void> {
     if (!isTauri()) {
       const blob = new Blob([bytes as unknown as BlobPart]);
@@ -413,6 +545,68 @@ export const bridge = {
 
   async readImageBase64(path: string): Promise<{ mime: string; base64: string }> {
     return invoke<{ mime: string; base64: string }>('read_image_base64', { path });
+  },
+
+  /** 保存图片并返回本地元数据；requestTicket 为 true 时后端会为这次写入的字节签发一次性上传凭据 */
+  async saveAssetForUpload(
+    docPath: string,
+    fileName: string,
+    bytes: Uint8Array,
+    opts: Pick<AppSettings, 'assetDirMode' | 'assetDirName'> & { requestTicket?: boolean } = {},
+  ): Promise<SavedAssetForUpload> {
+    if (!isTauri()) throw new Error('当前环境不支持保存本地图片');
+    const { assetDirMode = 'per-doc', assetDirName = 'assets', requestTicket = false } = opts;
+    return invoke<SavedAssetForUpload>('save_asset_for_upload', {
+      docPath, fileName, bytes: Array.from(bytes), assetDirMode, assetDirName, requestTicket,
+    });
+  },
+
+  /** 使用一次性凭据把刚保存的图片交给本机图床；只接受 1024～65535 的端口 */
+  async uploadImageTicket(ticket: string, expectedPort?: number): Promise<ImageUploadResult> {
+    if (typeof ticket !== 'string' || !ticket) return { ok: false, code: 'invalid_ticket', message: '上传凭据无效' };
+    if (expectedPort !== undefined && !isValidImageUploadPort(expectedPort)) {
+      return { ok: false, code: 'invalid_port', message: '端口需为 1024 到 65535 之间的整数' };
+    }
+    if (!isTauri()) return { ok: false, code: 'unsupported', message: '当前环境不支持本机图床上传' };
+    return invoke<ImageUploadResult>('upload_image_ticket', {
+      ticket, ...(expectedPort !== undefined ? { expectedPort } : {}),
+    });
+  },
+
+  /** 通知后端丢弃尚未使用的一次性上传凭据（关闭开关、改端口、删图或取消排队时调用） */
+  async discardImageUploadTickets(tickets: string[]): Promise<void> {
+    if (!isTauri()) return;
+    const list = Array.isArray(tickets) ? tickets.filter(t => typeof t === 'string' && t) : [];
+    if (!list.length) return;
+    await invoke('discard_image_upload_ticket', { tickets: list });
+  },
+
+  /** 只向本机心跳接口发起测试，绝不触发上传；浏览器环境直接返回不可用 */
+  async testImageUploadConnection(port: number): Promise<ImageUploadProbeResult> {
+    if (!isValidImageUploadPort(port)) return { ok: false, code: 'invalid_port', message: '端口需为 1024 到 65535 之间的整数' };
+    if (!isTauri()) return { ok: false, code: 'network_error', message: '浏览器预览无法连接本机图床，请在桌面应用中使用' };
+    try {
+      const res = await invoke<ImageUploadProbeResult>('test_image_upload_connection', { port });
+      if (!res || typeof res !== 'object' || typeof res.ok !== 'boolean' || typeof res.code !== 'string') {
+        return { ok: false, code: 'incompatible', message: '返回结果格式异常' };
+      }
+      return { ok: res.ok, code: res.code as ImageUploadProbeCode, message: typeof res.message === 'string' ? res.message : '' };
+    } catch (e) {
+      return { ok: false, code: 'network_error', message: e instanceof Error ? e.message : String(e) };
+    }
+  },
+
+  /** 按本次上传记录校验本地副本的内容指纹后读取一次字节，供 Word / 长图当次导出复用 */
+  async readVerifiedLocalAsset(params: {
+    docPath: string; relPath: string; expectedSha1: string; expectedSize: number;
+    assetDirMode?: string; assetDirName?: string;
+  }): Promise<VerifiedLocalAsset> {
+    if (!isTauri()) return { matched: false, reason: 'unsupported' };
+    const res = await invoke<VerifiedLocalAsset>('read_verified_local_asset', params);
+    if (!res || typeof res !== 'object' || typeof res.matched !== 'boolean') {
+      return { matched: false, reason: 'invalid_response' };
+    }
+    return res;
   },
 
   async historyList(docPath: string): Promise<HistorySnapMeta[]> {

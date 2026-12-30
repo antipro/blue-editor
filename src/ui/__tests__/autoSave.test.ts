@@ -27,7 +27,11 @@ afterEach(() => {
 });
 
 async function boot(settings: AppSettings = {}, drafts: DraftSummary[] = [], encoding = 'utf8', content = disk.content,
-  options: { records?: DraftRecord[]; hadErrors?: boolean; draftChoice?: 'primary' | 'secondary' | 'cancel' } = {}) {
+  options: {
+    records?: DraftRecord[]; hadErrors?: boolean; draftChoice?: 'primary' | 'secondary' | 'cancel'; desktop?: boolean; windows?: boolean;
+    lateSubscribe?: { file: Promise<() => void>; dir: Promise<() => void>; onFile: () => void; onDir: () => void };
+    skipReady?: boolean;
+  } = {}) {
   const { bridge } = await import('../../services/bridge');
   const html = new DOMParser().parseFromString(readFileSync('index.html', 'utf8'), 'text/html');
   document.body.replaceChildren(...html.body.childNodes);
@@ -35,7 +39,7 @@ async function boot(settings: AppSettings = {}, drafts: DraftSummary[] = [], enc
     dlg.showModal = () => { dlg.open = true; };
     dlg.close = () => { dlg.open = false; window.setTimeout(() => dlg.dispatchEvent(new Event('close')), 1); };
   });
-  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {} }));
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('requestAnimationFrame', () => 0);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
@@ -59,12 +63,39 @@ async function boot(settings: AppSettings = {}, drafts: DraftSummary[] = [], enc
   const close = vi.spyOn(bridge, 'onWindowCloseRequested').mockResolvedValue(() => {});
   const watcher = vi.spyOn(bridge, 'onExternalFileChanged').mockResolvedValue(() => {});
   const snap = vi.spyOn(bridge, 'historySnap').mockResolvedValue('saved');
+  let stat: ReturnType<typeof vi.spyOn> | null = null;
+  let syncDirs: ReturnType<typeof vi.spyOn> | null = null;
+  let dirsChanged: ((ev: { root: string; dirs: string[]; timestamp: number }) => void) | null = null;
+  if (options.desktop) {
+    // 用可被 spy 的 bridge.isTauri 模拟桌面能力，rest 模块级 isTauri 仍为 false，避免真实 IPC
+    vi.spyOn(bridge, 'isTauri').mockReturnValue(true);
+    if (options.windows) vi.spyOn(bridge, 'isWindows').mockReturnValue(true);
+    stat = vi.spyOn(bridge, 'statFileFingerprint').mockResolvedValue({ exists: true, fingerprint: disk.fingerprint!, diskBytes: 100, tooLarge: false });
+    syncDirs = vi.spyOn(bridge, 'syncWatchedDirs').mockResolvedValue({ watched: [], failed: [] });
+    vi.spyOn(bridge, 'onWorkspaceDirsChanged').mockImplementation(async cb => { dirsChanged = cb; return () => {}; });
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    cleanup.push(() => {
+      delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+      delete (document as unknown as { hidden?: unknown }).hidden;
+    });
+  }
+  if (options.lateSubscribe) {
+    const late = options.lateSubscribe;
+    watcher.mockImplementation(() => { late.onFile(); return late.file; });
+    vi.spyOn(bridge, 'onWorkspaceDirsChanged').mockImplementation(() => { late.onDir(); return late.dir; });
+  }
   const preventDefault = vi.fn();
   const exit = () => close.mock.calls[0][0]({ preventDefault });
   const external = (kind: 'modified' | 'removed' = 'modified') => watcher.mock.calls[0][0]({ path, kind, timestamp: 1 });
   const win = window as unknown as { __blueV1?: { editor: ReturnType<typeof createBlueEditor>; getMarkdown(): string } };
   delete win.__blueV1;
+  const triggerDirsChanged = (root: string, dirs: string[]) => dirsChanged?.({ root, dirs, timestamp: 1 });
   await import('../../main');
+  if (options.skipReady) {
+    return { app: undefined as never, bridge, write, read, draft, draftRead, clear, snap, destroy, exit, preventDefault, external, stat, syncDirs, triggerDirsChanged, watcher };
+  }
   if (drafts.length) {
     await vi.waitFor(() => expect(el('confirm-title').textContent).toContain('份'));
     click(`confirm-btn-${options.draftChoice ?? 'primary'}`);
@@ -74,7 +105,7 @@ async function boot(settings: AppSettings = {}, drafts: DraftSummary[] = [], enc
   app.editor.editor.view.setProps({ handleScrollToSelection: () => true });
   cleanup.push(() => app.editor.destroy());
   vi.useFakeTimers();
-  return { app, bridge, write, read, draft, draftRead, clear, snap, destroy, exit, preventDefault, external };
+  return { app, bridge, write, read, draft, draftRead, clear, snap, destroy, exit, preventDefault, external, stat, syncDirs, triggerDirsChanged, watcher };
 }
 
 it.each(['保存', '切页', '退出'])('OCR192 H1 迟到保存后删除再%s仍使用当前正文', async action => {
@@ -1083,4 +1114,985 @@ it.each(['未输入', '已输入'])('R2HTML 外部解析失败后，%s的原表�
   click('confirm-btn-cancel'); await tick(10);
   await closing;
   expect(destroy).not.toHaveBeenCalled();
+});
+
+// ---------- v1.12.0 外部文件自动刷新与防丢稿（桌面指纹流程） ----------
+
+it('桌面：watcher 通知同指纹时零读盘零重绘，不弹横幅也不弹对比', async () => {
+  const { read, snap, stat, external, app } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true });
+  await tick();
+  const readCalls = read.mock.calls.length;
+  read.mockClear();
+  snap.mockClear();
+  stat!.mockClear();
+  stat!.mockResolvedValue({ exists: true, fingerprint: 'a', diskBytes: 100, tooLarge: false });
+  external();
+  await tick(50);
+  expect(stat).toHaveBeenCalledWith(path);
+  expect(read).not.toHaveBeenCalled();
+  expect(snap).not.toHaveBeenCalled();
+  expect(readCalls).toBeGreaterThan(0);
+  expect(el('external-change-banner').classList.contains('hidden')).toBe(true);
+  expect((document.getElementById('conflict-dialog') as HTMLDialogElement).open).toBe(false);
+  expect(app.getMarkdown()).toBe('原稿\n');
+});
+
+it('桌面：干净文档外部修改自动备份并静默更新，不弹普通刷新提示也不闪横幅', async () => {
+  const { read, snap, stat, external, app, bridge } = await boot({ autoSave: false }, [], 'utf8', '旧正文\n', { desktop: true });
+  const newFile = { ...disk, content: '磁盘新正文\n', fingerprint: 'b', diskBytes: 20 };
+  stat!.mockResolvedValue({ exists: true, fingerprint: 'b', diskBytes: 20, tooLarge: false });
+  read.mockResolvedValue(newFile);
+  external();
+  await tick(50);
+  expect(snap).toHaveBeenCalledWith(path, '旧正文\n', 'backup');
+  expect(snap.mock.calls.filter(c => c[2] === 'backup')).toHaveLength(1);
+  expect(app.getMarkdown()).toBe('磁盘新正文\n');
+  expect(el('external-change-banner').classList.contains('hidden')).toBe(true);
+  expect(el('toast').textContent).not.toContain('已在外部更新');
+  expect(await bridge.readTextFile).toBeDefined();
+  expect(app.getMarkdown()).toBe('磁盘新正文\n');
+});
+
+const keepConflict = () => document.querySelector<HTMLButtonElement>('#conflict-dialog .modal-foot .secondary-btn')!;
+
+it('桌面：当前脏稿自动弹出对比框，保留后同版不再弹，新版本才再弹，稿子与草稿都保留', async () => {
+  const { read, stat, external, draft, app, write } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('本地新稿');
+  const bFile = { ...disk, content: '磁盘 B\n', fingerprint: 'b', diskBytes: 12 };
+  stat!.mockResolvedValue({ exists: true, fingerprint: 'b', diskBytes: 12, tooLarge: false });
+  read.mockResolvedValue(bFile);
+  external();
+  await tick(50);
+  const dlg = (document.getElementById('conflict-dialog') as HTMLDialogElement);
+  expect(dlg.open).toBe(true);
+  expect(el('conflict-diff').textContent).toContain('磁盘 B');
+  expect(field('source-editor').value).toBe('本地新稿');
+  expect(el('external-change-banner').classList.contains('hidden')).toBe(false);
+  expect(el('external-change-banner').dataset.kind).toBe('modified');
+  // 安全按钮文案与自动聚焦保持在原对比框上
+  expect(keepConflict().textContent).toBe('保留当前修改');
+  expect(keepConflict().hasAttribute('autofocus')).toBe(true);
+  expect(el('conflict-btn-load').textContent).toBe('加载磁盘版本');
+  // 点「保留当前修改」：只关框，横幅和保护继续有效
+  keepConflict().click();
+  await tick(5);
+  expect(dlg.open).toBe(false);
+  expect(field('source-editor').value).toBe('本地新稿');
+  expect(el('external-change-banner').classList.contains('hidden')).toBe(false);
+  // 自动保存被暂停，停笔两秒也不写盘
+  edit('继续写');
+  await tick(2500);
+  expect(write).not.toHaveBeenCalled();
+  // 同一外部版本重复通知：不再自动弹
+  read.mockClear();
+  external();
+  await tick(50);
+  expect(dlg.open).toBe(false);
+  // 磁盘出现 C：自动再弹一次
+  stat!.mockResolvedValue({ exists: true, fingerprint: 'c', diskBytes: 12, tooLarge: false });
+  read.mockResolvedValue({ ...disk, content: '磁盘 C\n', fingerprint: 'c', diskBytes: 12 });
+  external();
+  await tick(50);
+  expect(dlg.open).toBe(true);
+  expect(el('conflict-diff').textContent).toContain('磁盘 C');
+  expect(field('source-editor').value).toBe('继续写');
+  expect(draft).toHaveBeenCalled();
+  expect(app.getMarkdown()).toBe('继续写');
+  // 无冲突对照：保留 C 后关闭对比框并明确加载磁盘版本，之后继续输入能正常自动写盘
+  keepConflict().click();
+  await tick(5);
+  click('ext-btn-primary');
+  await tick(50);
+  expect(field('source-editor').value).toBe('磁盘 C\n');
+  edit('恢复自动保存');
+  await tick(2100);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0][3]?.saveMode).toBe('auto');
+});
+
+it('桌面：保存途中到达真实新冲突，迟到的写入成功不能抹掉横幅，不自动加载，忽略后仍不自动写', async () => {
+  const { write, snap, stat, external, read } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('已写入');
+  let finishWrite!: () => void;
+  write.mockImplementationOnce(() => new Promise(resolve => {
+    finishWrite = () => resolve({ fingerprint: 'b', snapshotStatus: 'throttled' });
+  }));
+  save();
+  await tick();
+  expect(write).toHaveBeenCalledTimes(1);
+  external();
+  await tick(10);
+  stat!.mockResolvedValue({ exists: true, fingerprint: 'foreign', diskBytes: 20, tooLarge: false });
+  read.mockClear();
+  finishWrite();
+  await tick(50);
+  // 写入成功，但新到的外部版本仍然保留横幅，正文保留，不自动拉取
+  expect(el('external-change-banner').classList.contains('hidden')).toBe(false);
+  expect(el('external-change-banner').dataset.kind).toBe('modified');
+  expect(read).not.toHaveBeenCalled();
+  expect(field('source-editor').value).toBe('已写入');
+  // 忽略横幅后仍不自动写回
+  click('ext-btn-ignore');
+  edit('即将放弃');
+  await tick(3000);
+  expect(write).toHaveBeenCalledTimes(1);
+  // 关闭标签：确认对话框选不保存，只把上次成功写入的正文补存时光机
+  document.querySelector<HTMLButtonElement>('.tab-close')!.click();
+  await tick();
+  click('confirm-btn-secondary');
+  await tick(50);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(snap.mock.calls.filter(c => c[2] === 'doc')).toEqual([[path, '已写入', 'doc']]);
+});
+
+it('桌面：自身保存回声（同指纹通知）不会永久挡住后续自动保存', async () => {
+  const { write, stat, external, snap } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('第一次');
+  let finishWrite!: () => void;
+  write.mockImplementationOnce(() => new Promise(resolve => {
+    finishWrite = () => resolve({ fingerprint: 'b', snapshotStatus: 'saved' });
+  }));
+  await tick(2000);
+  expect(write).toHaveBeenCalledTimes(1);
+  // 写入途中到达的只是本次保存产生的同指纹回声
+  external();
+  await tick(10);
+  stat!.mockResolvedValue({ exists: true, fingerprint: 'b', diskBytes: 12, tooLarge: false });
+  finishWrite();
+  await tick(50);
+  expect(el('external-change-banner').classList.contains('hidden')).toBe(true);
+  // 确认无变化后，下一次修改仍能正常自动保存
+  edit('第二次');
+  await tick(2000);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(snap.mock.calls.some(c => c[1] === '第二次')).toBe(false);
+});
+
+it('桌面：保存失败不解除已有的外部修改保护', async () => {
+  const { write, read, stat, external } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('本地稿');
+  stat!.mockResolvedValue({ exists: true, fingerprint: 'b', diskBytes: 12, tooLarge: false });
+  read.mockResolvedValue({ ...disk, content: '磁盘 B\n', fingerprint: 'b', diskBytes: 12 });
+  external();
+  await tick(50);
+  const dlg = (document.getElementById('conflict-dialog') as HTMLDialogElement);
+  expect(dlg.open).toBe(true);
+  keepConflict().click();
+  await tick(5);
+  write.mockRejectedValueOnce('[READONLY] 文件只读');
+  save();
+  await tick();
+  expect(el('confirm-btn-primary').textContent).toBe('覆盖保存');
+  click('confirm-btn-primary');
+  await tick(50);
+  expect(el('toast').textContent).toContain('保存失败');
+  // 保护与横幅仍在，继续输入也不会自动写回
+  expect(el('external-change-banner').classList.contains('hidden')).toBe(false);
+  edit('再写');
+  await tick(3000);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(field('source-editor').value).toBe('再写');
+  // 对照：明确加载磁盘版本解除阻塞后，自动保存恢复，停笔 2 秒正常写盘
+  click('ext-btn-primary');
+  await tick(50);
+  expect(field('source-editor').value).toBe('磁盘 B\n');
+  edit('解除阻塞后的新稿');
+  await tick(2100);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write.mock.calls[1][3]?.saveMode).toBe('auto');
+});
+
+it('桌面：保存返回冲突时在保存队列清空后核实指纹并自动弹出对比', async () => {
+  const { write, read, stat } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('本地稿');
+  write.mockRejectedValueOnce('[CONFLICT] 原文件已变化');
+  read.mockResolvedValue({ ...disk, content: '磁盘 B\n', fingerprint: 'b', diskBytes: 12 });
+  stat!.mockResolvedValue({ exists: true, fingerprint: 'b', diskBytes: 12, tooLarge: false });
+  save();
+  await tick();
+  const dlg = (document.getElementById('conflict-dialog') as HTMLDialogElement);
+  await tick(50);
+  expect(dlg.open).toBe(true);
+  expect(el('conflict-diff').textContent).toContain('磁盘 B');
+  expect(el('external-change-banner').classList.contains('hidden')).toBe(false);
+  expect(field('source-editor').value).toBe('本地稿');
+});
+
+it('桌面：窗口回到前台把同一轮聚焦合并 100ms，两次核对至少间隔 750ms，冷却期提示在末尾补查', async () => {
+  const { stat } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true });
+  await tick();
+  stat!.mockClear();
+  // 同一轮 focus + focus 合并成一次
+  window.dispatchEvent(new Event('focus'));
+  await tick(40);
+  window.dispatchEvent(new Event('focus'));
+  await tick(59);
+  expect(stat).not.toHaveBeenCalled();
+  await tick(1);
+  expect(stat).toHaveBeenCalledTimes(1);
+  expect(stat).toHaveBeenCalledWith(path);
+  // 冷却期内再次聚焦：不立刻启动，在 750ms 末尾补一次
+  await tick(200);
+  window.dispatchEvent(new Event('focus'));
+  await tick(450);
+  expect(stat).toHaveBeenCalledTimes(1);
+  await tick(100);
+  expect(stat).toHaveBeenCalledTimes(2);
+  // 冷却期内的提示仍在冷却结束那一刻补查一次
+  await tick(500);
+  window.dispatchEvent(new Event('focus'));
+  await tick(249);
+  expect(stat).toHaveBeenCalledTimes(2);
+  await tick(1);
+  expect(stat).toHaveBeenCalledTimes(3);
+  // 冷却结束后的新提示按 100ms 合并启动
+  await tick(800);
+  window.dispatchEvent(new Event('focus'));
+  await tick(99);
+  expect(stat).toHaveBeenCalledTimes(3);
+  await tick(1);
+  expect(stat).toHaveBeenCalledTimes(4);
+});
+
+it('桌面：隐藏时取消待查定时并保留标记，重新可见后核对一次；回前台同时独立重读目录树', async () => {
+  const { stat, read } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true });
+  await tick();
+  stat!.mockClear();
+  let hidden = true;
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+  window.dispatchEvent(new Event('focus'));
+  await tick(50);
+  // 隐藏：取消尚未触发的定时，留下待查标记
+  document.dispatchEvent(new Event('visibilitychange'));
+  await tick(2000);
+  expect(stat).not.toHaveBeenCalled();
+  // 回到可见：重新安排并核对活动文档
+  hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await tick(150);
+  expect(stat).toHaveBeenCalledWith(path);
+  expect(read).toBeDefined();
+});
+
+it('桌面：workspace-dirs-changed 核对根一致后静默重读指定目录，根不一致则忽略', async () => {
+  const { bridge, triggerDirsChanged } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true });
+  const app = (window as unknown as { __blueV1: { setWorkspaceDir(dir: string): Promise<void> } }).__blueV1;
+  const files: Record<string, { name: string; path: string }[]> = { '/ws': [{ name: 'a.md', path: '/ws/a.md' }] };
+  const listDir = vi.spyOn(bridge, 'listDir').mockImplementation(async dir => ({
+    path: dir, dirs: [], files: (files[dir] ?? []).map(item => ({ ...item })),
+  }));
+  await app.setWorkspaceDir('/ws');
+  await tick();
+  expect(el('file-tree').textContent).toContain('a.md');
+  listDir.mockClear();
+  // 根不一致：忽略
+  triggerDirsChanged('/other', ['/ws']);
+  await tick(20);
+  expect(listDir).not.toHaveBeenCalled();
+  // 根一致：只静默重读事件给出的目录
+  files['/ws'].push({ name: 'b.md', path: '/ws/b.md' });
+  triggerDirsChanged('/ws', ['/ws']);
+  await tick(20);
+  expect(el('file-tree').textContent).toContain('b.md');
+  expect(listDir.mock.calls.map(c => c[0])).toEqual(['/ws']);
+});
+
+// ---------- v1.12.0 复审修复：真实主入口回归测试 ----------
+
+const conflictDialog = () => el('conflict-dialog') as HTMLDialogElement;
+const bannerHidden = () => el('external-change-banner').classList.contains('hidden');
+const bDisk = (content = '磁盘 B\n', fingerprint = 'b', diskBytes = 12): ReadFileResp => ({
+  ...disk, path, name: 'a.md', content, fingerprint, diskBytes,
+});
+const fpResp = (fingerprint: string, diskBytes = 12) => ({ exists: true, fingerprint, diskBytes, tooLarge: false });
+const goneResp = { exists: false, fingerprint: null, diskBytes: 0, tooLarge: false };
+
+/** 打开一篇有本地改动的源码稿，并收到磁盘 B 的通知弹出对比框 */
+async function bootConflict(opts: { autoSave?: boolean } = {}) {
+  const booted = await boot({ autoSave: opts.autoSave ?? true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('本地新稿');
+  booted.stat!.mockResolvedValue(fpResp('b'));
+  booted.read.mockResolvedValue(bDisk());
+  booted.external();
+  await tick(50);
+  expect(conflictDialog().open).toBe(true);
+  return booted;
+}
+
+it.each(['拒绝', '空结果', '缺字段', '删除', '超限', '新版', '正文缺指纹'])('R2-1 保存冲突后横幅加载遇到%s保留本地稿和原基准', async mode => {
+  const { write, read, stat, clear, draft, snap } = await boot({ autoSave: false }, [], 'utf8', 'A', { desktop: true });
+  click('btn-source');
+  edit('本地稿');
+  write.mockRejectedValueOnce('[CONFLICT] 原文件已变化');
+  stat!.mockRejectedValue('[READ_FAILED] offline');
+  save(); await tick(50);
+  expect(bannerHidden()).toBe(false);
+  stat!.mockClear();
+  clear.mockClear();
+  snap.mockClear();
+  read.mockResolvedValue({ ...bDisk(), fingerprint: mode === '正文缺指纹' ? undefined : 'b' });
+  if (mode === '空结果') stat!.mockResolvedValue(null);
+  if (mode === '缺字段') stat!.mockResolvedValue({ exists: true, tooLarge: false, fingerprint: 'b' });
+  if (mode === '删除') stat!.mockResolvedValue(goneResp);
+  if (mode === '超限') stat!.mockResolvedValue({ ...goneResp, exists: true, tooLarge: true, diskBytes: 10_000_001 });
+  if (mode === '新版') stat!.mockResolvedValue(fpResp('c'));
+  click('ext-btn-primary'); await tick(100);
+  expect(stat).toHaveBeenCalledTimes(mode === '正文缺指纹' ? 0 : 1);
+  expect(snap).toHaveBeenCalledTimes(mode === '正文缺指纹' ? 0 : 1);
+  expect(el('toast').textContent).toContain(['删除', '超限', '新版'].includes(mode) ? '重新对比' : '无法核对');
+  await tick(1700);
+  expect(field('source-editor').value).toBe('本地稿');
+  expect(draft.mock.calls.at(-1)?.slice(2)).toEqual(['本地稿', 'a']);
+  expect(clear).not.toHaveBeenCalled();
+  expect(bannerHidden()).toBe(false);
+});
+
+it.each(['横幅', '对比框'])('从%s手动加载 B，备份期间收到 C 通知仍保留 A 和草稿', async entry => {
+  const { read, stat, external, clear, snap, write } = await boot({ autoSave: true }, [], 'utf8', 'A', { desktop: true });
+  click('btn-source');
+  stat!.mockResolvedValue(fpResp('b'));
+  read.mockRejectedValueOnce('暂时读不到').mockResolvedValue(bDisk());
+  external(); await tick(50);
+  expect(bannerHidden()).toBe(false);
+  if (entry === '对比框') {
+    click('ext-btn-diff'); await tick(50);
+    expect(conflictDialog().open).toBe(true);
+    expect(el('conflict-diff').textContent).toContain('磁盘 B');
+  }
+  let finish!: () => void;
+  snap.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve('saved'); }));
+  clear.mockClear();
+  click(entry === '横幅' ? 'ext-btn-primary' : 'conflict-btn-load'); await tick(50);
+  expect(snap).toHaveBeenCalledWith(path, 'A', 'backup');
+  read.mockClear(); stat!.mockClear();
+  stat!.mockResolvedValue(fpResp('c'));
+  read.mockResolvedValue(bDisk('C', 'c'));
+  external(); await tick(100);
+  expect(stat).toHaveBeenCalled();
+  expect(el('toast').textContent).toContain('磁盘版本又有更新');
+  finish(); await tick(100);
+  window.dispatchEvent(new Event('focus')); await tick(900);
+  expect(field('source-editor').value).toBe('A');
+  expect(bannerHidden()).toBe(false);
+  expect(conflictDialog().open).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('R2-2 手动备份后 B 变 C，等用户再次决定才加载', async () => {
+  const { read, stat, external, clear, snap } = await boot({}, [], 'utf8', 'A', { desktop: true });
+  click('btn-source');
+  stat!.mockResolvedValue(fpResp('b'));
+  read.mockRejectedValueOnce('暂时读不到').mockResolvedValue(bDisk());
+  external(); await tick(50);
+  expect(bannerHidden()).toBe(false);
+  read.mockClear(); clear.mockClear();
+  snap.mockImplementationOnce(async () => {
+    stat!.mockResolvedValue(fpResp('c'));
+    read.mockResolvedValue(bDisk('C', 'c'));
+    return 'saved';
+  });
+  click('ext-btn-primary'); await tick(500);
+  expect(el('toast').textContent).toContain('重新对比');
+  window.dispatchEvent(new Event('focus')); await tick(900);
+  expect(field('source-editor').value).toBe('A');
+  expect(bannerHidden()).toBe(false);
+  expect(read).toHaveBeenCalledOnce();
+  expect(clear).not.toHaveBeenCalled();
+  click('ext-btn-primary'); await tick(50);
+  expect(field('source-editor').value).toBe('C');
+  expect(bannerHidden()).toBe(true);
+});
+
+it('R2-3 忽略后从保存确认框查看对比，可重新选择加载', async () => {
+  const { write, clear, snap } = await bootConflict();
+  keepConflict().click(); await tick(5);
+  click('ext-btn-ignore');
+  save(); await tick(20);
+  click('confirm-btn-compare'); await tick(50);
+  expect(conflictDialog().open).toBe(true);
+  expect(el('conflict-diff').textContent).toContain('磁盘 B');
+  click('conflict-btn-load'); await tick(50);
+  expect(field('source-editor').value).toBe('磁盘 B\n');
+  expect(snap).toHaveBeenCalledWith(path, '本地新稿', 'backup');
+  expect(clear).toHaveBeenCalledOnce();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each(['缺失', '拒绝'])('R2-4 另存后不等旧路径返回%s，新文件立即核对、自动保存并保护新冲突', async mode => {
+  const { bridge, read, stat, external, write, watcher } = await boot({ autoSave: true }, [], 'utf8', 'A', { desktop: true });
+  click('btn-source'); edit('本地稿');
+  const target = '/notes/new.md';
+  vi.spyOn(bridge, 'pickSaveFile').mockResolvedValue(target);
+  read.mockRejectedValueOnce(new Error('读取文件失败: (os error 2)'));
+  let release!: () => void;
+  stat!.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    release = () => mode === '缺失' ? resolve(goneResp) : reject('[READ_FAILED] offline');
+  })).mockResolvedValue(fpResp('b'));
+  external(); await tick(20);
+  expect(release).toBeTypeOf('function');
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, shiftKey: true }));
+  await tick(80);
+  expect(stat).toHaveBeenCalledWith(target);
+  edit('新路径修改'); await tick(2600);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write.mock.calls[1][0]).toBe(target);
+  expect(write.mock.calls[1][3]?.saveMode).toBe('auto');
+  edit('再修改');
+  let finish!: () => void;
+  stat!.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(fpResp('c')); }));
+  read.mockResolvedValue({ ...bDisk('外部 C', 'c'), path: target });
+  watcher.mock.calls[0][0]({ path: target, kind: 'modified', timestamp: 2 });
+  await tick(10); release(); await tick(2600);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(bannerHidden()).toBe(true);
+  finish(); await tick(50);
+  expect(conflictDialog().open).toBe(true);
+  expect(field('source-editor').value).toBe('再修改');
+});
+
+it.each([false, true])('R2-5 读盘途中组字，结束后补查，输入是否提交 %s', async committed => {
+  const { read, stat, external, clear } = await boot({}, [], 'utf8', 'A', { desktop: true });
+  click('btn-source');
+  let finish!: () => void;
+  stat!.mockResolvedValue(fpResp('b'));
+  read.mockClear().mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(bDisk()); })).mockResolvedValue(bDisk());
+  external(); await tick(20);
+  const src = field('source-editor');
+  src.dispatchEvent(new Event('compositionstart'));
+  finish(); await tick(20);
+  expect(src.value).toBe('A');
+  expect(clear).not.toHaveBeenCalled();
+  if (committed) edit('新输入');
+  src.dispatchEvent(new Event('compositionend')); await tick(1300);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(src.value).toBe(committed ? '新输入' : '磁盘 B\n');
+  expect(conflictDialog().open).toBe(committed);
+  if (committed) expect(clear).not.toHaveBeenCalled();
+});
+
+it.each([2_000_000, 1_900_000])('R2-6 磁盘 %i 字节或解码后达阈值，先确认再备份旧小稿', async bytes => {
+  const { read, stat, external, clear, snap } = await boot({ autoSave: false }, [], 'utf8', 'A', { desktop: true });
+  click('btn-source'); edit('本地稿');
+  const large = 'x'.repeat(2_000_000);
+  stat!.mockResolvedValue(fpResp('b', bytes));
+  read.mockResolvedValue(bDisk(large, 'b', bytes));
+  external(); await tick(50);
+  stat!.mockClear();
+  click('ext-btn-primary'); await tick(30);
+  expect((el('confirm-dialog') as HTMLDialogElement).open).toBe(true);
+  click('confirm-btn-cancel'); await tick(30);
+  expect(field('source-editor').value).toBe('本地稿');
+  expect(clear).not.toHaveBeenCalled();
+  expect(snap).not.toHaveBeenCalled();
+  expect(bannerHidden()).toBe(false);
+  click('ext-btn-primary'); await tick(30);
+  click('confirm-btn-primary'); await tick(80);
+  expect(snap).toHaveBeenCalledWith(path, '本地稿', 'backup');
+  expect(stat).toHaveBeenCalledOnce();
+  expect(snap.mock.invocationCallOrder[0]).toBeLessThan(stat!.mock.invocationCallOrder[0]);
+  expect(field('source-editor').value === large).toBe(true);
+  expect(bannerHidden()).toBe(true);
+});
+
+it('R2-7 忽略 B 后删除又恢复 B，清除删除横幅并继续暂停自动保存', async () => {
+  const { stat, external, write } = await bootConflict();
+  keepConflict().click(); await tick(5); click('ext-btn-ignore');
+  stat!.mockResolvedValue(goneResp); external('removed'); await tick(50);
+  expect(bannerHidden()).toBe(false);
+  stat!.mockResolvedValue(fpResp('b')); external(); await tick(50);
+  expect(bannerHidden()).toBe(true);
+  expect(conflictDialog().open).toBe(false);
+  edit('继续修改'); await tick(2600);
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('R2-8 写入时窗口聚焦，切到新页后不再核对旧页', async () => {
+  const { write, read, stat, bridge } = await boot({ autoSave: false }, [], 'utf8', 'A', { desktop: true });
+  click('btn-source'); edit('手动保存');
+  let finish!: () => void;
+  write.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(saved); }));
+  save(); await tick(30);
+  expect(write).toHaveBeenCalledOnce();
+  const watch = vi.spyOn(bridge, 'watchFile').mockResolvedValue(undefined);
+  read.mockClear(); stat!.mockClear().mockResolvedValue(fpResp('c'));
+  window.dispatchEvent(new Event('focus')); await tick(900);
+  expect(watch).toHaveBeenCalledWith(path);
+  expect(stat).not.toHaveBeenCalled();
+  click('btn-new-tab'); await tick(30);
+  expect(document.querySelectorAll('.tab-item')).toHaveLength(2);
+  finish(); await tick(1000);
+  expect(stat).not.toHaveBeenCalledWith(path);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('对照：开启自动保存且没有外部冲突时，停笔 2 秒会自动写盘', async () => {
+  const { write } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('无冲突新稿');
+  await tick(2100);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0][3]?.saveMode).toBe('auto');
+});
+
+it('H1 真实入口：对比框开着且磁盘版本未变，点「加载磁盘版本」成功加载正文并关框', async () => {
+  const { read, snap, clear } = await bootConflict();
+  expect(document.querySelector('dialog[open]')).toBe(conflictDialog());
+  expect(el('conflict-diff').textContent).toContain('磁盘 B');
+  const readsBefore = read.mock.calls.length;
+  clear.mockClear();
+  snap.mockClear();
+  click('conflict-btn-load');
+  await tick(50);
+  expect(conflictDialog().open).toBe(false);
+  expect(el('conflict-diff').childNodes.length).toBe(0);
+  expect(field('source-editor').value).toBe('磁盘 B\n');
+  expect(read.mock.calls.length).toBe(readsBefore + 1);
+  expect(snap).toHaveBeenCalledWith(path, '本地新稿', 'backup');
+  expect(clear).toHaveBeenCalled();
+  expect(bannerHidden()).toBe(true);
+  expect(el('toast').textContent).not.toContain('文档已变化');
+});
+
+it('H1 真实入口：对比框展示 B 期间收到磁盘变 C 的通知，点加载被拒绝并提示重新对比', async () => {
+  const { stat, read, external } = await bootConflict();
+  stat!.mockResolvedValue(fpResp('c'));
+  read.mockResolvedValue(bDisk('磁盘 C\n', 'c'));
+  external();
+  await tick(30);
+  expect(conflictDialog().open).toBe(true);
+  expect(el('conflict-diff').textContent).toContain('磁盘 B');
+  expect(bannerHidden()).toBe(false);
+  read.mockClear();
+  click('conflict-btn-load');
+  await tick(20);
+  expect(el('toast').textContent).toContain('文档已变化，请重新对比');
+  expect(conflictDialog().open).toBe(true);
+  expect(field('source-editor').value).toBe('本地新稿');
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('H1 真实入口：展示 B 期间磁盘悄悄变成 C（无通知），点加载也拒绝换稿并提示重新对比', async () => {
+  const { read, clear, snap } = await bootConflict();
+  read.mockReset();
+  read.mockResolvedValue(bDisk('磁盘 C\n', 'c'));
+  clear.mockClear();
+  snap.mockClear();
+  click('conflict-btn-load');
+  await tick(50);
+  expect(el('toast').textContent).toContain('磁盘版本又有更新，请重新对比后再决定');
+  expect(field('source-editor').value).toBe('本地新稿');
+  expect(clear).not.toHaveBeenCalled();
+  expect(snap).not.toHaveBeenCalled();
+  expect(bannerHidden()).toBe(false);
+  expect(el('conflict-diff').childNodes.length).toBe(0);
+});
+
+it('H1 真实入口：对比框开着时用户继续输入，点加载被拒绝且保留新输入', async () => {
+  const { read } = await bootConflict();
+  read.mockClear();
+  edit('用户继续修改');
+  click('conflict-btn-load');
+  await tick(10);
+  expect(el('toast').textContent).toContain('文档已变化，请重新对比');
+  expect(conflictDialog().open).toBe(true);
+  expect(field('source-editor').value).toBe('用户继续修改');
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('H1 真实入口：对比框开着时文件被外部删除，对比框立即作废，旧加载按钮不再加载任何版本', async () => {
+  const { stat, read, external, clear } = await bootConflict();
+  stat!.mockReset();
+  stat!.mockResolvedValue(goneResp);
+  read.mockClear();
+  clear.mockClear();
+  external('removed');
+  await tick(50);
+  expect(conflictDialog().open).toBe(false);
+  expect(bannerHidden()).toBe(false);
+  expect(el('external-change-banner').dataset.kind).toBe('removed');
+  expect(el('toast').textContent).toContain('恢复后请重新对比');
+  expect(el('conflict-diff').childNodes.length).toBe(0);
+  click('conflict-btn-load');
+  await tick(20);
+  expect(read).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+  expect(field('source-editor').value).toBe('本地新稿');
+});
+
+it('H2 真实入口：横幅加载在备份后指纹复核被拒时立即中止，正文、草稿、横幅与基准都保留', async () => {
+  const { read, snap, stat, clear, draft } = await bootConflict();
+  keepConflict().click();
+  await tick(5);
+  expect(bannerHidden()).toBe(false);
+  snap.mockClear();
+  clear.mockClear();
+  stat!.mockReset();
+  stat!.mockRejectedValue('[READ_FAILED] 网络断开');
+  click('ext-btn-primary');
+  await tick(60);
+  expect(snap).toHaveBeenCalledWith(path, '本地新稿', 'backup');
+  expect(field('source-editor').value).toBe('本地新稿');
+  expect(clear).not.toHaveBeenCalled();
+  expect(bannerHidden()).toBe(false);
+  expect(el('external-change-banner').dataset.kind).toBe('modified');
+  expect(el('toast').textContent).toContain('无法核对');
+  expect(el('toast').textContent).not.toContain('删除');
+  // 草稿仍在：停笔后补存的仍是本地原稿
+  await tick(1600);
+  expect(draft.mock.calls.at(-1)?.[2]).toBe('本地新稿');
+  expect(clear).not.toHaveBeenCalled();
+  // 基准与已确认版本都保留：恢复可核对后再点加载能成功换上 B
+  stat!.mockReset();
+  stat!.mockResolvedValue(fpResp('b'));
+  read.mockResolvedValue(bDisk());
+  click('ext-btn-primary');
+  await tick(60);
+  expect(field('source-editor').value).toBe('磁盘 B\n');
+  expect(bannerHidden()).toBe(true);
+});
+
+it('H3 真实入口：未忽略的删除在原样重建后停笔 2 秒自动保存恢复写入', async () => {
+  const { stat, external, write } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('本地稿');
+  stat!.mockResolvedValue(goneResp);
+  external('removed');
+  await tick(50);
+  expect(el('external-change-banner').dataset.kind).toBe('removed');
+  stat!.mockResolvedValue(fpResp('a'));
+  external();
+  await tick(50);
+  expect(bannerHidden()).toBe(true);
+  expect(write).not.toHaveBeenCalled();
+  await tick(2100);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0][3]?.saveMode).toBe('auto');
+  expect(write.mock.calls[0][1]).toBe('本地稿');
+});
+
+it('H3 真实入口：未忽略的删除原样重建后，失焦也会立即触发自动保存', async () => {
+  const { stat, external, write } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('本地稿');
+  stat!.mockResolvedValue(goneResp);
+  external('removed');
+  await tick(50);
+  stat!.mockResolvedValue(fpResp('a'));
+  external();
+  await tick(50);
+  expect(write).not.toHaveBeenCalled();
+  window.dispatchEvent(new Event('blur'));
+  await tick(50);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0][3]?.saveMode).toBe('auto');
+});
+
+it('H3 真实入口：忽略删除后原样重建，停笔 2 秒与失焦都不恢复自动保存，直到手动保存成功才解锁', async () => {
+  const { stat, external, write } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('本地稿');
+  stat!.mockResolvedValue(goneResp);
+  external('removed');
+  await tick(50);
+  click('ext-btn-ignore');
+  expect(bannerHidden()).toBe(true);
+  stat!.mockResolvedValue(fpResp('a'));
+  external();
+  await tick(50);
+  expect(bannerHidden()).toBe(true);
+  await tick(2600);
+  expect(write).not.toHaveBeenCalled();
+  window.dispatchEvent(new Event('blur'));
+  await tick(50);
+  expect(write).not.toHaveBeenCalled();
+  expect(field('source-editor').value).toBe('本地稿');
+  // 用户主动保存成功（确认覆盖重建后的文件）才解除忽略阻塞
+  save();
+  await tick(20);
+  expect(el('confirm-btn-primary').textContent).toBe('覆盖保存');
+  click('confirm-btn-primary');
+  await tick(80);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0][3]?.saveMode).toBe('manual');
+  // 解锁后继续编辑，停笔 2 秒自动保存恢复
+  edit('解锁后的新稿');
+  await tick(2100);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write.mock.calls[1][3]?.saveMode).toBe('auto');
+});
+
+it.each(['modified', 'removed'] as const)('H4 真实入口：另存为换路径成功且写入期间旧路径收到 %s 通知时，清掉旧冲突只核对新路径', async kind => {
+  {
+    const { read, stat, external, bridge, write, watcher } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true });
+    click('btn-source');
+    edit('本地新稿');
+    const target = '/notes/new.md';
+    vi.spyOn(bridge, 'pickSaveFile').mockResolvedValue(target);
+    stat!.mockResolvedValue(fpResp('b'));
+    read.mockImplementation(async (p: string) => {
+      if (p === target) throw new Error('读取文件失败: (os error 2)');
+      return bDisk();
+    });
+    external();
+    await tick(50);
+    expect(conflictDialog().open).toBe(true);
+    keepConflict().click();
+    await tick(5);
+    expect(bannerHidden()).toBe(false);
+    write.mockClear();
+    let finishWrite!: () => void;
+    write.mockImplementationOnce(() => new Promise(resolve => {
+      finishWrite = () => resolve({ fingerprint: 'new-fp', snapshotStatus: 'saved' });
+    }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, shiftKey: true }));
+    await tick(20);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0][0]).toBe(target);
+    // 写入尚未返回时旧路径又来一次通知
+    stat!.mockImplementation(async (p: string) => fpResp(p === target ? 'new-fp' : 'b'));
+    external(kind);
+    await tick(10);
+    finishWrite();
+    await tick(80);
+    expect(field('source-editor').value).toBe('本地新稿');
+    expect(bannerHidden()).toBe(true);
+    expect(el('tabbar').textContent).toContain('new.md');
+    expect(stat).toHaveBeenCalledWith(target);
+    expect(conflictDialog().open).toBe(false);
+    if (kind === 'modified') {
+      // 新路径真正被外部修改时仍正常按冲突保护
+      stat!.mockImplementation(async (p: string) => fpResp(p === target ? 'foreign' : 'b'));
+      read.mockImplementation(async (p: string) => p === target
+        ? { ...disk, path: target, name: 'new.md', content: '外部新内容\n', fingerprint: 'foreign', diskBytes: 20 }
+        : bDisk());
+      edit('新文件又改了');
+      await tick(5);
+      watcher.mock.calls[0][0]({ path: target, kind: 'modified', timestamp: 2 });
+      await tick(60);
+      expect(conflictDialog().open).toBe(true);
+      expect(el('conflict-diff').textContent).toContain('外部新内容');
+      expect(field('source-editor').value).toBe('新文件又改了');
+      expect(bannerHidden()).toBe(false);
+    }
+  }
+});
+
+it('H6 真实入口：保存期间继续输入且磁盘出现新版本，写入成功后按脏稿自动弹出对比，忽略同版后停止打扰且不自动写', async () => {
+  const { write, stat, external, read } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  click('btn-source');
+  edit('保存内容');
+  let finishWrite!: () => void;
+  write.mockImplementationOnce(() => new Promise(resolve => {
+    finishWrite = () => resolve({ fingerprint: 'b', snapshotStatus: 'saved' });
+  }));
+  await tick(2000);
+  expect(write).toHaveBeenCalledTimes(1);
+  // 保存期间继续输入，同时磁盘外部版本 C 到达
+  edit('保存期间的新输入');
+  stat!.mockResolvedValue(fpResp('foreign', 20));
+  read.mockResolvedValue(bDisk('磁盘 C\n', 'foreign', 20));
+  external();
+  await tick(10);
+  finishWrite();
+  await tick(80);
+  expect(conflictDialog().open).toBe(true);
+  expect(el('conflict-diff').textContent).toContain('磁盘 C');
+  expect(field('source-editor').value).toBe('保存期间的新输入');
+  expect(bannerHidden()).toBe(false);
+  expect(el('external-change-banner').dataset.kind).toBe('modified');
+  // 保留当前修改关框并忽略同一外部版本
+  keepConflict().click();
+  await tick(5);
+  expect(conflictDialog().open).toBe(false);
+  click('ext-btn-ignore');
+  expect(bannerHidden()).toBe(true);
+  // 忽略后继续输入并切回窗口：相同指纹保持横幅隐藏、不弹对比
+  edit('忽略后再写');
+  read.mockClear();
+  window.dispatchEvent(new Event('focus'));
+  await tick(250);
+  expect(bannerHidden()).toBe(true);
+  expect(conflictDialog().open).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+  // 自动保存仍锁定：停笔 2 秒不写盘
+  await tick(2600);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(field('source-editor').value).toBe('忽略后再写');
+});
+
+it('H7 真实入口：对比框关闭后统一唤醒被挡下的目录树静默刷新', async () => {
+  const { bridge, triggerDirsChanged, read, stat, external, app } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true });
+  const files = [{ name: 'a.md', path: '/ws/a.md' }];
+  const listDir = vi.spyOn(bridge, 'listDir').mockImplementation(async dir => ({
+    path: dir, dirs: [], files: dir === '/ws' ? files.map(item => ({ ...item })) : [],
+  }));
+  const appHandle = app as unknown as { setWorkspaceDir(dir: string): Promise<void> };
+  await appHandle.setWorkspaceDir('/ws');
+  await tick(30);
+  expect(el('file-tree').textContent).toContain('a.md');
+  click('btn-source');
+  edit('本地新稿');
+  stat!.mockResolvedValue(fpResp('b'));
+  read.mockResolvedValue(bDisk());
+  external();
+  await tick(50);
+  expect(conflictDialog().open).toBe(true);
+  listDir.mockClear();
+  files.push({ name: 'z.md', path: '/ws/z.md' });
+  triggerDirsChanged('/ws', ['/ws']);
+  await tick(1500);
+  expect(listDir).not.toHaveBeenCalled();
+  expect(el('file-tree').textContent).not.toContain('z.md');
+  // 用户点「保留当前修改」关框：统一恢复入口补跑被挡下的目录刷新
+  keepConflict().click();
+  await tick(60);
+  expect(listDir).toHaveBeenCalledWith('/ws');
+  expect(el('file-tree').textContent).toContain('z.md');
+  expect(el('file-tree').textContent).toContain('a.md');
+});
+
+it('H7 真实入口：干净文档在组字期间收到外改，组字结束变为脏稿后按最终状态弹出对比', async () => {
+  const { read, stat, external, write, clear, snap } = await boot({ autoSave: true }, [], 'utf8', '原稿\n', { desktop: true });
+  read.mockClear();
+  click('btn-source');
+  const src = field('source-editor');
+  src.dispatchEvent(new Event('compositionstart'));
+  stat!.mockResolvedValue(fpResp('b'));
+  read.mockResolvedValue(bDisk());
+  external();
+  await tick(50);
+  expect(conflictDialog().open).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+  expect(field('source-editor').value).toBe('原稿\n');
+  expect(bannerHidden()).toBe(false);
+  // 组字最终输入并结束：文档已变成脏稿，应改走脏稿冲突对比
+  edit('组字完成');
+  src.dispatchEvent(new Event('compositionend'));
+  await tick(80);
+  expect(conflictDialog().open).toBe(true);
+  expect(el('conflict-diff').textContent).toContain('磁盘 B');
+  expect(field('source-editor').value).toBe('组字完成');
+  expect(write).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+  expect(snap).not.toHaveBeenCalled();
+});
+
+it('H8 Windows 取件慢且返回空数组：取件结束后接力执行被暂缓的聚焦核对', async () => {
+  const { bridge, stat } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true, windows: true });
+  await tick(20);
+  stat!.mockClear();
+  let finishTake!: (paths: string[]) => void;
+  const take = vi.spyOn(bridge, 'windowsTakeOpenFiles').mockImplementationOnce(() => new Promise(resolve => { finishTake = resolve; }));
+  window.dispatchEvent(new Event('focus'));
+  await tick(150);
+  expect(take).toHaveBeenCalledTimes(1);
+  expect(stat).not.toHaveBeenCalled();
+  finishTake([]);
+  await tick(150);
+  expect(stat).toHaveBeenCalledWith(path);
+});
+
+it('H8 Windows 取件拒绝后仍接力执行待核对的聚焦核对', async () => {
+  const { bridge, stat } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true, windows: true });
+  await tick(20);
+  stat!.mockClear();
+  const take = vi.spyOn(bridge, 'windowsTakeOpenFiles').mockRejectedValueOnce(new Error('取件失败'));
+  window.dispatchEvent(new Event('focus'));
+  await tick(200);
+  expect(take).toHaveBeenCalledTimes(1);
+  expect(stat).toHaveBeenCalledWith(path);
+});
+
+it('H8 Windows 取件慢且取回外部文件：外部打开优先，取件窗口隐藏期间不检查，恢复可见后再接力', async () => {
+  const { bridge, stat } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true, windows: true });
+  await tick(20);
+  stat!.mockClear();
+  let finishTake!: (paths: string[]) => void;
+  vi.spyOn(bridge, 'windowsTakeOpenFiles').mockImplementationOnce(() => new Promise(resolve => { finishTake = resolve; }));
+  let hidden = false;
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+  window.dispatchEvent(new Event('focus'));
+  await tick(50);
+  hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  finishTake([]);
+  await tick(250);
+  expect(stat).not.toHaveBeenCalled();
+  hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await tick(150);
+  expect(stat).toHaveBeenCalledWith(path);
+});
+
+it('H8 Windows 取件慢且取回外部文件：先打开外部文件，队列收尾后再接力聚焦核对', async () => {
+  const { bridge, stat, read } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true, windows: true });
+  await tick(20);
+  const other = '/notes/other.md';
+  read.mockImplementation(async (p: string) => p === other
+    ? { ...disk, path: other, name: 'other.md', content: '另一篇\n', fingerprint: 'o', diskBytes: 10 }
+    : disk);
+  stat!.mockImplementation(async (p: string) => fpResp(p === other ? 'o' : 'a', 10));
+  stat!.mockClear();
+  read.mockClear();
+  let finishTake!: (paths: string[]) => void;
+  vi.spyOn(bridge, 'windowsTakeOpenFiles').mockImplementationOnce(() => new Promise(resolve => { finishTake = resolve; }));
+  window.dispatchEvent(new Event('focus'));
+  await tick(150);
+  finishTake([other]);
+  await tick(200);
+  expect(read).toHaveBeenCalledWith(other);
+  expect(el('tabbar').textContent).toContain('other.md');
+  expect(stat).toHaveBeenCalledWith(other);
+  expect(conflictDialog().open).toBe(false);
+  expect(bannerHidden()).toBe(true);
+});
+
+it('M1 真实入口：窗口聚焦与激活标签时为仍有引用的文件补发幂等 watchFile', async () => {
+  const { bridge } = await boot({ autoSave: false }, [], 'utf8', '原稿\n', { desktop: true });
+  const watchFile = vi.spyOn(bridge, 'watchFile').mockResolvedValue(undefined);
+  window.dispatchEvent(new Event('focus'));
+  await tick(0);
+  expect(watchFile).toHaveBeenCalledWith(path);
+  watchFile.mockClear();
+  click('btn-new-tab');
+  await tick(10);
+  expect(watchFile).toHaveBeenCalledWith(path);
+});
+
+it('M2 页面在外部订阅等待期间销毁：迟到的取消函数立刻执行并中止后续初始化', async () => {
+  let resolveFile!: (fn: () => void) => void;
+  let resolveDir!: (fn: () => void) => void;
+  const fileGate = new Promise<() => void>(resolve => { resolveFile = resolve; });
+  const dirGate = new Promise<() => void>(resolve => { resolveDir = resolve; });
+  const onFile = vi.fn();
+  const onDir = vi.fn();
+  const unlistenFile = vi.fn();
+  const unlistenDir = vi.fn();
+  const { read } = await boot({}, [], 'utf8', '原稿\n', {
+    desktop: true, skipReady: true,
+    lateSubscribe: { file: fileGate, dir: dirGate, onFile, onDir },
+  });
+  await vi.waitFor(() => expect(onFile).toHaveBeenCalledTimes(1));
+  expect(onDir).toHaveBeenCalledTimes(1);
+  read.mockClear();
+  window.dispatchEvent(new Event('pagehide'));
+  resolveDir(unlistenDir);
+  resolveFile(unlistenFile);
+  await vi.waitFor(() => expect(unlistenFile).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(unlistenDir).toHaveBeenCalledTimes(1));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(unlistenFile).toHaveBeenCalledTimes(1);
+  expect(unlistenDir).toHaveBeenCalledTimes(1);
+  expect((window as unknown as { __blueV1?: unknown }).__blueV1).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
 });

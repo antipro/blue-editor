@@ -13,7 +13,7 @@ import {
 } from '../fileTree';
 import {
   bindPublishDialogEvents, handleExportDocx, handleExportHtml, handleExportPdf,
-  initPublishDialog, openPublishDialog,
+  initPublishDialog, openPublishDialog, recapturePublishSnapshot,
 } from '../publishDialog';
 import { normalizeSession } from '../session';
 import type { DocTab } from '../types';
@@ -283,25 +283,33 @@ describe('H4 发布操作与预览使用同一份稿件', () => {
     expect(getMarkdown).toHaveBeenCalledOnce();
   });
 
-  it('磁盘变化不影响复制，排版主动刷新后复制和导出使用新版', async () => {
+  it('磁盘变化不影响复制，只有明确整理排版后才重新采集新版并用于复制和导出', async () => {
     const { tab, copy } = setupPublish();
     const docx = vi.spyOn(publish, 'exportDocxBytes').mockResolvedValue(new Uint8Array());
     tab.markdown = '整理后的版本';
     $('btn-pub-copy').click();
     expect(copy).toHaveBeenLastCalledWith($('pub-preview').innerHTML, expect.stringContaining('原稿 A'));
+    // 普通切换平台沿用冻结快照，不会混入实时编辑区的新版
     $('pub-platform').dispatchEvent(new Event('change'));
+    $('btn-pub-copy').click();
+    expect($('pub-preview').textContent?.trim()).toBe('原稿 A');
+    expect(copy).toHaveBeenLastCalledWith($('pub-preview').innerHTML, expect.stringContaining('原稿 A'));
+    // 用户明确点击「整理排版」后才重新采集当前文档
+    recapturePublishSnapshot();
     $('btn-pub-copy').click();
     expect(copy).toHaveBeenLastCalledWith($('pub-preview').innerHTML, $('pub-preview').textContent);
     expect($('pub-preview').textContent?.trim()).toBe('整理后的版本');
     await handleExportDocx();
-    expect(docx).toHaveBeenCalledWith('整理后的版本', '/A/A.md');
+    expect(docx).toHaveBeenCalledWith('整理后的版本', '/A/A.md', undefined, {
+      stats: { reusedLocalCount: 0, missingImageCount: 0 },
+    });
   });
 
   it('导出 Word、HTML 和 PDF 均锁定 A 的文件名、路径、正文和富文本节点', async () => {
     const { changeTab, pick, getMarkdown } = setupPublish();
     const docx = vi.spyOn(publish, 'exportDocxBytes').mockResolvedValue(new Uint8Array());
-    const html = vi.spyOn(publish, 'buildStandaloneHtml').mockResolvedValue('网页');
-    const print = vi.spyOn(publish, 'buildPrintHtml');
+    const html = vi.spyOn(publish, 'buildStandaloneHtmlWithReport').mockResolvedValue({ html: '网页', missingLocalImages: 0 });
+    const print = vi.spyOn(publish, 'buildPrintHtmlWithReport');
     const pdf = vi.spyOn(bridge, 'exportPdf').mockResolvedValue('A.pdf');
     vi.spyOn(bridge, 'onExportProgress').mockResolvedValue(vi.fn());
     changeTab();
@@ -312,7 +320,9 @@ describe('H4 发布操作与预览使用同一份稿件', () => {
     await vi.runAllTimersAsync();
     await exported;
     expect(pick.mock.calls.map(call => call[0])).toEqual(['A.docx', 'A.html', 'A.pdf']);
-    expect(docx).toHaveBeenCalledWith('## 原稿 A', '/A/A.md');
+    expect(docx).toHaveBeenCalledWith('## 原稿 A', '/A/A.md', undefined, {
+      stats: { reusedLocalCount: 0, missingImageCount: 0 },
+    });
     expect(html).toHaveBeenCalledWith('A.md', '## 原稿 A', '/A/A.md');
     expect(print).toHaveBeenCalledWith('A.md', '## 原稿 A', '/A/A.md', expect.objectContaining({ textContent: '原稿 A' }));
     expect(pdf).toHaveBeenCalledWith(expect.stringContaining('<h2>原稿 A</h2>'), 'A.pdf');
@@ -321,7 +331,7 @@ describe('H4 发布操作与预览使用同一份稿件', () => {
 
   it('命令面板在弹窗关闭后导出当前稿，保存框打开期间的修改不混入', async () => {
     const { tab, changeTab, pick } = setupPublish();
-    const html = vi.spyOn(publish, 'buildStandaloneHtml').mockResolvedValue('网页');
+    const html = vi.spyOn(publish, 'buildStandaloneHtmlWithReport').mockResolvedValue({ html: '网页', missingLocalImages: 0 });
     $<HTMLDialogElement>('publish-dialog').close();
     changeTab();
     const target = pending<string>();

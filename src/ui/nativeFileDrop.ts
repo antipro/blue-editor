@@ -7,6 +7,8 @@ interface DropDeps {
   classifyDroppedPaths?: typeof bridge.classifyDroppedPaths;
   openWorkspaceDir: (path: string) => Promise<void>;
   openFileByPath: (path: string, canOpen: () => boolean) => Promise<unknown>;
+  insertDroppedImages?: (paths: string[]) => Promise<void>;
+  getImageTarget?: () => number;
   showToast: (message: string) => void;
 }
 
@@ -17,7 +19,7 @@ export async function initNativeFileDrop(deps: DropDeps): Promise<() => void> {
   overlay.className = 'native-drop-overlay';
   overlay.hidden = true;
   const label = document.createElement('span');
-  label.textContent = '松开以打开文档或文件夹';
+  label.textContent = '松开以打开文档、文件夹或插入图片';
   overlay.append(label);
   document.body.append(overlay);
 
@@ -50,22 +52,36 @@ export async function initNativeFileDrop(deps: DropDeps): Promise<() => void> {
       deps.showToast('一次拖入的项目太多，请分批打开');
       return;
     }
+    const imageTarget = deps.getImageTarget?.();
     const items = await classify(paths);
     if (!canOpen()) return;
     const dirs = items.filter(item => item.kind === 'directory');
-    const files: string[] = [];
+    const files: string[] = [], images: string[] = [];
     let skipped = 0;
     for (const { path, kind } of items) {
       if (kind === 'markdown') {
         if (!files.some(file => isSamePath(file, path))) files.push(path);
+      } else if (kind === 'image') {
+        if (!images.some(image => isSamePath(image, path))) images.push(path);
       } else if (kind !== 'directory') skipped++;
     }
     if (!dirs.length && !files.length) {
       if (!items.length || items.every(item => item.kind === 'unavailable')) {
         deps.showToast('无法访问拖入的文件或文件夹');
-      } else if (items.every(item => item.kind === 'image')) {
-        deps.showToast('暂不支持拖入图片，请复制后粘贴');
-      } else deps.showToast('支持拖入 Markdown、文本文件或文件夹');
+      } else if (images.length && skipped) {
+        deps.showToast(`有 ${skipped} 个项目不支持或无法访问，请单独拖入图片`);
+      } else if (!images.length) {
+        deps.showToast('支持拖入 Markdown、文本文件、文件夹或图片');
+      } else if (!deps.insertDroppedImages) {
+        deps.showToast('当前窗口无法插入图片，请复制后粘贴');
+      } else if (images.length > 20) {
+        deps.showToast('一次最多拖入 20 张图片，请分批拖入');
+      } else if (imageTarget !== deps.getImageTarget?.()) {
+        deps.showToast('当前文档已切换，请重新拖入图片');
+      } else {
+        try { await deps.insertDroppedImages(images); }
+        catch { if (canOpen()) deps.showToast('图片未能插入，请重试'); }
+      }
       return;
     }
 
@@ -91,6 +107,7 @@ export async function initNativeFileDrop(deps: DropDeps): Promise<() => void> {
     if (large) notes.push(`已跳过 ${large} 个超过 10 MB 的文件`);
     if (files.length > 20) notes.push('单次最多打开 20 个文档，其余已跳过');
     if (failures) notes.push(`${failures} 个文档未能打开`);
+    if (images.length) notes.push('图片请单独拖入要插入的文档');
     if (skipped) notes.push(`已跳过 ${skipped} 个不支持或无法访问的项目`);
     if (notes.length && canOpen()) deps.showToast(notes.join('；'));
   }

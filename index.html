@@ -32,6 +32,10 @@
           <span>命令面板</span>
           <kbd>Ctrl K</kbd>
         </button>
+        <button id="btn-review" type="button" class="pill-btn" title="切换到只读审阅" aria-label="只读审阅" aria-pressed="false" disabled>
+          <svg class="ui-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M12 14v3M8 10V7a4 4 0 0 1 8 0"/><path class="review-shackle" d="M16 7v3"/></svg>
+          <span>只读审阅</span>
+        </button>
         <button id="btn-split" type="button" class="icon-btn" title="分屏对照：所见即所得配源码，源码模式配预览 (Ctrl+\)" aria-label="左右分屏" aria-pressed="false">
           <svg class="ui-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
         </button>
@@ -82,12 +86,12 @@
           </div>
         </div>
         <div class="sidebar-tabs" role="tablist" aria-label="侧栏内容">
-          <button type="button" class="stab active" data-pane="files" role="tab" aria-selected="true">文件</button>
-          <button type="button" class="stab" data-pane="outline" role="tab" aria-selected="false">大纲</button>
-          <button type="button" class="stab" data-pane="search" role="tab" aria-selected="false">搜索</button>
+          <button type="button" id="tab-files" class="stab active" data-pane="files" role="tab" aria-selected="true" aria-controls="pane-files" tabindex="0">文件</button>
+          <button type="button" id="tab-outline" class="stab" data-pane="outline" role="tab" aria-selected="false" aria-controls="pane-outline" tabindex="-1">大纲</button>
+          <button type="button" id="tab-search" class="stab" data-pane="search" role="tab" aria-selected="false" aria-controls="pane-search" tabindex="-1">搜索</button>
         </div>
 
-        <section id="pane-files" class="spane">
+        <section id="pane-files" class="spane" role="tabpanel" aria-labelledby="tab-files">
           <div class="pane-actions">
             <button id="btn-open-file" type="button" class="mini-btn" title="打开文件 (Ctrl+O)">打开</button>
             <button id="btn-new-file" type="button" class="mini-btn" title="在当前目录新建文档">新建</button>
@@ -98,11 +102,19 @@
           <ul id="file-tree" class="tree-list"></ul>
         </section>
 
-        <section id="pane-outline" class="spane hidden">
-          <ul id="outline-list" class="outline-list"></ul>
+        <section id="pane-outline" class="spane hidden" role="tabpanel" aria-labelledby="tab-outline">
+          <div class="outline-head">
+            <button type="button" class="rail-tab" data-rail="outline" aria-controls="outline-list" aria-pressed="true"><span id="outline-count" class="outline-count">大纲</span></button>
+            <button type="button" class="rail-tab" data-rail="review" aria-controls="review-host" aria-pressed="false">批注<span data-review-count></span></button>
+            <button type="button" id="btn-outline-right" class="icon-btn" aria-label="停靠右侧" title="停靠到右侧">
+              <svg class="ui-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M15.5 4v16M6 12h6m-3-3 3 3-3 3"/></svg>
+            </button>
+          </div>
+          <ul id="outline-list" class="outline-list" aria-label="文档大纲"></ul>
+          <div id="review-host" class="hidden"></div>
         </section>
 
-        <section id="pane-search" class="spane hidden">
+        <section id="pane-search" class="spane hidden" role="tabpanel" aria-labelledby="tab-search">
           <div class="search-box">
             <input id="ws-search-input" type="search" placeholder="搜索此文件夹，按回车确认" aria-label="全文件夹搜索">
             <div id="ws-search-meta" class="search-meta">输入关键词检索整个目录</div>
@@ -127,6 +139,7 @@
           </span>
         </div>
 
+        <div id="review-banner-host"></div>
         <!-- 非模态页内查找替换条 -->
         <div id="findbar" class="hidden" role="region" aria-label="页内查找与替换">
           <input id="find-input" type="search" placeholder="查找…" aria-label="查找关键词">
@@ -179,8 +192,20 @@
           </div>
         </div>
       </main>
+
+      <!-- 右侧大纲栏：仅当偏好为右侧且空间足够时显示，与舞台平级 -->
+      <aside id="outline-dock" class="hidden" tabindex="-1" aria-labelledby="outline-dock-title" inert>
+        <div class="outline-head">
+          <button type="button" class="rail-tab" id="outline-dock-title" data-rail="outline" aria-controls="outline-list" aria-pressed="true">大纲</button>
+          <button type="button" class="rail-tab" data-rail="review" aria-controls="review-host" aria-pressed="false">批注<span data-review-count></span></button>
+          <button type="button" id="btn-outline-left" class="icon-btn" aria-label="收回左侧" title="收回左侧">
+            <svg class="ui-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M8.5 4v16M18 12h-6m3-3-3 3 3 3"/></svg>
+          </button>
+        </div>
+      </aside>
     </div>
 
+    <div id="review-overlays"></div>
     <!-- 底部极简写作状态栏 -->
     <footer id="statusbar">
       <div class="status-left">
@@ -345,12 +370,14 @@
         <button type="button" class="ptab active" data-pub="wechat" role="tab" aria-selected="true" aria-controls="pub-pane-wechat" title="公众号 / 知乎 / 掘金">多平台复制</button>
         <button type="button" class="ptab" data-pub="card" role="tab" aria-selected="false" aria-controls="pub-pane-card" title="小红书 / 朋友圈金句卡片">金句卡</button>
         <button type="button" class="ptab" data-pub="image" role="tab" aria-selected="false" aria-controls="pub-pane-image" hidden>导出图片</button>
-        <button type="button" class="ptab" data-pub="export" role="tab" aria-selected="false" aria-controls="pub-pane-export" title="导出 Word / PDF / HTML">文档导出</button>
+        <button type="button" class="ptab" data-pub="export" role="tab" aria-selected="false" aria-controls="pub-pane-export" title="导出 Word / EPUB / HTML / PDF">文档导出</button>
       </div>
+      <p id="pub-upload-busy-tip" class="pub-upload-busy hidden" role="status">有图片正在上传，本次按当前内容导出。</p>
 
       <!-- Tab 1：多平台富文本一键复制 -->
       <div id="pub-pane-wechat" class="pub-pane">
         <p class="pub-notice">多平台复制和 Word、PDF、网页导出使用独立排版，不受编辑器当前皮肤影响。</p>
+        <p id="pub-remote-img-hint" class="pub-remote-hint hidden" role="status"></p>
         <div class="pub-controls">
           <label>目标平台
             <select id="pub-platform">
@@ -388,6 +415,10 @@
       <div id="pub-pane-card" class="pub-pane hidden">
         <div class="card-studio">
           <div class="card-controls">
+            <div class="pub-width-switch card-mode-switch" role="group" aria-label="卡片模式">
+              <button type="button" class="mini-btn active" data-card-mode="single" aria-pressed="true">单张金句</button>
+              <button type="button" class="mini-btn" data-card-mode="multi" aria-pressed="false">多页图文</button>
+            </div>
             <label>卡片文案（默认取选中文字或首段）
               <textarea id="card-text" rows="5" placeholder="输入或粘贴一段想分享的金句…"></textarea>
             </label>
@@ -408,6 +439,7 @@
             <canvas id="card-canvas" width="900" height="1200"></canvas>
           </div>
         </div>
+        <div id="multi-card-mount" class="hidden"></div>
       </div>
 
       <!-- Tab 3：整篇文档导出为图片（长图） -->
@@ -428,6 +460,22 @@
             <button id="btn-aimg-save" type="button" class="primary-btn" disabled>保存 PNG</button>
           </div>
         </div>
+        <div id="aimg-local-copy-choice" class="local-copy-choice hidden" role="radiogroup" aria-label="长图里的图床图片使用方式">
+          <label class="local-copy-opt">
+            <input id="aimg-local-copy-option-local" type="radio" name="aimg-local-copy" value="local">
+            <span>
+              <strong id="aimg-local-copy-label">本次会话刚上传的 0 张图片：使用上传前的本地图片</strong>
+              <small>避免跨域或离线缺图；本地图片可能不含图床水印、裁剪或脱敏处理，也可能保留原始拍摄信息。</small>
+            </span>
+          </label>
+          <label class="local-copy-opt">
+            <input id="aimg-local-copy-option-remote" type="radio" name="aimg-local-copy" value="remote">
+            <span>
+              <strong>仅用外链</strong>
+              <small>与最终发布内容一致；离线或对方禁止外链时可能缺图。</small>
+            </span>
+          </label>
+        </div>
         <div id="aimg-status" class="aimg-status hidden" role="status" aria-live="polite"></div>
         <div id="aimg-stage" class="aimg-stage">
           <div id="aimg-skeleton" class="aimg-skeleton hidden" aria-hidden="true">
@@ -442,20 +490,47 @@
       <!-- Tab 4：免 Pandoc 导出 -->
       <div id="pub-pane-export" class="pub-pane hidden">
         <p id="pub-export-tip" class="pub-export-tip hidden">整篇导出图片仅在桌面版（Windows / macOS）可用，当前环境可以继续使用下面的文档导出。</p>
+        <fieldset id="docx-local-copy-choice" class="local-copy-choice hidden">
+          <legend>本次 Word 和 EPUB 导出共用的图片方式</legend>
+          <div id="docx-local-copy-options" class="local-copy-options" tabindex="-1">
+            <label class="local-copy-opt">
+              <input id="docx-local-copy-option-local" type="radio" name="docx-local-copy" value="local">
+              <span>
+                <strong id="docx-local-copy-label">使用上传前的本地图片</strong>
+                <small>本地原图可能没有水印、裁剪或脱敏处理，也可能保留拍摄信息。核验失败时尝试外链。</small>
+              </span>
+            </label>
+            <label class="local-copy-opt">
+              <input id="docx-local-copy-option-remote" type="radio" name="docx-local-copy" value="remote">
+              <span>
+                <strong>仅用外链</strong>
+                <small>只从图床读取，断网或网站限制访问时可能缺图。电子书不会保留图片外链。</small>
+              </span>
+            </label>
+          </div>
+          <p id="docx-local-copy-hint" class="local-copy-hint hidden" role="status" aria-live="polite">请先选择此次导出要使用的图片方式</p>
+        </fieldset>
         <div class="export-grid">
-          <div class="export-item">
-            <h2>Word 文档 (.docx)</h2>
-            <p>内置纯原生生成器，无需安装 Pandoc，直接保留标题层级、列表、代码块、引用与表格。</p>
+          <div class="export-item" data-format="docx">
+            <h2><span class="export-icon" aria-hidden="true"></span><span>Word 文档 (.docx)</span></h2>
+            <p>无需额外安装软件，可保留标题层级、列表、代码块、引用与表格。</p>
+            <p id="docx-export-choice-status" class="export-choice-status hidden" role="status" aria-live="polite"></p>
             <button id="btn-export-docx" type="button" class="primary-btn">导出 Word (.docx)</button>
           </div>
-          <div class="export-item">
-            <h2>单文件网页 (.html)</h2>
-            <p>内联排版样式与本地图片，发给任何人双击浏览器即可完美阅读。</p>
+          <div class="export-item" data-format="epub">
+            <h2><span class="export-icon" aria-hidden="true"></span><span>EPUB 电子书 (.epub)</span></h2>
+            <p>自动生成目录，可离线阅读。下载不到的图片会标明缺失。</p>
+            <p id="epub-export-choice-status" class="export-choice-status hidden" role="status" aria-live="polite"></p>
+            <button id="btn-export-epub" type="button" class="primary-btn">导出 EPUB (.epub)</button>
+          </div>
+          <div class="export-item" data-format="html">
+            <h2><span class="export-icon" aria-hidden="true"></span><span>单文件网页 (.html)</span></h2>
+            <p>排版样式与本地图片都保存在网页里。外链图片仍需要联网才能显示。</p>
             <button id="btn-export-html" type="button" class="primary-btn">导出单文件 HTML</button>
           </div>
-          <div class="export-item">
-            <h2>导出 PDF (.pdf)</h2>
-            <p>内置离屏引擎静默直出，无需 WPS / Word / Pandoc，无页眉页脚，自动白底 A4 优雅分页。</p>
+          <div class="export-item" data-format="pdf">
+            <h2><span class="export-icon" aria-hidden="true"></span><span>导出 PDF (.pdf)</span></h2>
+            <p>按白底 A4 纸张分页。使用系统打印时，请关闭页眉和页脚。</p>
             <button id="btn-export-pdf" type="button" class="primary-btn">导出无页眉页脚 PDF</button>
           </div>
         </div>
@@ -493,10 +568,10 @@
           <svg class="ui-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <p class="muted-tip conflict-legend">红色为磁盘最新版本，绿色为你当前未保存的内容</p>
+      <p class="muted-tip conflict-legend">红色为磁盘最新版本，绿色为你当前未保存的内容。点「保留当前修改」或按 Esc 都不会改动你的稿子，自动保存会继续暂停，直到你处理完这次外部修改。</p>
       <div id="conflict-diff" class="hist-diff conflict-diff"></div>
       <div class="modal-foot">
-        <button type="button" class="secondary-btn" data-close-dialog="conflict-dialog">保留当前</button>
+        <button type="button" class="secondary-btn" data-close-dialog="conflict-dialog" autofocus>保留当前修改</button>
         <button id="conflict-btn-load" type="button" class="primary-btn">加载磁盘版本</button>
       </div>
     </div>
@@ -854,6 +929,34 @@
               </div>
               <small id="asset-hint">仅对新插入的图片生效，不影响已有图片链接。</small>
             </div>
+            <details id="set-image-upload-fold" class="set-fold set-image-upload">
+              <summary>本机图床自动上传（PicGo / PicList）</summary>
+              <div class="set-fold-body">
+                <div class="set-group">
+                  <label class="set-toggle" for="set-image-upload-enabled">
+                    <input id="set-image-upload-enabled" type="checkbox" aria-describedby="set-image-upload-hint">
+                    <span>
+                      <strong>自动上传新图片到本机图床（PicGo / PicList）</strong>
+                      <small id="set-image-upload-hint">开启后，已保存文档里新粘贴，或直接拖进编辑区的图片文件，会先保存到本地并显示，再在后台交给本机图床；本地副本始终保留，上传失败会继续用本地图，不会丢图。从系统资源管理器或访达直接拖入图片仍不支持，请先复制再粘贴。</small>
+                    </span>
+                  </label>
+                  <div class="set-image-upload-row">
+                    <label for="set-image-upload-port">本机服务端口</label>
+                    <input id="set-image-upload-port" type="text" inputmode="numeric" value="36677" placeholder="36677" autocomplete="off" spellcheck="false" aria-describedby="set-image-upload-port-hint set-image-upload-error">
+                    <button id="btn-image-upload-test" type="button" class="mini-btn">测试连接</button>
+                  </div>
+                  <p id="set-image-upload-port-hint" class="muted-tip">只连接本机 127.0.0.1，默认端口 36677（以 PicGo / PicList 设置里显示的服务端口为准）。</p>
+                  <p id="set-image-upload-error" class="input-error" role="alert"></p>
+                  <p id="set-image-upload-test-result" class="image-upload-test-result hidden" role="status" aria-live="polite"></p>
+                  <ul class="image-upload-notes">
+                    <li>只对之后在已保存文档里粘贴，或直接拖进编辑区的图片文件生效（从系统资源管理器或访达直接拖入图片仍不支持，请先复制再粘贴）；已有图片、未命名文档和源码模式不会上传。</li>
+                    <li>测试连接只确认本机服务有响应，不会验证图床账号，也不会触发上传；可粘贴一张图片试传。</li>
+                    <li>建议在 PicGo / PicList 里关闭“上传后自动复制链接”，否则可能覆盖你刚复制的内容。</li>
+                    <li>图片会交给本机客户端当前选中的图床，原图可能保留拍摄信息；外链图片在离线或对方禁止外链时可能无法查看或导出。</li>
+                  </ul>
+                </div>
+              </div>
+            </details>
           </section>
         </section>
 

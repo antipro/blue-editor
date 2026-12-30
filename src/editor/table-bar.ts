@@ -5,6 +5,7 @@ import { TextSelection } from '@tiptap/pm/state';
 import { findTable, type FindNodeResult } from '@tiptap/pm/tables';
 import { iconSvg, type IconName } from '../utils/icons';
 import { isMac } from '../services/bridge';
+import { plainLeafText } from './extensions';
 
 export class TableToolbarController {
   private el: HTMLElement;
@@ -53,6 +54,8 @@ export class TableToolbarController {
     if (danger) btn.className = 'danger';
     btn.innerHTML = `${iconSvg(icon, 13)}<span>${label}</span>`;
     btn.addEventListener('mousedown', (e) => {
+      // 只响应鼠标左键（macOS 的 Control+点击按右键菜单处理），不拦截右键、中键的默认行为。
+      if (e.button !== 0 || e.ctrlKey) return;
       e.preventDefault();
       this.resetDeleteConfirm();
       run();
@@ -112,6 +115,8 @@ export class TableToolbarController {
     delTableBtn.title = '删除整个表格';
     delTableBtn.innerHTML = `${iconSvg('trash', 13)}<span>删表</span>`;
     delTableBtn.addEventListener('mousedown', (e) => {
+      // 只响应鼠标左键，右键、中键和 Control+点击不改动删表确认状态。
+      if (e.button !== 0 || e.ctrlKey) return;
       e.preventDefault();
       const target = this.selectedTable();
       if (!target) {
@@ -300,7 +305,7 @@ export class BubbleToolbarController {
         this.hide();
         return;
       }
-      const selected = doc.textBetween(selection.from, selection.to, '\n');
+      const selected = doc.textBetween(selection.from, selection.to, '\n', plainLeafText);
       if (!selected.trim()) {
         this.hide();
         return;

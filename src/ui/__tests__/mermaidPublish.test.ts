@@ -1,10 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as publish from '../../services/publish';
-import { handleExportDocx, handleExportHtml, handleExportPdf, bindPublishDialogEvents, initPublishDialog, openPublishDialog } from '../publishDialog';
+import { handleExportDocx, handleExportEpub, handleExportHtml, handleExportPdf, bindPublishDialogEvents, initPublishDialog, openPublishDialog } from '../publishDialog';
+import * as epub from '../../services/epub';
+
 import * as platform from '../../services/bridge';
 import { bridge } from '../../services/bridge';
 import { $ } from '../dom';
+
+// 动态 import 的 EPUB 引擎改用可控桩，避免单测依赖真实 ZIP 生成
+vi.mock('../../services/epub', () => ({ exportEpubBytes: vi.fn() }));
+const exportEpubBytes = vi.mocked(epub.exportEpubBytes);
 
 const page = new DOMParser().parseFromString(readFileSync('index.html', 'utf8'), 'text/html');
 const toast = vi.fn();
@@ -18,6 +24,7 @@ beforeEach(() => {
   dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event('close')); };
   copy = $('btn-pub-copy');
   tab = { id: 'A', title: '原稿', path: null };
+  exportEpubBytes.mockReset();
   vi.spyOn(publish, 'renderQuoteCard').mockReturnValue({ truncated: false });
   vi.spyOn(publish, 'copyRichHtml').mockResolvedValue(true);
   initPublishDialog({ getActiveTab: () => tab, getMarkdown: () => tab.title, getEditorDom: () => null,
@@ -30,7 +37,7 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
-it.each([['Word', handleExportDocx], ['HTML', handleExportHtml], ['Windows PDF', handleExportPdf]] as const)(
+it.each([['Word', handleExportDocx], ['EPUB', handleExportEpub], ['HTML', handleExportHtml], ['Windows PDF', handleExportPdf]] as const)(
   '%s 取消保存无提示，选择器异常仅提示重试', async (_, run) => {
     vi.spyOn(platform, 'isTauri').mockReturnValue(true);
     vi.spyOn(platform, 'isMac').mockReturnValue(false);
@@ -38,6 +45,7 @@ it.each([['Word', handleExportDocx], ['HTML', handleExportHtml], ['Windows PDF',
       .mockRejectedValueOnce(new Error('INTERNAL_ERROR'));
     const write = vi.spyOn(bridge, 'writeBinaryFile').mockResolvedValue(undefined);
     const pdf = vi.spyOn(bridge, 'exportPdf').mockResolvedValue('文章.pdf');
+    const generate = exportEpubBytes;
     toast.mockClear();
     await run();
     await run();
@@ -47,22 +55,56 @@ it.each([['Word', handleExportDocx], ['HTML', handleExportHtml], ['Windows PDF',
     expect(toast).toHaveBeenCalledExactlyOnceWith('无法打开保存窗口，请重试');
     expect(write).not.toHaveBeenCalled();
     expect(pdf).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
   });
-it('保存 Word 只提示结果，导出失败不显示内部异常', async () => {
-  vi.spyOn(bridge, 'pickSaveFile').mockResolvedValue('文章.docx');
+it('保存 Word / EPUB 只提示结果，导出失败不显示内部异常', async () => {
+  vi.spyOn(platform, 'isTauri').mockReturnValue(false);
+  const pick = vi.spyOn(bridge, 'pickSaveFile').mockResolvedValue('文章.docx');
   vi.spyOn(publish, 'exportDocxBytes').mockResolvedValue(new Uint8Array());
+  exportEpubBytes.mockResolvedValue({ bytes: new Uint8Array([42]), stats: { reusedLocalCount: 0, missingImageCount: 0, diagramFallbackCount: 0, mathFallbackCount: 0 } });
   const write = vi.spyOn(bridge, 'writeBinaryFile').mockResolvedValue(undefined);
   await handleExportDocx();
   expect(toast).toHaveBeenLastCalledWith('Word 文档已保存');
+  pick.mockResolvedValue('文章.epub');
+  await handleExportEpub();
+  expect(toast).toHaveBeenLastCalledWith('EPUB 电子书已开始下载，复用了 0 张本地副本，0 张图片未能嵌入');
   const error = new Error('INTERNAL_ERROR');
   write.mockRejectedValue(error);
+  pick.mockResolvedValue('文章.docx');
   await handleExportDocx();
   expect(toast).toHaveBeenLastCalledWith('Word 文档未保存，请检查保存位置后重试');
+  pick.mockResolvedValue('文章.epub');
+  await handleExportEpub();
+  expect(toast).toHaveBeenLastCalledWith('导出 EPUB 失败，请重试');
+  pick.mockResolvedValue('文章.html');
   await handleExportHtml();
   expect(toast).toHaveBeenLastCalledWith('网页未保存，请检查保存位置后重试');
-  vi.spyOn(publish, 'buildPrintHtml').mockRejectedValue(error);
+  vi.spyOn(window, 'print').mockImplementation(() => {});
+  vi.spyOn(publish, 'buildPrintHtmlWithReport').mockRejectedValue(error);
   await handleExportPdf();
   expect(toast).toHaveBeenLastCalledWith('无法打印，请检查系统打印设置后重试');
+});
+it('EPUB 空稿、过大与写盘失败均只显示固定中文原因，浏览器下载提示不声称已保存', async () => {
+  vi.spyOn(platform, 'isTauri').mockReturnValue(false);
+  const pick = vi.spyOn(bridge, 'pickSaveFile').mockResolvedValue('文章.epub');
+  const generate = exportEpubBytes
+    .mockRejectedValueOnce(new Error('当前文档为空，暂无可导出的内容'))
+    .mockRejectedValueOnce(new Error('电子书过大，请压缩图片或分篇导出'))
+    .mockResolvedValueOnce({
+      bytes: new Uint8Array([1]),
+      stats: { reusedLocalCount: 1, missingImageCount: 2, diagramFallbackCount: 3, mathFallbackCount: 4 },
+    });
+  const write = vi.spyOn(bridge, 'writeBinaryFile').mockResolvedValue(undefined);
+  await handleExportEpub();
+  expect(toast).toHaveBeenLastCalledWith('当前文档为空，暂无可导出的内容');
+  await handleExportEpub();
+  expect(toast).toHaveBeenLastCalledWith('电子书过大，请压缩图片或分篇导出');
+  await handleExportEpub();
+  expect(write).toHaveBeenCalledWith('文章.epub', new Uint8Array([1]));
+  expect(toast).toHaveBeenLastCalledWith('EPUB 电子书已开始下载，复用了 1 张本地副本，2 张图片未能嵌入，3 张图表保留源码，4 个公式保留原文');
+  expect(pick).toHaveBeenCalledTimes(3);
+  expect(generate).toHaveBeenCalledTimes(3);
+  expect(generate.mock.calls[0][0]).toEqual({ title: '原稿', markdown: '原稿', filePath: null, softLineBreaks: false });
 });
 it('Windows 导出 PDF 失败后隐藏进度框，提示检查保存位置', async () => {
   vi.spyOn(platform, 'isTauri').mockReturnValue(true);

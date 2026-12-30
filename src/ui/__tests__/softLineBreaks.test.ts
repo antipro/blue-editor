@@ -79,7 +79,8 @@ it('默认开启，三个入口联动，连续切换不计入文档编辑', asyn
   box.click();
   expect(el('btn-soft-line-breaks').getAttribute('aria-checked')).toBe('true');
   el('btn-cmd').click();
-  const cmd = el('cmd-list').children[8] as HTMLElement;
+  const cmd = Array.from(el('cmd-list').querySelectorAll<HTMLElement>('.cmd-item'))
+    .find(item => item.querySelector('.cmd-item-title')?.textContent === '单回车直接换行')!;
   expect(cmd.textContent).toContain('单回车直接换行');
   expect(cmd.textContent).toContain('Typora · 软换行 · 点击关闭');
   cmd.click();
@@ -206,7 +207,7 @@ it('切换取消旧图表任务，当前预览失败时按同一偏好回退，�
   await tick();
   expect(fallback.mock.calls[0][3]).toBe(false);
   expect(button.disabled).toBe(false);
-  finish({ html: '<p>旧图</p>', plain: '旧图', localImgCount: 0, refCount: 0 });
+  finish({ html: '<p>旧图</p>', plain: '旧图', localImgCount: 0, remoteImgCount: 0, refCount: 0 });
   await tick();
   expect(el('pub-preview').textContent).toContain('甲 乙');
   expect(el('pub-preview').textContent).not.toContain('旧图');
@@ -217,7 +218,7 @@ it('发布中换标签再切偏好和平台，保留原稿和卡片输入，导�
   const publish = await import('../../services/publish');
   const dialog = await import('../publishDialog');
   const copy = vi.spyOn(publish, 'copyRichHtml').mockResolvedValue(true);
-  const html = vi.spyOn(publish, 'buildStandaloneHtml').mockResolvedValue('网页');
+  const html = vi.spyOn(publish, 'buildStandaloneHtmlWithReport').mockResolvedValue({ html: '网页', missingLocalImages: 0 });
   vi.spyOn(services.bridge, 'writeBinaryFile').mockResolvedValue(undefined);
   let choose!: (path: string) => void;
   vi.spyOn(services.bridge, 'pickSaveFile').mockImplementation(() => new Promise(resolve => { choose = resolve; }));

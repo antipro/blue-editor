@@ -154,6 +154,7 @@ function sanitizeAttributes(el: HTMLElement, tag: string, opts: SanitizeSafeHtml
       el.removeAttribute(attr.name);
       continue;
     }
+    if (opts.epub && tag === 'ol' && name === 'start' && /^-?\d{1,9}$/.test(value.trim())) continue;
     if (!GLOBAL_ATTRS.has(name) && !tagAttrs?.has(name)) {
       el.removeAttribute(attr.name);
       continue;
@@ -201,9 +202,9 @@ function sanitizeChildren(parent: ParentNode, opts: SanitizeSafeHtmlOptions): vo
       continue;
     }
     sanitizeChildren(el, opts);
-    if (!ALLOWED_TAGS.has(tag)) {
+    if (!ALLOWED_TAGS.has(tag) && !(opts.epub && tag === 'caption' && el.parentElement?.tagName === 'TABLE')) {
       // 未知但非危险的包裹标签：解包，保留清洗后的子节点与文字
-      const frag = document.createDocumentFragment();
+      const frag = el.ownerDocument.createDocumentFragment();
       while (el.firstChild) frag.appendChild(el.firstChild);
       el.replaceWith(frag);
       continue;
@@ -213,6 +214,8 @@ function sanitizeChildren(parent: ParentNode, opts: SanitizeSafeHtmlOptions): vo
 }
 
 export interface SanitizeSafeHtmlOptions {
+  /** 仅 EPUB 原始块保留表题和有序列表起始编号 */
+  epub?: boolean;
   /** 把图片相对路径解析为编辑器可显示的地址 */
   resolveImgSrc?: (src: string) => string;
 }

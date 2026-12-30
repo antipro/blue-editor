@@ -1,6 +1,9 @@
 // 设置中心（外观 / 写作 / 关于）
 
-import { bridge, wasSettingsLoadFailed, type AppSettings } from '../services/bridge';
+import {
+  bridge, resolveStoredImageUploadPort, parseImageUploadPortInput, wasSettingsLoadFailed, type AppSettings,
+} from '../services/bridge';
+import { resolveImageUploadConfig } from './imageUpload';
 import { getSkinMeta, type SkinId } from '../styles/skins';
 import { $ } from './dom';
 import { copyProjectRecommendation, openProjectRepo, PROJECT_ISSUES_URL } from './projectShare';
@@ -43,6 +46,12 @@ export interface SettingsDialogDeps {
   // 启动与退出偏好
   onLaunchImmersiveChange: (on: boolean) => void;
   onCloseLastTabExitsChange: (on: boolean) => void;
+  /** 本机图床自动上传的开关或端口变化后通知上传队列即时生效/作废 */
+  onImageUploadChange?: () => void;
+  /** 用户开始改端口或关闭上传时立即通知上传队列作废旧批次（早于写入后端） */
+  onImageUploadChangeStart?: (kind: 'port' | 'disable') => void;
+  /** 端口保存结束（成功或失败）后通知上传队列恢复接收新请求 */
+  onImageUploadChangeEnd?: () => void;
 }
 
 let deps: SettingsDialogDeps | null = null;
@@ -207,6 +216,206 @@ function syncAssetMode() {
   checkAssetName();
 }
 
+// ---------- 本机图床自动上传（PicGo / PicList） ----------
+const IMAGE_UPLOAD_HINT_DEFAULT = '开启后，已保存文档里新粘贴，或直接拖进编辑区的图片文件，会先保存到本地并显示，再在后台交给本机图床；本地副本始终保留，上传失败会继续用本地图，不会丢图。从系统资源管理器或访达直接拖入图片仍不支持，请先复制再粘贴。';
+let imageUploadSaving = false;
+let imageUploadTesting = false;
+let imageUploadTestSeq = 0;
+let imageUploadTestKind: '' | 'pending' | 'ok' | 'error' = '';
+let imageUploadTestText = '';
+
+function renderImageUploadTestResult(): void {
+  const el = document.getElementById('set-image-upload-test-result');
+  if (!el) return;
+  el.classList.remove('is-ok', 'is-error');
+  if (!imageUploadTestKind) {
+    el.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.classList.remove('hidden');
+  if (imageUploadTestKind === 'ok') el.classList.add('is-ok');
+  if (imageUploadTestKind === 'error') el.classList.add('is-error');
+  el.textContent = imageUploadTestText;
+}
+
+function syncImageUploadTestButton(): void {
+  const btn = $<HTMLButtonElement>('btn-image-upload-test');
+  btn.disabled = wasSettingsLoadFailed() || imageUploadSaving || imageUploadTesting;
+  btn.textContent = imageUploadTesting ? '正在测试…' : '测试连接';
+}
+
+function syncImageUploadControls({ keepPort = false } = {}): void {
+  const fold = document.getElementById('set-image-upload-fold') as HTMLDetailsElement | null;
+  const toggle = $<HTMLInputElement>('set-image-upload-enabled');
+  const portInput = $<HTMLInputElement>('set-image-upload-port');
+  const testBtn = $<HTMLButtonElement>('btn-image-upload-test');
+  const hint = $('set-image-upload-hint');
+  if (!toggle || !portInput || !testBtn) return;
+  const settings = d().getSettings();
+  const failed = wasSettingsLoadFailed();
+  const { enabled, port } = resolveImageUploadConfig(settings, failed);
+  if (fold) fold.open = enabled || fold.open;
+  toggle.checked = enabled;
+  toggle.disabled = failed || imageUploadSaving;
+  if (!keepPort) portInput.value = String(port);
+  portInput.disabled = failed || imageUploadSaving;
+  syncImageUploadTestButton();
+  if (hint) hint.textContent = failed ? '设置读取失败，本次本机图床自动上传已保持关闭' : IMAGE_UPLOAD_HINT_DEFAULT;
+  $('set-image-upload-error').textContent = '';
+  portInput.setAttribute('aria-invalid', 'false');
+  renderImageUploadTestResult();
+}
+
+function setImageUploadTestResult(kind: '' | 'pending' | 'ok' | 'error', text: string): void {
+  imageUploadTestKind = kind;
+  imageUploadTestText = text;
+  renderImageUploadTestResult();
+}
+
+function validateImageUploadPortField(): number | null {
+  const input = $<HTMLInputElement>('set-image-upload-port');
+  const errorEl = $('set-image-upload-error');
+  const parsed = parseImageUploadPortInput(input.value);
+  if (parsed === null) {
+    errorEl.textContent = '端口请填 1024 到 65535 之间的整数';
+    input.setAttribute('aria-invalid', 'true');
+    return null;
+  }
+  errorEl.textContent = '';
+  input.setAttribute('aria-invalid', 'false');
+  return parsed;
+}
+
+async function setImageUploadEnabled(on: boolean): Promise<void> {
+  if (imageUploadSaving) {
+    syncImageUploadControls({ keepPort: true });
+    return;
+  }
+  const settings = d().getSettings();
+  if (wasSettingsLoadFailed()) {
+    syncImageUploadControls();
+    d().showToast('设置读取失败，本机图床自动上传已保持关闭');
+    return;
+  }
+  if (!on) {
+    // 关闭立即生效：先作废在途/排队任务并暂停新请求，再把关闭写入后端
+    settings.imageUploadEnabled = false;
+    imageUploadSaving = true;
+    d().onImageUploadChangeStart?.('disable');
+    d().onImageUploadChange?.();
+    syncImageUploadControls();
+    try {
+      await bridge.settingsSet({ imageUploadEnabled: false });
+    } catch {
+      d().showToast('没能保存设置，请重试');
+    } finally {
+      imageUploadSaving = false;
+      d().onImageUploadChangeEnd?.();
+      syncImageUploadControls();
+    }
+    return;
+  }
+  // 开启前先核对当前端口输入：非法时阻止开启，保留错误提示与 aria-invalid，绝不写入开启状态
+  const parsedPort = validateImageUploadPortField();
+  if (parsedPort === null) {
+    $<HTMLInputElement>('set-image-upload-enabled').checked = false;
+    return;
+  }
+  // 开启必须等后端保存成功后再更新内存生效；合法端口与开关一起写入
+  imageUploadSaving = true;
+  syncImageUploadControls({ keepPort: true });
+  try {
+    await bridge.settingsSet({ imageUploadEnabled: true, imageUploadPort: parsedPort });
+  } catch {
+    imageUploadSaving = false;
+    syncImageUploadControls({ keepPort: true });
+    $('set-image-upload-error').textContent = '设置保存失败，未开启上传，请重试';
+    d().showToast('没能保存设置，请重试');
+    return;
+  }
+  settings.imageUploadEnabled = true;
+  settings.imageUploadPort = parsedPort;
+  imageUploadSaving = false;
+  syncImageUploadControls();
+  d().onImageUploadChange?.();
+  d().showToast('已开启本机图床自动上传，仅对之后粘贴或拖进编辑区的新图片生效');
+}
+
+async function commitImageUploadPort(): Promise<void> {
+  const parsed = validateImageUploadPortField();
+  if (parsed === null) return;
+  const settings = d().getSettings();
+  const previous = resolveStoredImageUploadPort(settings.imageUploadPort);
+  const input = $<HTMLInputElement>('set-image-upload-port');
+  if (parsed === previous) {
+    input.value = String(previous);
+    return;
+  }
+  if (imageUploadSaving) return;
+  // 端口改了：写入后端之前先作废旧批次与在途/排队任务，并暂停新上传请求
+  imageUploadTestSeq++;
+  imageUploadTesting = false;
+  setImageUploadTestResult('', '');
+  imageUploadSaving = true;
+  d().onImageUploadChangeStart?.('port');
+  syncImageUploadControls({ keepPort: true });
+  const patch = previous === null
+    ? { imageUploadEnabled: false, imageUploadPort: parsed }
+    : { imageUploadPort: parsed };
+  try {
+    await bridge.settingsSet(patch);
+  } catch {
+    imageUploadSaving = false;
+    d().onImageUploadChangeEnd?.();
+    syncImageUploadControls({ keepPort: true });
+    $('set-image-upload-error').textContent = '端口保存失败，输入的端口尚未生效，请重试';
+    d().showToast('没能保存端口，仍使用原来的端口');
+    return;
+  }
+  Object.assign(settings, patch);
+  imageUploadSaving = false;
+  d().onImageUploadChange?.();
+  d().onImageUploadChangeEnd?.();
+  syncImageUploadControls();
+  d().showToast(`已改用端口 ${parsed}，正在上传的图片将继续使用本地地址`);
+}
+
+async function testImageUploadConnection(): Promise<void> {
+  const parsed = validateImageUploadPortField();
+  if (parsed === null) {
+    setImageUploadTestResult('error', '端口请填 1024 到 65535 之间的整数');
+    return;
+  }
+  if (imageUploadTesting) return;
+  const seq = ++imageUploadTestSeq;
+  imageUploadTesting = true;
+  syncImageUploadTestButton();
+  setImageUploadTestResult('pending', '正在测试本机服务是否有响应…');
+  let res: Awaited<ReturnType<typeof bridge.testImageUploadConnection>>;
+  try {
+    res = await bridge.testImageUploadConnection(parsed);
+  } catch {
+    res = { ok: false, code: 'network_error', message: '' };
+  }
+  if (seq !== imageUploadTestSeq) return;
+  imageUploadTesting = false;
+  syncImageUploadTestButton();
+  if (res.ok && res.code === 'alive') {
+    setImageUploadTestResult('ok', '连接成功：本机服务有响应，尚未验证图床账号，可粘贴一张图片试传。');
+  } else if (res.code === 'connection_refused') {
+    setImageUploadTestResult('error', '没有连上：请确认 PicGo 或 PicList 已启动，并核对软件里显示的服务端口。');
+  } else if (res.code === 'timeout') {
+    setImageUploadTestResult('error', '连接超时：本机服务暂时没有响应，请稍后再试。');
+  } else if (res.code === 'incompatible') {
+    setImageUploadTestResult('error', '这个端口有响应，但不是 PicGo 或 PicList 的服务，请检查端口。');
+  } else if (res.code === 'invalid_port') {
+    setImageUploadTestResult('error', '端口请填 1024 到 65535 之间的整数');
+  } else {
+    setImageUploadTestResult('error', '测试连接失败：请确认本机服务已启动后重试。');
+  }
+}
+
 let cachedAppVersion = '';
 
 export function setCachedAppVersion(v: string): void {
@@ -260,10 +469,15 @@ export function syncSettingsDialog(): void {
   $<HTMLInputElement>('set-close-last-tab-exits').checked = settings.closeLastTabExits === true;
   $<HTMLInputElement>('set-auto-update').checked = settings.autoCheckUpdate !== false;
   $('set-version').textContent = cachedAppVersion ? fmtVer(cachedAppVersion) : '—';
+  syncImageUploadControls();
   syncWindowsOpenModeControls();
 }
 
 export async function openSettingsDialog(tab: SettingsTab = 'appearance'): Promise<void> {
+  imageUploadTestSeq++;
+  imageUploadTesting = false;
+  imageUploadTestKind = '';
+  imageUploadTestText = '';
   switchSettingsTab(tab, { refreshWindowsOpenMode: false });
   syncSettingsDialog();
   const dlg = $<HTMLDialogElement>('settings-dialog');
@@ -293,6 +507,48 @@ export function bindSettingsDialogEvents(): void {
   $('set-soft-line-breaks').addEventListener('change', e => setSoftLineBreaks((e.target as HTMLInputElement).checked));
   $('set-show-reading-time').addEventListener('change', e => setReadingTime((e.target as HTMLInputElement).checked));
   $('set-auto-save').addEventListener('change', e => setAutoSave((e.target as HTMLInputElement).checked));
+  const imageUploadToggle = document.getElementById('set-image-upload-enabled') as HTMLInputElement | null;
+  const imageUploadPort = document.getElementById('set-image-upload-port') as HTMLInputElement | null;
+  // 鼠标按下后端口可能先触发 change，等开关切换时一起保存。滑出松手时补存端口。
+  let press: AbortController | undefined;
+  const startPress = (event: MouseEvent) => {
+    if (event.button !== 0 || !imageUploadPort || document.activeElement !== imageUploadPort
+      || imageUploadToggle?.checked || imageUploadToggle?.disabled || press) return;
+    const saved = resolveStoredImageUploadPort(d().getSettings().imageUploadPort);
+    if (imageUploadPort.value === String(saved)) return;
+    const current = new AbortController();
+    press = current;
+    const { signal } = current;
+    const cancel = () => {
+      if (signal.aborted) return;
+      current.abort();
+      press = undefined;
+      void commitImageUploadPort();
+    };
+    // click 和关联标签转发的 change 都在 mouseup 之后，留到下一轮再判断是否取消。
+    window.addEventListener('mouseup', () => setTimeout(cancel, 0), { capture: true, once: true, signal });
+    window.addEventListener('blur', cancel, { signal });
+    window.addEventListener('pointercancel', cancel, { signal });
+    $('settings-dialog').addEventListener('close', cancel, { signal });
+  };
+  imageUploadToggle?.addEventListener('mousedown', startPress);
+  imageUploadToggle?.labels?.forEach(label => label.addEventListener('mousedown', startPress));
+  imageUploadToggle?.addEventListener('change', () => {
+    press?.abort();
+    press = undefined;
+    void setImageUploadEnabled(imageUploadToggle.checked);
+  });
+  imageUploadPort?.addEventListener('change', () => {
+    if (!press) void commitImageUploadPort();
+  });
+  imageUploadPort?.addEventListener('input', () => {
+    imageUploadTestSeq++;
+    imageUploadTesting = false;
+    syncImageUploadTestButton();
+    setImageUploadTestResult('', '');
+    validateImageUploadPortField();
+  });
+  document.getElementById('btn-image-upload-test')?.addEventListener('click', () => void testImageUploadConnection());
   document.querySelectorAll<HTMLElement>('[data-asset-mode]').forEach(btn => {
     btn.addEventListener('click', () => {
       savePreference({ assetDirMode: btn.dataset.assetMode === 'shared' ? 'shared' : 'per-doc' });

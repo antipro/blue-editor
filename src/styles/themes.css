@@ -87,6 +87,7 @@
   --callout-tip: #07695E;
   --callout-warning: var(--ui-warn);
   --callout-important: #6842A2;
+  --callout-caution: var(--ui-danger);
 
   --hljs-comment: #586E80;
   --hljs-keyword: #703DA9;
@@ -149,6 +150,7 @@
   --callout-note: #445B78;
   --callout-tip: #48602A;
   --callout-important: #913029;
+  --callout-caution: #C1272D;
 
   --hljs-comment: #766044;
   --hljs-keyword: #992F22;
@@ -211,6 +213,7 @@
   --callout-note: #275870;
   --callout-tip: #076044;
   --callout-important: #87334D;
+  --callout-caution: #B42318;
 
   --hljs-comment: #566855;
   --hljs-keyword: #00563D;
@@ -273,6 +276,7 @@
   --callout-note: #82BCFF;
   --callout-tip: #73DDCB;
   --callout-important: #C6A8FF;
+  --callout-caution: #FF7B72;
 
   --hljs-comment: #849BC0;
   --hljs-keyword: #C3A6FF;
@@ -330,6 +334,7 @@
   --callout-note: #95C5CF;
   --callout-tip: #B2D384;
   --callout-important: #E8A599;
+  --callout-caution: #FF5C5C;
 
   --hljs-comment: #8B9482;
   --hljs-keyword: #EFA17D;
@@ -381,6 +386,7 @@
   --callout-note: #A2BFB9;
   --callout-tip: var(--ui-success);
   --callout-important: #DFAB80;
+  --callout-caution: #F26B5B;
 
   --hljs-comment: #A29583;
   --hljs-keyword: #E3AD72;

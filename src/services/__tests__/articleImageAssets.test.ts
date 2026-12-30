@@ -4,6 +4,7 @@ vi.mock('../bridge', () => ({ bridge: { readImageBase64: vi.fn() } }));
 
 import { bridge } from '../bridge';
 import { ARTICLE_IMAGE_LIMITS, prepareArticleImages } from '../articleImageAssets';
+import { freezeLocalAssetSnapshot, ImageUploadRegistry } from '../../ui/imageUpload';
 
 const readImage = vi.mocked(bridge.readImageBase64);
 
@@ -219,7 +220,7 @@ describe('本地图片内联', () => {
 describe('外链网络图片', () => {
   it('以匿名跨域、无来源请求头加载，并按 2 倍正文宽度等比缩成 PNG', async () => {
     const created: Array<{ crossOrigin: string; referrerPolicy: string }> = [];
-    const dims = [[2400, 1200], [300, 150]];
+    const dims = [[2400, 1200], [800, 8000]];
     class LoadedImage {
       crossOrigin = '';
       referrerPolicy = '';
@@ -247,7 +248,7 @@ describe('外链网络图片', () => {
     expect(drawImage).toHaveBeenCalledTimes(2);
     expect(drawn.map(({ width, height }) => ({ width, height }))).toEqual([
       { width: 1440, height: 720 },
-      { width: 300, height: 150 },
+      { width: 800, height: 8000 },
     ]);
     const srcs = [...root.querySelectorAll('img')].map((img) => img.getAttribute('src'));
     expect(srcs).toEqual(['data:image/png;base64,QUJD', 'data:image/png;base64,QUJD']);
@@ -262,6 +263,25 @@ describe('外链网络图片', () => {
     expect(placeholders(root)).toEqual(['甲图', '图片未加载']);
     expect(result.warnings).toEqual(['有 2 张网络图片未能加载，已保留占位']);
     expect(root.innerHTML).not.toContain('https://');
+  });
+
+  it.each([[5000, 4000, 1440, 1152], [800, 8000, 800, 8000]])('长图按正文宽度缩放 %s × %s 的 SVG，不限制单边', async (width, height, w, h) => {
+    vi.stubGlobal('Image', class {
+      naturalWidth = width;
+      naturalHeight = height;
+      onload?: () => void;
+      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    });
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:test'; }
+      static revokeObjectURL() {}
+    });
+    readImage.mockResolvedValue({ mime: 'image/svg+xml', base64: btoa(`<svg width="${width}" height="${height}"/>`) });
+    const { drawn } = stubCanvas();
+    const root = host('<img src="./test.svg">');
+    const result = await prepareArticleImages(root, { docPath: '/docs/a.md', contentWidth: 720 });
+    expect(result.warnings).toEqual([]);
+    expect(drawn[0]).toMatchObject({ width: w, height: h });
   });
 
   it('超过 16 MP 的网络图片不进入画布并保留占位', async () => {
@@ -423,5 +443,193 @@ describe('嵌入体积与像素限制', () => {
     expect(root.querySelector('img')).toBeNull();
     expect(placeholders(root)).toEqual(['大图']);
     expect(result.warnings).toEqual(['有 1 张图片过大，已保留占位']);
+  });
+});
+
+describe('当次导出复用上传前的本地副本', () => {
+  const verifiedPng = { matched: true, mime: 'image/png', base64: SMALL_PNG };
+  function snapshotFor(map: Record<string, { matched: boolean; mime?: string; base64?: string; reason?: string } | null>) {
+    return {
+      urls: Object.keys(map),
+      candidates: new Map(),
+      has: (url: string) => Object.prototype.hasOwnProperty.call(map, url),
+      resolve: vi.fn(async (url: string) => map[url] ?? null),
+    };
+  }
+
+  it('校验通过的本地副本优先复用，不发起网络加载并计入复用张数', async () => {
+    let constructed = 0;
+    class ShouldNotLoad {
+      crossOrigin = '';
+      referrerPolicy = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() { constructed += 1; }
+      set src(_value: string) { /* 不应加载网络图 */ }
+    }
+    vi.stubGlobal('Image', ShouldNotLoad);
+    const localAssets = snapshotFor({ 'https://cdn.test/a.png': verifiedPng });
+    const root = host('<img src="https://cdn.test/a.png" alt="甲">');
+    const result = await prepareArticleImages(root, { docPath: '/docs/a.md', contentWidth: 720, localAssets });
+    expect(localAssets.resolve).toHaveBeenCalledTimes(1);
+    expect(localAssets.resolve).toHaveBeenCalledWith('https://cdn.test/a.png');
+    expect(constructed).toBe(0);
+    expect(root.querySelector('img')?.getAttribute('src')).toBe(`data:image/png;base64,${SMALL_PNG}`);
+    expect(result.reusedLocalCount).toBe(1);
+    expect(result.failedCount).toBe(0);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('校验失败或未命中时退回原外链加载逻辑', async () => {
+    class LoadedImage {
+      crossOrigin = '';
+      referrerPolicy = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      naturalWidth = 100;
+      naturalHeight = 80;
+      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    }
+    vi.stubGlobal('Image', LoadedImage);
+    stubCanvas('data:image/png;base64,QUJD');
+    const localAssets = snapshotFor({ 'https://cdn.test/a.png': { matched: false, reason: 'sha1_mismatch' } });
+    const root = host('<img src="https://cdn.test/a.png" alt="甲">');
+    const result = await prepareArticleImages(root, { docPath: '/docs/a.md', contentWidth: 720, localAssets });
+    expect(localAssets.resolve).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,QUJD');
+    expect(result.reusedLocalCount).toBe(0);
+    expect(result.failedCount).toBe(0);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('同一地址出现多次时跳过本地副本复用，仍按外链去重加载', async () => {
+    let constructed = 0;
+    class LoadedImage {
+      crossOrigin = '';
+      referrerPolicy = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      naturalWidth = 100;
+      naturalHeight = 100;
+      constructor() { constructed += 1; }
+      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    }
+    vi.stubGlobal('Image', LoadedImage);
+    stubCanvas('data:image/png;base64,REVV');
+    const localAssets = snapshotFor({ 'https://cdn.test/a.png': verifiedPng });
+    const root = host('<img src="https://cdn.test/a.png" alt="一"><img src="https://cdn.test/a.png" alt="二">');
+    const result = await prepareArticleImages(root, { docPath: '/docs/a.md', contentWidth: 720, localAssets });
+    expect(localAssets.resolve).not.toHaveBeenCalled();
+    expect(constructed).toBe(1);
+    expect(result.reusedLocalCount).toBe(0);
+    expect([...root.querySelectorAll('img')].map((img) => img.getAttribute('src'))).toEqual([
+      'data:image/png;base64,REVV',
+      'data:image/png;base64,REVV',
+    ]);
+  });
+
+  it('校验通过的本地副本格式不受支持时退回外链，仍失败则保留占位并计入失败张数', async () => {
+    vi.stubGlobal('Image', FailingImage);
+    const localAssets = snapshotFor({ 'https://cdn.test/a.png': { matched: true, mime: 'image/tiff', base64: 'AAAA' } });
+    const root = host('<img src="https://cdn.test/a.png" alt="坏副本">');
+    const result = await prepareArticleImages(root, { docPath: '/docs/a.md', contentWidth: 720, localAssets });
+    expect(localAssets.resolve).toHaveBeenCalledTimes(1);
+    expect(placeholders(root)).toEqual(['坏副本']);
+    expect(result.reusedLocalCount).toBe(0);
+    expect(result.failedCount).toBe(1);
+    expect(result.warnings).toEqual(['有 1 张网络图片未能加载，已保留占位']);
+  });
+
+  it('M4 每次长图渲染都临时创建并释放本地副本字节缓存：切换选项再次渲染会重新向后端校验指纹', async () => {
+    class ShouldNotLoad {
+      crossOrigin = '';
+      referrerPolicy = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) { /* 不应加载网络图 */ }
+    }
+    vi.stubGlobal('Image', ShouldNotLoad);
+    const readVerified = vi.fn(async () => verifiedPng);
+    const registry = new ImageUploadRegistry();
+    const url = 'https://cdn.test/a.png';
+    registry.add({
+      windowScoped: true, tabId: 'tab-1', docPath: '/docs/a.md', loadGen: 3, nodeToken: 'n1',
+      url, relPath: 'a.assets/a.png', sha1: 'a'.repeat(40), size: 100,
+    });
+    const localAssets = freezeLocalAssetSnapshot({
+      registry, tabId: 'tab-1', docPath: '/docs/a.md', loadGen: 3, markdown: `![图](${url})`, readVerified,
+    });
+    for (let i = 0; i < 2; i++) {
+      const root = host(`<img src="${url}" alt="甲">`);
+      const result = await prepareArticleImages(root, { docPath: '/docs/a.md', contentWidth: 720, localAssets });
+      expect(result.reusedLocalCount).toBe(1);
+      expect(result.failedCount).toBe(0);
+      expect(root.querySelector('img')?.getAttribute('src')).toBe(`data:image/png;base64,${SMALL_PNG}`);
+    }
+    // 两次渲染各自校验一次，不会跨渲染复用上一条 base64 字节
+    expect(readVerified).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('长图导出解析器生命周期（共享 withExportResolver）', () => {
+  it('每次渲染只创建一次解析器并只释放一次，取消时也只释放一次', async () => {
+    class LoadedImage {
+      crossOrigin = '';
+      referrerPolicy = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      naturalWidth = 100;
+      naturalHeight = 80;
+      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    }
+    vi.stubGlobal('Image', LoadedImage);
+    stubCanvas('data:image/png;base64,QUJD');
+    const dispose = vi.fn();
+    const resolve = vi.fn(async () => null);
+    const createResolver = vi.fn(() => ({ resolve, dispose }));
+    const localAssets = {
+      urls: ['https://cdn.test/a.png'],
+      candidates: new Map(),
+      has: (url: string) => url === 'https://cdn.test/a.png',
+      resolve: async () => null,
+      createResolver,
+    };
+    const root = host('<img src="https://cdn.test/a.png" alt="甲">');
+    const result = await prepareArticleImages(root, { docPath: '/docs/a.md', contentWidth: 720, localAssets });
+    expect(createResolver).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(result.warnings).toEqual([]);
+    expect(root.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,QUJD');
+
+    createResolver.mockClear();
+    dispose.mockClear();
+    class NeverImage {
+      crossOrigin = '';
+      referrerPolicy = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) { /* 永不返回 */ }
+    }
+    vi.stubGlobal('Image', NeverImage);
+    const controller = new AbortController();
+    const pending = prepareArticleImages(host('<img src="https://slow.test/a.png">'), {
+      docPath: '/docs/a.md', contentWidth: 720, signal: controller.signal, localAssets,
+    });
+    await Promise.resolve();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(createResolver).toHaveBeenCalledTimes(1);
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('没有图片时提前返回，不创建解析器', async () => {
+    const createResolver = vi.fn(() => ({ resolve: vi.fn(async () => null), dispose: vi.fn() }));
+    const localAssets = {
+      urls: [], candidates: new Map(), has: () => false, resolve: async () => null, createResolver,
+    };
+    const result = await prepareArticleImages(host('<p>纯文字</p>'), { docPath: '/docs/a.md', contentWidth: 720, localAssets });
+    expect(result).toEqual({ warnings: [], embeddedBytes: 0, reusedLocalCount: 0, failedCount: 0 });
+    expect(createResolver).not.toHaveBeenCalled();
   });
 });
